@@ -1,0 +1,5 @@
+mode,profile,ratio,q_min,note
+stage_process,small,0.95,4,
+stage_process,medium,0.95,2,
+relation_process,small,0.95,2,
+relation_process,medium,0.95,2,

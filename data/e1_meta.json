@@ -1,0 +1,161 @@
+{
+ "spec": {
+  "seed": 0,
+  "topk": 2048,
+  "kv_len": 8192,
+  "warmup": 5,
+  "repeats": 20,
+  "rounds": 4,
+  "warm_spin_ms": 100,
+  "device_mode": "logical",
+  "device_jitter": 0.0,
+  "td_us": [
+   0
+  ],
+  "td_rho": [],
+  "n_workers": [
+   "max"
+  ],
+  "lock_fraction": [
+   0.0
+  ],
+  "name": "e1",
+  "modes": [
+   "serial",
+   "stage_process",
+   "relation_process",
+   "stage_thread",
+   "relation_thread"
+  ],
+  "Q": [
+   8,
+   32,
+   128,
+   256
+  ],
+  "profiles": [
+   "small",
+   "medium",
+   "large"
+  ]
+ },
+ "python": "3.12.3",
+ "host": "huawei-ThinkCentre-M960t",
+ "cpu_plan": {
+  "worker_cpus": [
+   0,
+   2,
+   4,
+   6,
+   8,
+   12,
+   14,
+   1,
+   3,
+   5,
+   7,
+   9,
+   13,
+   15
+  ],
+  "serial_cpu": 0,
+  "parent_cpu": 16,
+  "pcores": 7,
+  "ecores": 8,
+  "avoided_cpus": [
+   10,
+   11
+  ]
+ },
+ "busy_processes": [
+  {
+   "pid": 2931028,
+   "comm": "python3",
+   "cpu_pct": 119.96011794264163,
+   "affinity": null,
+   "cpus": [
+    11
+   ],
+   "cpu": 11
+  }
+ ],
+ "calibration": {
+  "o_hot_us": 84.19438749999999,
+  "o_cold_us": 201.387,
+  "thread_o_hot_us": 7.487578,
+  "thread_o_cold_us": 41.3,
+  "profiles": {
+   "small": {
+    "overhead_mult": 10.0,
+    "passes": {
+     "infer_shape": 13,
+     "tiling": 13,
+     "mem_plan": 9
+    },
+    "target_us": {
+     "infer_shape": 841.943875,
+     "tiling": 841.943875,
+     "mem_plan": 841.943875
+    },
+    "actual_us": {
+     "infer_shape": 809.012,
+     "tiling": 752.804,
+     "mem_plan": 837.204
+    },
+    "one_pass_us": {
+     "infer_shape": 65.125,
+     "tiling": 63.96,
+     "mem_plan": 98.489
+    }
+   },
+   "medium": {
+    "overhead_mult": 50.0,
+    "passes": {
+     "infer_shape": 65,
+     "tiling": 66,
+     "mem_plan": 43
+    },
+    "target_us": {
+     "infer_shape": 4209.719375,
+     "tiling": 4209.719375,
+     "mem_plan": 4209.719375
+    },
+    "actual_us": {
+     "infer_shape": 4041.152,
+     "tiling": 3777.222,
+     "mem_plan": 3963.194
+    },
+    "one_pass_us": {
+     "infer_shape": 65.125,
+     "tiling": 63.96,
+     "mem_plan": 98.489
+    }
+   },
+   "large": {
+    "overhead_mult": 200.0,
+    "passes": {
+     "infer_shape": 259,
+     "tiling": 263,
+     "mem_plan": 171
+    },
+    "target_us": {
+     "infer_shape": 16838.8775,
+     "tiling": 16838.8775,
+     "mem_plan": 16838.8775
+    },
+    "actual_us": {
+     "infer_shape": 16043.599,
+     "tiling": 14982.594,
+     "mem_plan": 15292.811
+    },
+    "one_pass_us": {
+     "infer_shape": 65.125,
+     "tiling": 63.96,
+     "mem_plan": 98.489
+    }
+   }
+  }
+ },
+ "max_workers": 7,
+ "n_configs": 60
+}

@@ -1,0 +1,17 @@
+# Host 任务成本定标。
+# 每个任务的耗时 = overhead_mult × O_hot，O_hot 是进程池在最大 N 下热态空任务的调度开销，
+# 由 baseline_timing.py 实测，见 env_report.md。目的是不让调度开销主导任务成本。
+
+profiles:
+  small:  {overhead_mult: 10}
+  medium: {overhead_mult: 50}
+  large:  {overhead_mult: 200}
+
+# 任务体的参数，对应 DSA 稀疏注意力的形状。
+kernel:
+  block_shift: 6          # KV block = 64 token
+  kv_stride_bytes: 384    # head_dim 192 × fp16
+  page_shift: 6
+  n_cores: 8              # 模拟的 device core 数，tiling 按它分配
+  tile_capacity_tokens: 256
+  align_bytes: 512

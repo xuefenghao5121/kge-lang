@@ -1,0 +1,15 @@
+# E5（路书之外追加）：全局锁占比敏感性。
+# 真实 Host 任务里有一部分工作要持全局锁（内存分配器、下发队列）。lock_fraction 是任务里持锁执行的占比。
+# 回答"这部分占多大时，关系级并行的压缩比掉到 Go 判据以下"。
+name: e5
+seed: 0
+topk: 2048
+warmup: 5
+repeats: 20
+rounds: 4
+modes: [serial, stage_process, relation_process]
+n_workers: [max]
+Q: [128]
+profiles: [medium]
+td_us: [0]
+lock_fraction: [0.0, 0.05, 0.1, 0.2, 0.5, 0.6, 0.7]   # 首轮 0–0.5 压缩比都还在 1.5× 以上，补 0.6/0.7 夹住临界点
