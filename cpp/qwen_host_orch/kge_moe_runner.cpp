@@ -589,7 +589,7 @@ void cleanup(ModeCtx& ctx) {
 
 int main(int argc, char** argv) {
   std::string mode = "relation", workload_dir = "/mnt/workspace/models/qwen_moe_workload", json_out;
-  int repeat = 5, planner_threads = 8, iters = 1, experts = 4;
+  int repeat = 5, planner_threads = 8, iters = 1, experts = 4; bool force_parallel_plan=false;
   i64 validate_rows = 0;
   double tol = 0.05;
   for (int i = 1; i < argc; ++i) {
@@ -605,6 +605,7 @@ int main(int argc, char** argv) {
     else if (a == "--tol") tol = std::atof(need("--tol"));
     else if (a == "--iters") iters = std::atoi(need("--iters"));
     else if (a == "--experts") experts = std::atoi(need("--experts"));
+    else if (a == "--parallel-plan") force_parallel_plan = true;
     else if (a == "--validate-rows") validate_rows = std::atoll(need("--validate-rows"));
     else if (a == "--json-out") json_out = need("--json-out");
     else { std::cerr << "unknown arg " << a << "\n"; return 2; }
@@ -627,7 +628,7 @@ int main(int argc, char** argv) {
 
     // Serial planning diagnostic (measured once, outside timed pipeline).
     double diag_plan_ser_ms = 0.0;
-    if (mode == "relation") {
+    if (mode == "relation" || force_parallel_plan) {
       i64 p0 = now_ns();
       PlanOut spd = plan_relations_serial(w);
       i64 p1 = now_ns();
@@ -646,7 +647,7 @@ int main(int argc, char** argv) {
       double plan_par_ms = 0.0;
       i64 t_start = now_ns();
       for (int it = 0; it < iters; ++it) {
-        if (mode == "relation") {
+        if (mode == "relation" || force_parallel_plan) {
           i64 p0 = now_ns();
           PlanOut pp = plan_relations_parallel(w, pool);
           i64 p1 = now_ns();
@@ -679,9 +680,9 @@ int main(int argc, char** argv) {
       double e2e_ms = static_cast<double>(wait1 - t_start) / 1e6;
       double host_span_ms = plan_total_ms + launch_total_ms;
       double sync_ms = static_cast<double>(wait1 - wait0) / 1e6;
-      if (mode == "relation") plan_ser_ms = diag_plan_ser_ms / 1.0;
+      if (mode == "relation" || force_parallel_plan) plan_ser_ms = diag_plan_ser_ms / 1.0;
       plan_par_ms = plan_par_ms / iters;
-      double plan_ser_avg = (mode == "relation") ? diag_plan_ser_ms : plan_ser_ms / iters;
+      double plan_ser_avg = (mode == "relation" || force_parallel_plan) ? diag_plan_ser_ms : plan_ser_ms / iters;
       i64 useful = w.total;
       int64_t computed_tokens = padded ? w.E * w.capacity : w.total;
       double total_useful = static_cast<double>(useful) * iters;
