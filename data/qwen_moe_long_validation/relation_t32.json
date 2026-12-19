@@ -1,0 +1,40 @@
+[
+  {
+    "repeat": 0,
+    "mode": "relation",
+    "relations": 2048,
+    "useful_tokens": 1048576,
+    "computed_tokens": 1048576,
+    "padding_waste": 1,
+    "plan_serial_ms": 93.7601,
+    "plan_parallel_ms": 8.10046,
+    "plan_ms": 8.10046,
+    "exec_ms": 761.186,
+    "e2e_ms": 769.286,
+    "throughput_useful_tok_s": 1.36305e+06,
+    "validation_total": 4,
+    "validation_ok": 4,
+    "max_abs_err": 0,
+    "checksum": "1370541034188112612",
+    "error": ""
+  },
+  {
+    "repeat": 1,
+    "mode": "relation",
+    "relations": 2048,
+    "useful_tokens": 1048576,
+    "computed_tokens": 1048576,
+    "padding_waste": 1,
+    "plan_serial_ms": 93.9288,
+    "plan_parallel_ms": 7.7868,
+    "plan_ms": 7.7868,
+    "exec_ms": 757.96,
+    "e2e_ms": 765.747,
+    "throughput_useful_tok_s": 1.36935e+06,
+    "validation_total": 4,
+    "validation_ok": 4,
+    "max_abs_err": 0,
+    "checksum": "1370541034188112612",
+    "error": ""
+  }
+]

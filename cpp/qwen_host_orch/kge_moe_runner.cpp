@@ -1,0 +1,735 @@
+#include <acl/acl.h>
+#include <aclnn/acl_meta.h>
+#include "aclnn_matmul.h"
+#include "aclnn_silu.h"
+#include "aclnn_mul.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+using i64 = int64_t;
+using u64 = uint64_t;
+constexpr u64 CHECKSUM_MOD = (u64(1) << 61) - 1;
+
+i64 now_ns() {
+  timespec ts{};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return static_cast<i64>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
+}
+
+float bf16_to_float(uint16_t bits) {
+  uint32_t u = static_cast<uint32_t>(bits) << 16;
+  float f = 0.0f;
+  std::memcpy(&f, &u, sizeof(f));
+  return f;
+}
+
+std::vector<uint16_t> read_u16(const std::string& path, size_t n) {
+  std::ifstream f(path, std::ios::binary);
+  if (!f) throw std::runtime_error("cannot open " + path);
+  std::vector<uint16_t> v(n);
+  if (n) {
+    f.read(reinterpret_cast<char*>(v.data()), static_cast<std::streamsize>(n * 2));
+    if (!f || static_cast<size_t>(f.gcount()) != n * 2) throw std::runtime_error("short read " + path);
+  }
+  return v;
+}
+
+std::vector<int32_t> read_i32(const std::string& path, size_t n) {
+  std::ifstream f(path, std::ios::binary);
+  if (!f) throw std::runtime_error("cannot open " + path);
+  std::vector<int32_t> v(n);
+  f.read(reinterpret_cast<char*>(v.data()), static_cast<std::streamsize>(n * 4));
+  if (!f || static_cast<size_t>(f.gcount()) != n * 4) throw std::runtime_error("short read " + path);
+  return v;
+}
+
+class ThreadPool {
+ public:
+  explicit ThreadPool(int n) : n_(std::max(1, n)) {
+    for (int i = 0; i < n_; ++i) threads_.emplace_back([this] { loop(); });
+    std::unique_lock<std::mutex> lock(mu_);
+    ready_cv_.wait(lock, [&] { return ready_ == n_; });
+  }
+  ~ThreadPool() { shutdown(); }
+  void submit(std::function<void()> fn) {
+    { std::lock_guard<std::mutex> l(mu_); q_.push_back(std::move(fn)); ++submitted_; }
+    cv_.notify_one();
+  }
+  void wait_all() {
+    std::unique_lock<std::mutex> l(mu_);
+    done_cv_.wait(l, [&] { return completed_ >= submitted_; });
+  }
+  void shutdown() {
+    { std::lock_guard<std::mutex> l(mu_); if (stop_) return; stop_ = true; }
+    cv_.notify_all();
+    for (auto& t : threads_) if (t.joinable()) t.join();
+  }
+
+ private:
+  void loop() {
+    { std::lock_guard<std::mutex> l(mu_); ++ready_; }
+    ready_cv_.notify_all();
+    for (;;) {
+      std::function<void()> fn;
+      {
+        std::unique_lock<std::mutex> l(mu_);
+        cv_.wait(l, [&] { return stop_ || !q_.empty(); });
+        if (stop_ && q_.empty()) return;
+        fn = std::move(q_.front());
+        q_.pop_front();
+      }
+      fn();
+      { std::lock_guard<std::mutex> l(mu_); ++completed_; }
+      done_cv_.notify_all();
+    }
+  }
+  int n_;
+  std::vector<std::thread> threads_;
+  std::deque<std::function<void()>> q_;
+  std::mutex mu_;
+  std::condition_variable cv_, done_cv_, ready_cv_;
+  u64 submitted_ = 0, completed_ = 0;
+  int ready_ = 0;
+  bool stop_ = false;
+};
+
+struct RelationInfo {
+  int req = 0;
+  int expert = 0;
+  int tokens = 0;
+  int row_off = 0;
+};
+
+struct ExpertRef {
+  std::vector<uint16_t> ref;
+};
+
+struct WorkloadData {
+  int E = 4;
+  i64 K = 1536;
+  i64 NE = 2240;
+  i64 total = 1024;
+  i64 capacity = 0;
+  std::vector<i64> req_lengths;
+  std::vector<int32_t> route;
+  std::vector<int64_t> expert_counts;
+  std::vector<std::vector<int>> expert_token_ids;
+  std::vector<RelationInfo> relations;
+  std::vector<uint16_t> input;  // [total, K]
+  std::vector<std::vector<uint16_t>> wgate, wup, wdown;
+  std::vector<ExpertRef> refs;
+  std::vector<std::vector<uint16_t>> packed_host;  // [E][count*K]
+  std::vector<std::vector<uint16_t>> padded_host;  // [E][capacity*K]
+  int64_t desc_topk = 0, desc_kv_len = 0, desc_shift = 6, plan_cores = 20;
+  int64_t chunk_size = (i64(1) << 30);
+  std::vector<int32_t> desc;  // [num_relations, desc_topk]
+};
+
+WorkloadData load_workload(const std::string& dir, int E, i64 K, i64 NE) {
+  WorkloadData d;
+  d.E = E;
+  d.K = K;
+  d.NE = NE;
+  {
+    std::ifstream rf(dir + "/requests.txt");
+    if (!rf) throw std::runtime_error("cannot open requests.txt");
+    i64 v = 0;
+    while (rf >> v) d.req_lengths.push_back(v);
+  }
+  i64 total = 0;
+  for (auto x : d.req_lengths) total += x;
+  d.total = total;
+  d.route = read_i32(dir + "/route.bin", static_cast<size_t>(d.total));
+  d.input = read_u16(dir + "/input.bin", static_cast<size_t>(d.total * K));
+  d.expert_counts.assign(E, 0);
+  d.expert_token_ids.assign(E, {});
+  for (i64 t = 0; t < d.total; ++t) {
+    int e = d.route[static_cast<size_t>(t)];
+    if (e < 0 || e >= E) throw std::runtime_error("bad route id");
+    d.expert_counts[static_cast<size_t>(e)]++;
+    d.expert_token_ids[static_cast<size_t>(e)].push_back(static_cast<int>(t));
+  }
+  d.capacity = *std::max_element(d.expert_counts.begin(), d.expert_counts.end());
+
+  {
+    std::ifstream dm(dir + "/desc_meta.txt");
+    if (!dm) throw std::runtime_error("cannot open desc_meta.txt");
+    std::vector<i64> vals;
+    i64 v = 0;
+    while (dm >> v) vals.push_back(v);
+    if (vals.size() < 4) throw std::runtime_error("bad desc_meta.txt");
+    d.desc_topk = vals[0];
+    d.desc_kv_len = vals[1];
+    d.desc_shift = vals[2];
+    d.plan_cores = vals[3];
+    if (vals.size() >= 5) d.chunk_size = vals[4];
+  }
+
+  // Relations: (request chunk, expert) with count > 0; packed order preserved.
+  std::vector<i64> row_off(E, 0);
+  i64 toff = 0;
+  for (int r = 0; r < static_cast<int>(d.req_lengths.size()); ++r) {
+    i64 len = d.req_lengths[static_cast<size_t>(r)];
+    for (i64 cs = 0; cs < len; cs += d.chunk_size) {
+      i64 ce = std::min(len, cs + d.chunk_size);
+      std::vector<i64> cnt(E, 0);
+      for (i64 t = cs; t < ce; ++t) cnt[static_cast<size_t>(d.route[static_cast<size_t>(toff + t)])]++;
+      for (int e = 0; e < E; ++e) {
+        if (cnt[static_cast<size_t>(e)] > 0) {
+          RelationInfo rel;
+          rel.req = r;
+          rel.expert = e;
+          rel.tokens = static_cast<int>(cnt[static_cast<size_t>(e)]);
+          rel.row_off = static_cast<int>(row_off[static_cast<size_t>(e)]);
+          d.relations.push_back(rel);
+          row_off[static_cast<size_t>(e)] += cnt[static_cast<size_t>(e)];
+        }
+      }
+    }
+    toff += len;
+  }
+
+  d.desc = read_i32(dir + "/desc_indices.bin",
+                    static_cast<size_t>(d.relations.size() * static_cast<size_t>(d.desc_topk)));
+
+  d.wgate.resize(E);
+  d.wup.resize(E);
+  d.wdown.resize(E);
+  d.refs.resize(E);
+  for (int e = 0; e < E; ++e) {
+    std::string ed = dir + "/expert_" + std::to_string(e);
+    d.wgate[static_cast<size_t>(e)] = read_u16(ed + "/gate.bin", static_cast<size_t>(K * NE));
+    d.wup[static_cast<size_t>(e)] = read_u16(ed + "/up.bin", static_cast<size_t>(K * NE));
+    d.wdown[static_cast<size_t>(e)] = read_u16(ed + "/down.bin", static_cast<size_t>(NE * K));
+    d.refs[static_cast<size_t>(e)].ref =
+        read_u16(ed + "/ref.bin", static_cast<size_t>(d.expert_counts[static_cast<size_t>(e)] * K));
+  }
+
+  // Build exact-packed and padded host input buffers.
+  d.packed_host.resize(E);
+  d.padded_host.resize(E);
+  for (int e = 0; e < E; ++e) {
+    i64 cnt = d.expert_counts[static_cast<size_t>(e)];
+    d.packed_host[static_cast<size_t>(e)].resize(static_cast<size_t>(cnt * K));
+    d.padded_host[static_cast<size_t>(e)].assign(static_cast<size_t>(d.capacity * K), 0);
+    for (i64 i = 0; i < cnt; ++i) {
+      int tok = d.expert_token_ids[static_cast<size_t>(e)][static_cast<size_t>(i)];
+      std::memcpy(d.packed_host[static_cast<size_t>(e)].data() + i * K,
+                  d.input.data() + static_cast<size_t>(tok) * K,
+                  static_cast<size_t>(K) * sizeof(uint16_t));
+    }
+    std::memcpy(d.padded_host[static_cast<size_t>(e)].data(), d.packed_host[static_cast<size_t>(e)].data(),
+                d.packed_host[static_cast<size_t>(e)].size() * sizeof(uint16_t));
+  }
+  return d;
+}
+
+struct RelPlan {
+  int expert = 0;
+  int req = 0;
+  int tokens = 0;
+  int row_off = 0;
+  int64_t n_blocks = 0;
+  int64_t tiles = 0;
+  int64_t imbalance = 0;
+  int64_t workspace_bytes = 0;
+  u64 checksum = 0;
+};
+
+struct PlanOut {
+  std::vector<RelPlan> rels;
+  std::vector<i64> expert_rows;
+  u64 checksum = 0;
+};
+
+RelPlan plan_relation(const WorkloadData& w, const RelationInfo& ri, int idx) {
+  RelPlan p;
+  p.expert = ri.expert;
+  p.req = ri.req;
+  p.tokens = ri.tokens;
+  p.row_off = ri.row_off;
+  const int64_t topk = w.desc_topk;
+  const int32_t* d = w.desc.data() + static_cast<size_t>(idx) * static_cast<size_t>(topk);
+
+  // 1) Descriptor validation + shape inference + block histogram.
+  std::vector<int> block_counts;
+  block_counts.reserve(static_cast<size_t>(std::min<int64_t>(topk, (w.desc_kv_len >> w.desc_shift) + 1)));
+  int32_t prev = -1;
+  int64_t prev_blk = -1;
+  u64 acc = (static_cast<u64>(idx) * 1315423911ULL + static_cast<u64>(topk)) % CHECKSUM_MOD;
+  for (int64_t i = 0; i < topk; ++i) {
+    int32_t v = d[i];
+    if (v <= prev || v < 0 || v >= w.desc_kv_len) {
+      throw std::runtime_error("invalid relation descriptor indices");
+    }
+    prev = v;
+    int64_t blk = v >> w.desc_shift;
+    if (blk != prev_blk) {
+      ++p.n_blocks;
+      prev_blk = blk;
+      block_counts.push_back(1);
+    } else {
+      block_counts.back()++;
+    }
+    acc = (acc * 1000003ULL + static_cast<u64>(v) + static_cast<u64>(blk) * 17ULL) % CHECKSUM_MOD;
+  }
+
+  // 2) Tiling planning: greedy load balancing of KV blocks across AI cores
+  //    (commutative sum reducer), produces per-core tile descriptors.
+  std::vector<int64_t> core_tokens(static_cast<size_t>(w.plan_cores), 0);
+  std::vector<int64_t> core_tiles(static_cast<size_t>(w.plan_cores), 0);
+  u64 tile_acc = 0;
+  for (size_t bi = 0; bi < block_counts.size(); ++bi) {
+    int64_t best = 0;
+    for (int64_t c = 1; c < w.plan_cores; ++c) {
+      if (core_tokens[static_cast<size_t>(c)] < core_tokens[static_cast<size_t>(best)]) best = c;
+    }
+    int cnt = block_counts[bi];
+    core_tokens[static_cast<size_t>(best)] += cnt;
+    core_tiles[static_cast<size_t>(best)] += 1;
+    p.tiles++;
+    tile_acc = (tile_acc * 1000003ULL + static_cast<u64>(bi) * 131ULL +
+                static_cast<u64>(best) * 17ULL + static_cast<u64>(cnt)) % CHECKSUM_MOD;
+  }
+  int64_t max_load = 0, min_load = core_tokens.empty() ? 0 : core_tokens[0];
+  for (auto t : core_tokens) {
+    max_load = std::max(max_load, t);
+    min_load = std::min(min_load, t);
+  }
+  p.imbalance = max_load - (topk / w.plan_cores);
+
+  // 3) MemPlan: gather-index buffer, per-core tile descriptors, attention
+  //    workspace alignment/offsets and scatter map checksum.
+  auto align512 = [](int64_t x) { return (x + 511) & ~int64_t(511); };
+  int64_t gather_bytes = align512(topk * 4);           // int32 gather indices
+  int64_t tile_bytes = align512(p.tiles * 24);          // tile descriptor table
+  int64_t scatter_bytes = align512(p.tokens * 4);       // per-token scatter offsets
+  int64_t ws_bytes = align512(topk * 8 + p.n_blocks * 4);  // attention/mask workspace
+  p.workspace_bytes = gather_bytes + tile_bytes + scatter_bytes + ws_bytes;
+  u64 mem_acc = (static_cast<u64>(p.workspace_bytes) * 1000003ULL) % CHECKSUM_MOD;
+  int64_t row_base = 0;
+  for (int64_t i = 0; i < topk; ++i) {
+    int64_t blk = d[i] >> w.desc_shift;
+    mem_acc = (mem_acc * 1000003ULL + static_cast<u64>(i) * 17ULL +
+               static_cast<u64>(blk + 1) * 131ULL + static_cast<u64>(row_base + i)) % CHECKSUM_MOD;
+  }
+  p.checksum = (acc * 1000003ULL + tile_acc + mem_acc) % CHECKSUM_MOD;
+  return p;
+}
+
+PlanOut plan_relations_serial(const WorkloadData& w) {
+  PlanOut out;
+  out.rels.reserve(w.relations.size());
+  for (size_t i = 0; i < w.relations.size(); ++i) {
+    out.rels.push_back(plan_relation(w, w.relations[i], static_cast<int>(i)));
+  }
+  out.expert_rows = w.expert_counts;
+  u64 acc = 0;
+  for (auto& p : out.rels) acc = (acc * 1000003ULL + p.checksum) % CHECKSUM_MOD;
+  out.checksum = acc;
+  return out;
+}
+
+PlanOut plan_relations_parallel(const WorkloadData& w, ThreadPool& pool) {
+  PlanOut out;
+  out.rels.resize(w.relations.size());
+  for (size_t i = 0; i < w.relations.size(); ++i) {
+    pool.submit([&, i]() {
+      out.rels[i] = plan_relation(w, w.relations[static_cast<size_t>(i)], static_cast<int>(i));
+    });
+  }
+  pool.wait_all();
+  out.expert_rows = w.expert_counts;
+  u64 acc = 0;
+  for (auto& p : out.rels) acc = (acc * 1000003ULL + p.checksum) % CHECKSUM_MOD;
+  out.checksum = acc;
+  return out;
+}
+
+PlanOut plan_grouped(const WorkloadData& w, bool padded) {
+  PlanOut out;
+  out.expert_rows.resize(w.E);
+  u64 acc = 0;
+  for (int e = 0; e < w.E; ++e) {
+    i64 rows = padded ? w.capacity : w.expert_counts[static_cast<size_t>(e)];
+    out.expert_rows[static_cast<size_t>(e)] = rows;
+    const i64 cap = 32;
+    i64 tiles = (rows + cap - 1) / cap;
+    u64 c = (static_cast<u64>(e) * 1000003ULL + static_cast<u64>(rows)) % CHECKSUM_MOD;
+    for (i64 t = 0; t < rows; ++t) {
+      c = (c * 1000003ULL + static_cast<u64>(t) * 17ULL) % CHECKSUM_MOD;
+    }
+    c ^= (static_cast<u64>(tiles) << 20);
+    acc = (acc * 1000003ULL + c) % CHECKSUM_MOD;
+  }
+  out.checksum = acc;
+  return out;
+}
+
+struct OpWs {
+  void* d = nullptr;
+  u64 cap = 0;
+};
+
+struct ExpertCtx {
+  i64 rows = 0;
+  void *d_x = nullptr, *d_wg = nullptr, *d_wu = nullptr, *d_wd = nullptr;
+  void *d_gate = nullptr, *d_up = nullptr, *d_silu = nullptr, *d_act = nullptr, *d_out = nullptr, *d_out2 = nullptr;
+  aclTensor *t_x = nullptr, *t_wg = nullptr, *t_wu = nullptr, *t_wd = nullptr;
+  aclTensor *t_gate = nullptr, *t_up = nullptr, *t_silu = nullptr, *t_act = nullptr, *t_out = nullptr, *t_out2 = nullptr;
+  OpWs ws[5];
+};
+
+void check_acl(aclError e, const char* what) {
+  if (e != 0) throw std::runtime_error(std::string(what) + " failed ret=" + std::to_string(e));
+}
+
+aclTensor* make_tensor(void* ptr, i64 rows, i64 cols, aclDataType dt) {
+  int64_t shape[2] = {rows, cols};
+  int64_t stride[2] = {cols, 1};
+  return aclCreateTensor(shape, 2, dt, stride, 0, ACL_FORMAT_ND, shape, 2, ptr);
+}
+
+struct ModeCtx {
+  bool padded = false;
+  aclrtStream stream = nullptr;
+  std::vector<ExpertCtx> experts;
+};
+
+void init_ctx(const WorkloadData& w, ModeCtx& ctx, bool padded) {
+  ctx.padded = padded;
+  check_acl(aclrtCreateStream(&ctx.stream), "create stream");
+  ctx.experts.resize(w.E);
+  for (int e = 0; e < w.E; ++e) {
+    ExpertCtx& ec = ctx.experts[static_cast<size_t>(e)];
+    ec.rows = padded ? w.capacity : w.expert_counts[static_cast<size_t>(e)];
+    size_t x_bytes = static_cast<size_t>(ec.rows * w.K) * 2;
+    size_t mid_bytes = static_cast<size_t>(ec.rows * w.NE) * 2;
+    size_t wg_bytes = static_cast<size_t>(w.K * w.NE) * 2;
+    size_t wd_bytes = static_cast<size_t>(w.NE * w.K) * 2;
+    auto alloc_copy = [](void** dst, const std::vector<uint16_t>& src) {
+      check_acl(aclrtMalloc(dst, src.size() * 2, ACL_MEM_MALLOC_HUGE_FIRST), "malloc weight");
+      check_acl(aclrtMemcpy(*dst, src.size() * 2, src.data(), src.size() * 2, ACL_MEMCPY_HOST_TO_DEVICE), "copy weight");
+    };
+    alloc_copy(&ec.d_wg, w.wgate[static_cast<size_t>(e)]);
+    alloc_copy(&ec.d_wu, w.wup[static_cast<size_t>(e)]);
+    alloc_copy(&ec.d_wd, w.wdown[static_cast<size_t>(e)]);
+    check_acl(aclrtMalloc(&ec.d_x, x_bytes, ACL_MEM_MALLOC_HUGE_FIRST), "malloc x");
+    check_acl(aclrtMalloc(&ec.d_gate, mid_bytes, ACL_MEM_MALLOC_HUGE_FIRST), "malloc gate");
+    check_acl(aclrtMalloc(&ec.d_up, mid_bytes, ACL_MEM_MALLOC_HUGE_FIRST), "malloc up");
+    check_acl(aclrtMalloc(&ec.d_silu, mid_bytes, ACL_MEM_MALLOC_HUGE_FIRST), "malloc silu");
+    check_acl(aclrtMalloc(&ec.d_act, mid_bytes, ACL_MEM_MALLOC_HUGE_FIRST), "malloc act");
+    check_acl(aclrtMalloc(&ec.d_out, x_bytes, ACL_MEM_MALLOC_HUGE_FIRST), "malloc out");
+    check_acl(aclrtMalloc(&ec.d_out2, x_bytes, ACL_MEM_MALLOC_HUGE_FIRST), "malloc out2");
+    ec.t_x = make_tensor(ec.d_x, ec.rows, w.K, ACL_BF16);
+    ec.t_wg = make_tensor(ec.d_wg, w.K, w.NE, ACL_BF16);
+    ec.t_wu = make_tensor(ec.d_wu, w.K, w.NE, ACL_BF16);
+    ec.t_wd = make_tensor(ec.d_wd, w.NE, w.K, ACL_BF16);
+    ec.t_gate = make_tensor(ec.d_gate, ec.rows, w.NE, ACL_BF16);
+    ec.t_up = make_tensor(ec.d_up, ec.rows, w.NE, ACL_BF16);
+    ec.t_silu = make_tensor(ec.d_silu, ec.rows, w.NE, ACL_BF16);
+    ec.t_act = make_tensor(ec.d_act, ec.rows, w.NE, ACL_BF16);
+    ec.t_out = make_tensor(ec.d_out, ec.rows, w.K, ACL_BF16);
+    ec.t_out2 = make_tensor(ec.d_out2, ec.rows, w.K, ACL_BF16);
+    if (!ec.t_x || !ec.t_wg || !ec.t_wu || !ec.t_wd || !ec.t_gate || !ec.t_up || !ec.t_silu || !ec.t_act || !ec.t_out || !ec.t_out2)
+      throw std::runtime_error("create tensor failed");
+    // Inputs are treated as device-resident (like real model activations);
+    // copy once so Host-side orchestration timing is not polluted by 3GB H2D.
+    const auto& host_in = ctx.padded ? w.padded_host[static_cast<size_t>(e)]
+                                     : w.packed_host[static_cast<size_t>(e)];
+    check_acl(aclrtMemcpy(ec.d_x, host_in.size() * 2, host_in.data(), host_in.size() * 2,
+                          ACL_MEMCPY_HOST_TO_DEVICE), "copy x init");
+  }
+}
+
+void ensure_ws(OpWs& slot, u64 need, const char* what) {
+  if (need > slot.cap) {
+    if (slot.d) { aclrtFree(slot.d); slot.d = nullptr; }
+    if (need > 0) check_acl(aclrtMalloc(&slot.d, need, ACL_MEM_MALLOC_HUGE_FIRST), what);
+    slot.cap = need;
+  }
+}
+
+void run_submit(const WorkloadData& w, ModeCtx& ctx, int out_slot) {
+  for (int e = 0; e < w.E; ++e) {
+    ExpertCtx& ec = ctx.experts[static_cast<size_t>(e)];
+    // gate matmul: x @ wg -> gate
+    u64 ws = 0; aclOpExecutor* ex = nullptr;
+    int ret = aclnnMatmulGetWorkspaceSize(ec.t_x, ec.t_wg, ec.t_gate, 0, &ws, &ex);
+    if (ret != 0) throw std::runtime_error("matmul gate ws ret=" + std::to_string(ret));
+    ensure_ws(ec.ws[0], ws, "malloc ws0");
+    ret = aclnnMatmul(ws ? ec.ws[0].d : nullptr, ws, ex, ctx.stream);
+    if (ret != 0) throw std::runtime_error("matmul gate ret=" + std::to_string(ret));
+    // up matmul: x @ wu -> up
+    ws = 0; ex = nullptr;
+    ret = aclnnMatmulGetWorkspaceSize(ec.t_x, ec.t_wu, ec.t_up, 0, &ws, &ex);
+    if (ret != 0) throw std::runtime_error("matmul up ws ret=" + std::to_string(ret));
+    ensure_ws(ec.ws[1], ws, "malloc ws1");
+    ret = aclnnMatmul(ws ? ec.ws[1].d : nullptr, ws, ex, ctx.stream);
+    if (ret != 0) throw std::runtime_error("matmul up ret=" + std::to_string(ret));
+    // silu(gate) -> silu
+    ws = 0; ex = nullptr;
+    ret = aclnnSiluGetWorkspaceSize(ec.t_gate, ec.t_silu, &ws, &ex);
+    if (ret != 0) throw std::runtime_error("silu ws ret=" + std::to_string(ret));
+    ensure_ws(ec.ws[2], ws, "malloc ws2");
+    ret = aclnnSilu(ws ? ec.ws[2].d : nullptr, ws, ex, ctx.stream);
+    if (ret != 0) throw std::runtime_error("silu ret=" + std::to_string(ret));
+    // silu * up -> act
+    ws = 0; ex = nullptr;
+    ret = aclnnMulGetWorkspaceSize(ec.t_silu, ec.t_up, ec.t_act, &ws, &ex);
+    if (ret != 0) throw std::runtime_error("mul ws ret=" + std::to_string(ret));
+    ensure_ws(ec.ws[3], ws, "malloc ws3");
+    ret = aclnnMul(ws ? ec.ws[3].d : nullptr, ws, ex, ctx.stream);
+    if (ret != 0) throw std::runtime_error("mul ret=" + std::to_string(ret));
+    // act @ wd -> out (double-buffered output)
+    aclTensor* tout = out_slot ? ec.t_out2 : ec.t_out;
+    ws = 0; ex = nullptr;
+    ret = aclnnMatmulGetWorkspaceSize(ec.t_act, ec.t_wd, tout, 0, &ws, &ex);
+    if (ret != 0) throw std::runtime_error("matmul down ws ret=" + std::to_string(ret));
+    ensure_ws(ec.ws[4], ws, "malloc ws4");
+    ret = aclnnMatmul(ws ? ec.ws[4].d : nullptr, ws, ex, ctx.stream);
+    if (ret != 0) throw std::runtime_error("matmul down ret=" + std::to_string(ret));
+  }
+}
+
+void run_sync(ModeCtx& ctx) {
+  check_acl(aclrtSynchronizeStream(ctx.stream), "sync");
+}
+
+struct ValResult {
+  int ok = 0, total = 0;
+  double max_abs_err = 0.0;
+  u64 checksum = 0;
+  std::string error;
+};
+
+ValResult validate(const WorkloadData& w, ModeCtx& ctx, double tol, i64 validate_rows, int out_slot) {
+  ValResult vr;
+  u64 chain = 0;
+  for (int e = 0; e < w.E; ++e) {
+    ExpertCtx& ec = ctx.experts[static_cast<size_t>(e)];
+    vr.total++;
+    i64 cnt = w.expert_counts[static_cast<size_t>(e)];
+    i64 lim = (validate_rows > 0 && validate_rows < cnt) ? validate_rows : cnt;
+    std::vector<uint16_t> out(static_cast<size_t>(lim * w.K));
+    void* dsrc = out_slot ? ec.d_out2 : ec.d_out;
+    check_acl(aclrtMemcpy(out.data(), out.size() * 2, dsrc, out.size() * 2,
+                          ACL_MEMCPY_DEVICE_TO_HOST), "copy out");
+    bool ok = true;
+    double max_err = 0.0;
+    const auto& ref = w.refs[static_cast<size_t>(e)].ref;
+    for (size_t i = 0; i < out.size(); ++i) {
+      float got = bf16_to_float(out[i]);
+      float exp = bf16_to_float(ref[i]);
+      double err = std::fabs(static_cast<double>(got) - static_cast<double>(exp));
+      if (err > max_err) max_err = err;
+      if (err > tol && ok) {
+        ok = false;
+        if (vr.error.empty()) {
+          std::ostringstream os;
+          os << "expert " << e << " i=" << i << " got=" << got << " exp=" << exp;
+          vr.error = os.str();
+        }
+      }
+      chain = (chain * 1000003ULL + static_cast<u64>(out[i])) % CHECKSUM_MOD;
+    }
+    if (max_err > vr.max_abs_err) vr.max_abs_err = max_err;
+    if (ok) vr.ok++;
+  }
+  vr.checksum = chain;
+  return vr;
+}
+
+void cleanup(ModeCtx& ctx) {
+  for (auto& ec : ctx.experts) {
+    if (ec.t_x) aclDestroyTensor(ec.t_x);
+    if (ec.t_wg) aclDestroyTensor(ec.t_wg);
+    if (ec.t_wu) aclDestroyTensor(ec.t_wu);
+    if (ec.t_wd) aclDestroyTensor(ec.t_wd);
+    if (ec.t_gate) aclDestroyTensor(ec.t_gate);
+    if (ec.t_up) aclDestroyTensor(ec.t_up);
+    if (ec.t_silu) aclDestroyTensor(ec.t_silu);
+    if (ec.t_act) aclDestroyTensor(ec.t_act);
+    if (ec.t_out) aclDestroyTensor(ec.t_out);
+    if (ec.t_out2) aclDestroyTensor(ec.t_out2);
+    for (auto& slot : ec.ws) if (slot.d) aclrtFree(slot.d);
+    if (ec.d_x) aclrtFree(ec.d_x);
+    if (ec.d_wg) aclrtFree(ec.d_wg);
+    if (ec.d_wu) aclrtFree(ec.d_wu);
+    if (ec.d_wd) aclrtFree(ec.d_wd);
+    if (ec.d_gate) aclrtFree(ec.d_gate);
+    if (ec.d_up) aclrtFree(ec.d_up);
+    if (ec.d_silu) aclrtFree(ec.d_silu);
+    if (ec.d_act) aclrtFree(ec.d_act);
+    if (ec.d_out) aclrtFree(ec.d_out);
+    if (ec.d_out2) aclrtFree(ec.d_out2);
+  }
+  if (ctx.stream) aclrtDestroyStream(ctx.stream);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  std::string mode = "relation", workload_dir = "/mnt/workspace/models/qwen_moe_workload", json_out;
+  int repeat = 5, planner_threads = 8, iters = 1, experts = 4;
+  i64 validate_rows = 0;
+  double tol = 0.05;
+  for (int i = 1; i < argc; ++i) {
+    std::string a = argv[i];
+    auto need = [&](const char* n) -> const char* {
+      if (i + 1 >= argc) { std::cerr << "missing " << n << "\n"; std::exit(2); }
+      return argv[++i];
+    };
+    if (a == "--mode") mode = need("--mode");
+    else if (a == "--workload-dir") workload_dir = need("--workload-dir");
+    else if (a == "--repeat") repeat = std::atoi(need("--repeat"));
+    else if (a == "--planner-threads") planner_threads = std::atoi(need("--planner-threads"));
+    else if (a == "--tol") tol = std::atof(need("--tol"));
+    else if (a == "--iters") iters = std::atoi(need("--iters"));
+    else if (a == "--experts") experts = std::atoi(need("--experts"));
+    else if (a == "--validate-rows") validate_rows = std::atoll(need("--validate-rows"));
+    else if (a == "--json-out") json_out = need("--json-out");
+    else { std::cerr << "unknown arg " << a << "\n"; return 2; }
+  }
+  bool padded = (mode == "bucketed_padded");
+  if (mode != "relation" && mode != "grouped_packed" && mode != "bucketed_padded") {
+    std::cerr << "invalid mode\n";
+    return 2;
+  }
+  try {
+    if (aclInit(nullptr) != 0) throw std::runtime_error("aclInit");
+    if (aclrtSetDevice(0) != 0) throw std::runtime_error("aclrtSetDevice");
+    WorkloadData w = load_workload(workload_dir, experts, 1536, 2240);
+    ModeCtx ctx;
+    init_ctx(w, ctx, padded);
+    // Warmup (input already device-resident)
+    run_submit(w, ctx, 0);
+    run_sync(ctx);
+    (void)validate(w, ctx, tol, validate_rows, 0);
+
+    // Serial planning diagnostic (measured once, outside timed pipeline).
+    double diag_plan_ser_ms = 0.0;
+    if (mode == "relation") {
+      i64 p0 = now_ns();
+      PlanOut spd = plan_relations_serial(w);
+      i64 p1 = now_ns();
+      (void)spd;
+      diag_plan_ser_ms = static_cast<double>(p1 - p0) / 1e6;
+    }
+
+    ThreadPool pool(planner_threads);
+    std::ostringstream json;
+    json << "[\n";
+    int failed = 0;
+    for (int rep = 0; rep < repeat; ++rep) {
+      double plan_total_ms = 0.0;
+      double launch_total_ms = 0.0;
+      double plan_ser_ms = 0.0;
+      double plan_par_ms = 0.0;
+      i64 t_start = now_ns();
+      for (int it = 0; it < iters; ++it) {
+        if (mode == "relation") {
+          i64 p0 = now_ns();
+          PlanOut pp = plan_relations_parallel(w, pool);
+          i64 p1 = now_ns();
+          (void)pp;
+          double pms = static_cast<double>(p1 - p0) / 1e6;
+          plan_total_ms += pms;
+          plan_par_ms += pms;
+        } else {
+          i64 p0 = now_ns();
+          PlanOut sp = plan_relations_serial(w);
+          i64 p1 = now_ns();
+          (void)sp;
+          double pms = static_cast<double>(p1 - p0) / 1e6;
+          plan_total_ms += pms;
+          plan_ser_ms += pms;
+        }
+        // Submit async; device executes while Host proceeds to next planning.
+        i64 s0 = now_ns();
+        run_submit(w, ctx, it & 1);
+        i64 s1 = now_ns();
+        launch_total_ms += static_cast<double>(s1 - s0) / 1e6;
+      }
+      // Wait for all queued device work.
+      i64 wait0 = now_ns();
+      run_sync(ctx);
+      i64 wait1 = now_ns();
+      int last_slot = (iters - 1) & 1;
+      ValResult vr = validate(w, ctx, tol, validate_rows, last_slot);
+      if (vr.ok != vr.total) failed++;
+      double e2e_ms = static_cast<double>(wait1 - t_start) / 1e6;
+      double host_span_ms = plan_total_ms + launch_total_ms;
+      double sync_ms = static_cast<double>(wait1 - wait0) / 1e6;
+      if (mode == "relation") plan_ser_ms = diag_plan_ser_ms / 1.0;
+      plan_par_ms = plan_par_ms / iters;
+      double plan_ser_avg = (mode == "relation") ? diag_plan_ser_ms : plan_ser_ms / iters;
+      i64 useful = w.total;
+      int64_t computed_tokens = padded ? w.E * w.capacity : w.total;
+      double total_useful = static_cast<double>(useful) * iters;
+      double through = total_useful / (e2e_ms * 1e-3);
+      if (rep) json << ",\n";
+      json << "  {\n";
+      json << "    \"repeat\": " << rep << ",\n";
+      json << "    \"mode\": \"" << mode << "\",\n";
+      json << "    \"iters\": " << iters << ",\n";
+      json << "    \"relations\": " << w.relations.size() << ",\n";
+      json << "    \"useful_tokens\": " << useful << ",\n";
+      json << "    \"computed_tokens\": " << computed_tokens << ",\n";
+      json << "    \"padding_waste\": " << (static_cast<double>(computed_tokens) / useful) << ",\n";
+      json << "    \"plan_serial_ms\": " << plan_ser_avg << ",\n";
+      json << "    \"plan_parallel_ms\": " << plan_par_ms << ",\n";
+      json << "    \"plan_ms_total\": " << plan_total_ms << ",\n";
+      json << "    \"launch_ms_total\": " << launch_total_ms << ",\n";
+      json << "    \"host_span_ms\": " << host_span_ms << ",\n";
+      json << "    \"sync_wait_ms\": " << sync_ms << ",\n";
+      json << "    \"e2e_ms\": " << e2e_ms << ",\n";
+      json << "    \"throughput_useful_tok_s\": " << through << ",\n";
+      json << "    \"validation_total\": " << vr.total << ",\n";
+      json << "    \"validation_ok\": " << vr.ok << ",\n";
+      json << "    \"max_abs_err\": " << vr.max_abs_err << ",\n";
+      json << "    \"checksum\": \"" << vr.checksum << "\",\n";
+      json << "    \"error\": \"" << vr.error << "\"\n";
+      json << "  }";
+      std::cout << "RUN rep=" << rep << " mode=" << mode << " iters=" << iters
+                << " rel=" << w.relations.size()
+                << " plan_total_ms=" << plan_total_ms << " launch_total_ms=" << launch_total_ms
+                << " host_span_ms=" << host_span_ms << " sync_ms=" << sync_ms
+                << " e2e_ms=" << e2e_ms << " tok_s=" << through
+                << " ok=" << vr.ok << "/" << vr.total
+                << " max_abs_err=" << vr.max_abs_err << " checksum=" << vr.checksum << "\n";
+      std::cout.flush();
+    }
+    json << "\n]\n";
+    if (!json_out.empty()) {
+      std::ofstream f(json_out);
+      f << json.str();
+    }
+    cleanup(ctx);
+    aclFinalize();
+    std::fflush(nullptr);
+    std::_Exit(failed ? 1 : 0);
+  } catch (const std::exception& e) {
+    std::cerr << "ERROR: " << e.what() << "\n";
+    aclFinalize();
+    return 1;
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "mode": "ge_graph_baseline",
+  "E": 4,
+  "tokens": 1024,
+  "relations": 111,
+  "load_ms": 10303.93,
+  "run_ms_median": 9.2530,
+  "run_ms_all": [8.6881, 8.7064, 9.2530, 9.3062, 11.9300],
+  "max_abs_err": 0.009891,
+  "ok": true,
+  "relation_two_level_e2e_ms": 0.969,
+  "grouped_packed_e2e_ms": 3.083,
+  "bucketed_padded_e2e_ms": 3.105
+}

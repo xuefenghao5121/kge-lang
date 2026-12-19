@@ -1,0 +1,53 @@
+[
+  {
+    "repeat": 0,
+    "mode": "relation",
+    "workers": 2,
+    "Q": 16,
+    "N": 256,
+    "chunk": 1,
+    "host_span_ms": 1.55414,
+    "last_launch_ms": 1.54764,
+    "host_events": 48,
+    "launches": 16,
+    "validation_total": 16,
+    "validation_ok": 16,
+    "validation_failed": 0,
+    "checksum": "991075752669715967",
+    "error": ""
+  },
+  {
+    "repeat": 1,
+    "mode": "relation",
+    "workers": 2,
+    "Q": 16,
+    "N": 256,
+    "chunk": 1,
+    "host_span_ms": 1.68177,
+    "last_launch_ms": 1.67528,
+    "host_events": 48,
+    "launches": 16,
+    "validation_total": 16,
+    "validation_ok": 16,
+    "validation_failed": 0,
+    "checksum": "991075752669715967",
+    "error": ""
+  },
+  {
+    "repeat": 2,
+    "mode": "relation",
+    "workers": 2,
+    "Q": 16,
+    "N": 256,
+    "chunk": 1,
+    "host_span_ms": 3.1173,
+    "last_launch_ms": 3.11097,
+    "host_events": 48,
+    "launches": 16,
+    "validation_total": 16,
+    "validation_ok": 16,
+    "validation_failed": 0,
+    "checksum": "991075752669715967",
+    "error": ""
+  }
+]

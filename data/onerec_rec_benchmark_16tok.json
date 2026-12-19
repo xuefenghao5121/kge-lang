@@ -1,0 +1,204 @@
+[
+  {
+    "mode": "single_process_batch",
+    "batch_size": 1,
+    "var_items": null,
+    "input_padded_tokens": 76,
+    "max_input_len": 76,
+    "generated_tokens": 16,
+    "gen_per_request": 16,
+    "wall_s": 0.6477825357578695,
+    "throughput_tok_per_s": 24.699647052511057,
+    "sample_output": "<|sid_begin|><s_a_340><s_b_6566><s_c_5603><|sid_end|><|sid_begin|><s_a_340><s_b_6566><s_c_5603><|sid_end|><|sid_begin|><s_a_340><s_b_6566><s_c_5603><|sid_end|><|sid_begin|>"
+  },
+  {
+    "mode": "single_process_batch_equal_len",
+    "batch_size": 2,
+    "prompts_items": 8,
+    "generated_tokens": 32,
+    "wall_s": 0.6319183902814984,
+    "throughput_tok_per_s": 50.63945042926362
+  },
+  {
+    "mode": "single_process_batch_equal_len",
+    "batch_size": 4,
+    "prompts_items": 8,
+    "generated_tokens": 64,
+    "wall_s": 0.6533630988560617,
+    "throughput_tok_per_s": 97.95472090795172
+  },
+  {
+    "mode": "single_process_batch_equal_len",
+    "batch_size": 8,
+    "prompts_items": 8,
+    "generated_tokens": 128,
+    "wall_s": 0.6491404990665615,
+    "throughput_tok_per_s": 197.1838148814609
+  },
+  {
+    "mode": "single_process_batch",
+    "batch_size": 8,
+    "var_items": [
+      1,
+      2,
+      4,
+      8,
+      16,
+      32,
+      64,
+      128
+    ],
+    "input_padded_tokens": 5408,
+    "max_input_len": 676,
+    "generated_tokens": 128,
+    "gen_per_request": 16,
+    "wall_s": 0.9618065552785993,
+    "throughput_tok_per_s": 133.08289416152212,
+    "sample_output": "<|sid_begin|><s_a_340><s_b_6566><s_c_5603><|sid_end|><|sid_begin|><s_a_340><s_b_6566><s_c_5603><|sid_end|><|sid_begin|><s_a_340><s_b_6566><s_c_5603><|sid_end|><|sid_begin|>"
+  },
+  {
+    "mode": "relation_parallel_workers",
+    "workers": 1,
+    "requests": 8,
+    "var_items": [
+      1,
+      2,
+      4,
+      8,
+      16,
+      32,
+      64,
+      128
+    ],
+    "generated_tokens": 128,
+    "wall_s": 5.530757810920477,
+    "throughput_tok_per_s": 23.143302306107874,
+    "worker_requests": [
+      8
+    ],
+    "worker_wall_s": [
+      5.5308
+    ],
+    "worker_total_dt_s": [
+      5.5241
+    ],
+    "startup_s": 14.031016300432384
+  },
+  {
+    "mode": "relation_parallel_workers",
+    "workers": 2,
+    "requests": 8,
+    "var_items": [
+      1,
+      2,
+      4,
+      8,
+      16,
+      32,
+      64,
+      128
+    ],
+    "generated_tokens": 128,
+    "wall_s": 3.073652075137943,
+    "throughput_tok_per_s": 41.64427100756206,
+    "worker_requests": [
+      4,
+      4
+    ],
+    "worker_wall_s": [
+      3.0268,
+      3.0737
+    ],
+    "worker_total_dt_s": [
+      3.0229,
+      3.0707
+    ],
+    "startup_s": 15.330404179170728
+  },
+  {
+    "mode": "relation_parallel_workers",
+    "workers": 4,
+    "requests": 8,
+    "var_items": [
+      1,
+      2,
+      4,
+      8,
+      16,
+      32,
+      64,
+      128
+    ],
+    "generated_tokens": 128,
+    "wall_s": 1.7796389563009143,
+    "throughput_tok_per_s": 71.92470110120293,
+    "worker_requests": [
+      2,
+      2,
+      2,
+      2
+    ],
+    "worker_wall_s": [
+      1.6642,
+      1.7218,
+      1.7437,
+      1.7796
+    ],
+    "worker_total_dt_s": [
+      1.6626,
+      1.7199,
+      1.7423,
+      1.7771
+    ],
+    "startup_s": 18.1228907587938
+  },
+  {
+    "mode": "relation_parallel_workers",
+    "workers": 8,
+    "requests": 8,
+    "var_items": [
+      1,
+      2,
+      4,
+      8,
+      16,
+      32,
+      64,
+      128
+    ],
+    "generated_tokens": 128,
+    "wall_s": 1.317947203759104,
+    "throughput_tok_per_s": 97.12073414998193,
+    "worker_requests": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "worker_wall_s": [
+      1.2559,
+      1.273,
+      1.2749,
+      1.2941,
+      1.2969,
+      1.3115,
+      1.3171,
+      1.3178
+    ],
+    "worker_total_dt_s": [
+      1.2551,
+      1.2719,
+      1.2741,
+      1.2934,
+      1.2961,
+      1.3105,
+      1.315,
+      1.3161
+    ],
+    "startup_s": 22.8136800811626
+  }
+]

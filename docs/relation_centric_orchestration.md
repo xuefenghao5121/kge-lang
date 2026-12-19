@@ -1,0 +1,109 @@
+# 关系中心编排（Relation-Centric Host Orchestration）设计总览
+
+## 1. 定位与核心思想
+
+本项目面向**动态异构推理**（生成式推荐/稀疏注意力/MoE/多塔/约束 beam 等），
+优化目标是 **Host 侧编排开销**，不是 NPU 设备算子执行时间。
+
+核心思想是两级结构：
+
+1. **关系规划层（Relation Planning Layer）**
+   - 输入：一批独立关系（`Relation`：op/weight、shape、TopK/KV 描述符、约束 trie、reducer 等）；
+   - 在每个 CPU 线程上并行完成纯 Host 工作：描述符合法性校验、InferShape/Tiling、
+     MemPlan（workspace/gather/scatter/offset/对齐）、异构分组与打包规划、约束 mask 构造；
+   - 规划阶段不调用 ACL/CANN 设备接口、不做设备内存分配，避免 CANN/ATen Host 全局锁竞争。
+2. **聚合执行层（Aggregate Execution Layer）**
+   - 按 `(op, weight, shape/tower/expert)` 对关系分组；
+   - 同组关系无 padding 连续打包，使用预分配/复用的 input/output/workspace buffer；
+   - 每组做一次聚合 ACLNN Launch（代码路径由 `aclnnMatmul` 等原语组成），
+     通过少 stream/双缓冲异步提交与 device 执行重叠；
+   - 对同构 dense decode，规划层通过 cost model 回退 batching/静态图。
+
+已被验证的设计边界：
+- **不采用**“每条关系一个 worker/executor/stream 独立下发”的旧并行方式：真实 NPU 上
+  CANN/ATen Host 锁竞争会让 W 增大反向劣化；关系并行只做规划层并行，执行层聚合。
+- 同构 dense decode（如 OneRec 主路径）不作为关系编排优势场景，保留 batching/图执行。
+
+## 2. 软件框架与关键代码
+
+| 路径 | 作用 |
+|---|---|
+| `cpp/qwen_host_orch/kge_planner_agg_runner.cpp` | 两级结构原型：并行关系规划 + 分组打包聚合执行 + 预分配 buffer + 15 类动态场景/异构权重组验证 |
+| `cpp/qwen_host_orch/kge_moe_runner.cpp` | 真实 MoE 专家 MLP 组件：真实 router/权重/ACLNN `gate→up→SiLU-mul→down`，支持 1M 长序列、TopK 描述符规划、双缓冲异步流水 |
+| `cpp/qwen_host_orch/kge_beam_runner.cpp` | 约束 Beam 组件：真实 OneRec SID Trie 约束规划 + ACLNN lm_head 聚合打分 + 异步流水 |
+| `cpp/qwen_host_orch/kge_qwen_runner.cpp` | Qwen 单层 gate_proj 场景验证：串行/关系并行/池化 MemPlan/双缓冲 |
+| `cpp/onerec_kge/onerec_kge.cpp`、`test_ext.cpp` | OneRec-1.7B C++ Host 下沉扩展：无 GIL、共享权重、Qwen3 前向 + 图/请求聚合执行 |
+| `cpp/cann_backend/`、`cpp/minimal_npu_op/`、`cpp/host_pipeline_proto.cpp` | 早期 CANN ACLNN 后端、最小 AscendC 算子、C++ HostPipeline 原型 |
+| `cpp/qwen_host_orch/build_*.sh` | 各 runner 的编译脚本 |
+| `scripts/prepare_*.py` | 真实 Qwen/OneRec 权重/隐藏状态/路由/Trie/描述符负载构造 |
+| `scripts/*benchmark*.py`、`cpp/qwen_host_orch/*runner*` | 真机执行与基线对比脚本 |
+| `ge/` | GE 仿真/图级编排探针与验证脚本 |
+| `proto/` | 早期 x86 关系编排原型（描述符/任务/编排器/分析） |
+
+## 3. 关键设计文档与实验报告
+
+| 文档 | 内容 |
+|---|---|
+| `reports/consolidated_results.md` | **全部场景验证结果集中汇总（当前主入口）** |
+| `reports/validation_scope_and_plan.md` | 验证范围、场景标记（dense decode 回退）、组件/基线计划 |
+| `reports/planner_agg_validation.md` | 两级结构、异构分组、15 场景 packed 聚合 vs padded batching |
+| `reports/moe_hetero_component_validation.md` | 真实 MoE 组件、真实 TopK 描述符规划验证 |
+| `reports/moe_long_sequence_1m_validation.md` | 1M 长序列 Host 隔离口径（plan/launch/sync 分离） |
+| `reports/async_overlap_validation.md` | MoE 真机 Host-Device 异步重叠 4 batch 流水验证 |
+| `reports/multitower_async_validation.md` | 多塔组件真机异步重叠验证 |
+| `reports/constrained_beam_validation.md` | 真实 OneRec + SID Trie 约束 Beam 正向验证 |
+| `reports/constrained_beam_relation_validation.md` | 约束 Beam 接入关系规划层 + 异步流水验证 |
+| `reports/ge_baseline_validation.md` | CANN GE 图引擎基线及异步 Host 提交口径 |
+| `reports/onerec_kge_cpp_validation.md`、`reports/onerec_kge_v2_comparison.md` | OneRec-1.7B C++ Host 下沉/两级方案验证 |
+| `reports/qwen_dynamic_scenarios_validation.md`、`reports/qwen_genrec_validation.md` | 15 类动态推理与生成式推荐场景对比 |
+| `reports/constraint_beam_relation_validation.md` | 约束 Beam 规划+聚合执行+异步流水 |
+| `reports/final_validation_summary.md`、`reports/consolidated_results.md` | 当前状态与后续待办 |
+
+## 4. 已验证的关键 Host 侧结果（真机 Ascend910_9362）
+
+- 111 关系真实 MoE 描述符：Host plan 串行 2.502ms → 并行 0.382ms（6.55×）；
+  relation Host span ≈0.56ms vs grouped/bucketed 串行 Host span ≈2.68/2.70ms；
+- 1M 长序列 MoE（2048 关系，输入常驻/同步拆分）：relation Host span 8.08ms vs
+  grouped 93.94ms（11.6×），同 exact-packed device wait 均 125.6ms；
+- 1M×4 batch 异步流水（8192 关系）：Host span 121.4ms vs 1499.4/1509.3ms（12.35×），
+  e2e 528.6 vs 1625.1/1707.2ms（3.07×/3.23×）；
+- 多塔 1M×4 batch（6144 关系）：Host span 84.6ms vs 1123.5/1122.7ms（13.3×），
+  e2e 526.7 vs 1250.5/1295.5ms（2.37×/2.46×）；
+- 约束 Beam（256 分支、真实 OneRec SID Trie、4 batch 异步）：Host span 53.6ms vs
+  bucketed_batched 790.4ms（14.7×），e2e 58.7 vs 794.5ms，logits max_abs_err=0；
+- CANN GE 图引擎异步 Host 提交口径（MoE 111 关系）：Host submit 中位数 0.430ms
+  （静态预编译图，不含动态关系规划；图加载约 10.4s）。
+
+注：同构 dense decode 已标记为回退 batching 场景（OneRec 上两级方案 286.9 vs batching 283.4 tok/s），
+不作为关系编排优势证据。
+
+## 5. 构建与运行（真机 NPU 容器）
+
+```bash
+source /home/developer/Ascend/cann-9.2.0/set_env.sh
+
+# 两级结构原型
+bash cpp/qwen_host_orch/build_planner_agg.sh
+# MoE / 多塔 + 异步
+bash cpp/qwen_host_orch/build_moe.sh
+# 约束 Beam
+g++ -std=c++17 -O2 -pthread -Icpp/qwen_host_orch \
+  -I/home/developer/Ascend/cann-9.2.0/include \
+  -I/home/developer/Ascend/cann-9.2.0/include/aclnnop/level2 \
+  cpp/qwen_host_orch/kge_beam_runner.cpp \
+  -L/home/developer/Ascend/cann-9.2.0/lib64 -Wl,-rpath,/home/developer/Ascend/cann-9.2.0/lib64 \
+  -lascendcl -lopapi -lnnopbase -o cpp/qwen_host_orch/kge_beam_runner
+
+# 负载构造示例
+python3 scripts/prepare_qwen_moe_long_workload.py
+python3 scripts/prepare_qwen_multitower_workload.py
+python3 scripts/prepare_onerec_beam_workload.py
+```
+
+## 6. 后续产品化方向
+
+- 抽出稳定 C++ SDK：`Relation/HostPlanner/AggregateExecutor/Backend` 接口、内存池/workspace、
+  多设备/多 stream、metrics/timeline；
+- 提供 Python binding/插件，接入现有推理框架与模型（OneRec/HSTU 等）；
+- 将约束 Beam Python 验证路径进一步产品化到统一 C++ 关系规划/执行框架；
+- 补齐通用算子覆盖、错误处理、安装包（CMake/wheel）与自动化回归。

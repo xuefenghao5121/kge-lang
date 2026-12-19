@@ -1,0 +1,168 @@
+[
+  {
+    "mode": "cpp_single_process_batch_equal_len",
+    "batch_size": 1,
+    "prompts_items": 8,
+    "generated_tokens": 16,
+    "wall_s": 0.409448241,
+    "throughput_tok_per_s": 39.07697823032045
+  },
+  {
+    "mode": "cpp_single_process_batch_equal_len",
+    "batch_size": 2,
+    "prompts_items": 8,
+    "generated_tokens": 32,
+    "wall_s": 0.407854863,
+    "throughput_tok_per_s": 78.45928270812355
+  },
+  {
+    "mode": "cpp_single_process_batch_equal_len",
+    "batch_size": 4,
+    "prompts_items": 8,
+    "generated_tokens": 64,
+    "wall_s": 0.411795062,
+    "throughput_tok_per_s": 155.41711376811023
+  },
+  {
+    "mode": "cpp_single_process_batch_equal_len",
+    "batch_size": 8,
+    "prompts_items": 8,
+    "generated_tokens": 128,
+    "wall_s": 0.411955219,
+    "throughput_tok_per_s": 310.7133836311466
+  },
+  {
+    "mode": "cpp_single_process_batch_varlen",
+    "batch_size": 8,
+    "var_items": [
+      1,
+      2,
+      4,
+      8,
+      16,
+      32,
+      64,
+      128
+    ],
+    "generated_tokens": 128,
+    "wall_s": 0.451707763,
+    "throughput_tok_per_s": 283.36905071078
+  },
+  {
+    "mode": "cpp_relation_parallel_workers_old",
+    "workers": 1,
+    "requests": 8,
+    "var_items": [
+      1,
+      2,
+      4,
+      8,
+      16,
+      32,
+      64,
+      128
+    ],
+    "generated_tokens": 128,
+    "wall_s": 4.146578355,
+    "throughput_tok_per_s": 30.868824616724265,
+    "match_padded_batch_tokens": true
+  },
+  {
+    "mode": "cpp_relation_parallel_workers_old",
+    "workers": 2,
+    "requests": 8,
+    "var_items": [
+      1,
+      2,
+      4,
+      8,
+      16,
+      32,
+      64,
+      128
+    ],
+    "generated_tokens": 128,
+    "wall_s": 2.14781599,
+    "throughput_tok_per_s": 59.59542185920686,
+    "match_padded_batch_tokens": true
+  },
+  {
+    "mode": "cpp_relation_parallel_workers_old",
+    "workers": 4,
+    "requests": 8,
+    "var_items": [
+      1,
+      2,
+      4,
+      8,
+      16,
+      32,
+      64,
+      128
+    ],
+    "generated_tokens": 128,
+    "wall_s": 4.136622257,
+    "throughput_tok_per_s": 30.943120267604364,
+    "match_padded_batch_tokens": true
+  },
+  {
+    "mode": "cpp_relation_parallel_workers_old",
+    "workers": 8,
+    "requests": 8,
+    "var_items": [
+      1,
+      2,
+      4,
+      8,
+      16,
+      32,
+      64,
+      128
+    ],
+    "generated_tokens": 128,
+    "wall_s": 4.6114948,
+    "throughput_tok_per_s": 27.756726517397354,
+    "match_padded_batch_tokens": true
+  },
+  {
+    "mode": "cpp_two_level_planner_aggregate_varlen",
+    "planner_threads": 8,
+    "requests": 8,
+    "var_items": [
+      1,
+      2,
+      4,
+      8,
+      16,
+      32,
+      64,
+      128
+    ],
+    "generated_tokens": 128,
+    "wall_s": 0.446218038,
+    "throughput_tok_per_s": 286.8552794811043,
+    "plan_serial_ms": 0.00672,
+    "plan_parallel_ms": 0.399597,
+    "exec_ms": 445.818341,
+    "e2e_ms": 446.218038,
+    "useful_prompt_tokens": 1563,
+    "padded_prompt_tokens": 5408,
+    "padding_waste": 3.4600127959053104,
+    "match_padded_batch_tokens": true
+  },
+  {
+    "mode": "cpp_two_level_planner_aggregate_equal_len",
+    "planner_threads": 8,
+    "batch_size": 8,
+    "prompts_items": 8,
+    "generated_tokens": 128,
+    "wall_s": 0.42760334899999997,
+    "throughput_tok_per_s": 299.3428379346019,
+    "plan_serial_ms": 0.00258,
+    "plan_parallel_ms": 0.423328,
+    "exec_ms": 427.179881,
+    "e2e_ms": 427.603349,
+    "padding_waste": 1.0,
+    "match_padded_batch_tokens": true
+  }
+]

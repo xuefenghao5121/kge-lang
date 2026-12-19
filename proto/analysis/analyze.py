@@ -333,6 +333,7 @@ def run(kind: str, runs_path, out_path, plots_dir, quiet: bool = False) -> dict:
     drift = drift_table(runs)
     drift.to_csv(out_path.with_name(f"{out_path.stem}_drift.csv"), index=False)
     result["drift"] = drift
+    prefix = out_path.stem
 
     if kind == "e1":
         plot_e1(agg, plots_dir / "e1_host_compression.png")
@@ -348,14 +349,14 @@ def run(kind: str, runs_path, out_path, plots_dir, quiet: bool = False) -> dict:
             cross["shift_vs_serial"] = [
                 (s_cross - t) / s_cross * 100.0 if pd.notna(t) else float("nan") for t in cross["td_cross_us"]
             ]
-        cross.to_csv(out_path.with_name("e2_crossing.csv"), index=False)
+        cross.to_csv(out_path.with_name(f"{prefix}_crossing.csv"), index=False)
         plot_e2(agg, plots_dir / "e2_e2e_vs_td.png", cross)
         result["cross"] = cross
     elif kind == "e3":
         qmins = pd.DataFrame(
             [q_min(agg, m, profile=p) for m in _ordered_modes(agg) if m != "serial" for p in sorted(agg["profile"].unique(), key=lambda p: PROFILE_ORDER.get(p, 99))]
         )
-        qmins.to_csv(out_path.with_name("e3_qmin.csv"), index=False)
+        qmins.to_csv(out_path.with_name(f"{prefix}_qmin.csv"), index=False)
         plot_e3(agg, plots_dir / "e3_net_benefit.png", qmins)
         result["qmin"] = qmins
     elif kind == "e1b":
@@ -365,7 +366,7 @@ def run(kind: str, runs_path, out_path, plots_dir, quiet: bool = False) -> dict:
         q = int(ref["Q"].iloc[0]) if not ref.empty else int(agg["Q"].iloc[0])
         prof = str(ref["profile"].iloc[0]) if not ref.empty else str(agg["profile"].iloc[0])
         thr = pd.DataFrame([lock_threshold(agg, m, Q=q, profile=prof) for m in ("stage_process", "relation_process")])
-        thr.to_csv(out_path.with_name("e5_threshold.csv"), index=False)
+        thr.to_csv(out_path.with_name(f"{prefix}_threshold.csv"), index=False)
         plot_e5(agg, plots_dir / "e5_lock_fraction.png")
         result["threshold"] = thr
 

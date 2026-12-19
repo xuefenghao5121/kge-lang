@@ -1,0 +1,48 @@
+{
+  "mode": "onerec_constrained_beam_real_npu",
+  "beam": 4,
+  "steps": 3,
+  "sid_a": 8192,
+  "sid_b": 8192,
+  "sid_c": 8192,
+  "wall_s": 0.6661034170538187,
+  "beams": [
+    {
+      "tokens": [
+        "<s_a_37>",
+        "<s_b_267>",
+        "<s_c_433>"
+      ],
+      "score": 35.6875,
+      "allowed": true
+    },
+    {
+      "tokens": [
+        "<s_a_37>",
+        "<s_b_272>",
+        "<s_c_453>"
+      ],
+      "score": 34.0,
+      "allowed": true
+    },
+    {
+      "tokens": [
+        "<s_a_41>",
+        "<s_b_296>",
+        "<s_c_483>"
+      ],
+      "score": 33.375,
+      "allowed": true
+    },
+    {
+      "tokens": [
+        "<s_a_37>",
+        "<s_b_274>",
+        "<s_c_456>"
+      ],
+      "score": 32.875,
+      "allowed": true
+    }
+  ],
+  "ok": true
+}

@@ -1,10 +1,10 @@
 {
- "n_workers": 7,
- "single_worker_us": 245.5058,
- "all_workers_early_us": 338.3894,
- "all_workers_late_us": 338.56680000000006,
- "ratio_early": 1.3783356645749307,
- "ratio_late": 1.3790582544282053,
- "seconds_per_sample": 0.051227528999999994,
+ "n_workers": 27,
+ "single_worker_us": 638.672,
+ "all_workers_early_us": 638.072,
+ "all_workers_late_us": 638.5899000000001,
+ "ratio_early": 0.9990605506425834,
+ "ratio_late": 0.9998714520129268,
+ "seconds_per_sample": 0.053193359999999995,
  "governor": "performance"
 }

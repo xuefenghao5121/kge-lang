@@ -54,8 +54,10 @@ def read_topology() -> list[Core]:
     """从 /proc/cpuinfo 读逻辑 CPU 到物理核的映射，按最小逻辑 CPU 排序。
 
     在混合架构 CPU 上，带超线程的是 P-core，只有一个逻辑 CPU 的是 E-core。
+    没有 core id 字段（如鲲鹏 / aarch64 容器）时，每个逻辑 CPU 自成一个物理核。
     """
     per_cpu: dict[int, int] = {}
+    processors: list[int] = []
     current = -1
     for line in Path("/proc/cpuinfo").read_text().splitlines():
         key, sep, value = line.partition(":")
@@ -65,8 +67,11 @@ def read_topology() -> list[Core]:
         value = value.strip()
         if key == "processor":
             current = int(value)
+            processors.append(current)
         elif key == "core id" and current >= 0:
             per_cpu[current] = int(value)
+    if not per_cpu:
+        per_cpu = {cpu: cpu for cpu in processors}
     groups: dict[int, list[int]] = {}
     for cpu, core_id in per_cpu.items():
         groups.setdefault(core_id, []).append(cpu)
@@ -88,12 +93,30 @@ class CpuPlan:
 
 
 def plan_cpus(avoid: set[int] = frozenset()) -> CpuPlan:
-    """规划绑核：worker 依次占 P-core 的主线程；主进程放 E-core，没有 E-core 时用 worker 之外的核。
+    """规划绑核。
+
+    - 有超线程核（x86 混合架构）：worker 依次占 P-core 的主线程；主进程放 E-core，没有 E-core 时用 worker 之外的核。
+    - 全部是无超线程的同构核（如鲲鹏）：最后一个可用核留给主进程，其余按核排序给 worker。
 
     avoid 里的逻辑 CPU 及其所在物理核都不会被使用。
     """
     cores = read_topology()
     free = [c for c in cores if not any(cpu in avoid for cpu in c.cpus)]
+    if not free:
+        raise RuntimeError("没有可用的 CPU")
+    if not any(c.hyperthreaded for c in cores):
+        if len(free) >= 2:
+            workers, parent = free[:-1], free[-1]
+        else:
+            workers, parent = free, free[0]
+        return CpuPlan(
+            worker_cpus=tuple(c.primary for c in workers),
+            serial_cpu=workers[0].primary,
+            parent_cpu=parent.primary,
+            pcores=len(workers),
+            ecores=0,
+            avoided_cpus=tuple(sorted(avoid)),
+        )
     pc = [c for c in free if c.hyperthreaded]
     ec = [c for c in free if not c.hyperthreaded]
     slots = [c.primary for c in pc] + [c.cpus[1] for c in pc if len(c.cpus) > 1]
@@ -186,6 +209,29 @@ def process_thread_cpus(pid: int) -> list[int]:
     return out
 
 
+def cpu_quota_cores() -> float | None:
+    """cgroup 的 CPU 带宽上限（核数）。没有配额限制时返回 None。"""
+    # cgroup v2: /sys/fs/cgroup/cpu.max = "<quota> <period>" 或 "max <period>"
+    try:
+        text = Path("/sys/fs/cgroup/cpu.max").read_text().split()
+        if text and text[0] != "max":
+            quota, period = float(text[0]), float(text[1])
+            if quota > 0 and period > 0:
+                return quota / period
+    except (OSError, ValueError, IndexError):
+        pass
+    # cgroup v1: 容器里 /sys/fs/cgroup/cpu 直接是当前 cgroup 的视图
+    for base in ("/sys/fs/cgroup/cpu", "/sys/fs/cgroup/cpu,cpuacct"):
+        try:
+            quota = float(Path(base, "cpu.cfs_quota_us").read_text().strip())
+            period = float(Path(base, "cpu.cfs_period_us").read_text().strip())
+        except (OSError, ValueError):
+            continue
+        if quota > 0 and period > 0:
+            return quota / period
+    return None
+
+
 def busy_processes(sample_s: float = 0.2, threshold_pct: float = 50.0) -> list[dict]:
     """采样一小段时间，返回持续占用 CPU 超过阈值、且不属于本会话的其他进程。
 
@@ -197,6 +243,7 @@ def busy_processes(sample_s: float = 0.2, threshold_pct: float = 50.0) -> list[d
     ncpu = sum(len(c.cpus) for c in read_topology())
     my_pid = os.getpid()
     my_session = os.getsid(0)
+    ignore_comms = {s.strip() for s in os.environ.get("KGE_BUSY_IGNORE_COMMS", "").split(",") if s.strip()}
     before = _thread_snapshot()
     t0 = time.monotonic()
     time.sleep(sample_s)
@@ -215,6 +262,8 @@ def busy_processes(sample_s: float = 0.2, threshold_pct: float = 50.0) -> list[d
         except (OSError, IndexError, ValueError):
             continue
         if session == my_session:
+            continue
+        if comm in ignore_comms:
             continue
         deltas = {tid: ticks - before[pid].get(tid, ticks) for tid, ticks in threads.items()}
         pct = sum(deltas.values()) / os.sysconf("SC_CLK_TCK") / elapsed * 100.0

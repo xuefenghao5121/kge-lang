@@ -1,0 +1,3 @@
+experiment,mode,Q,topk,profile,td_us,n_workers,chunk_size,lock_fraction,n_rounds,p50_min,p50_max,drift_pct
+kp_n1c1,relation_process,128,2048,medium,0.0,1,1,0.0,1,2044108.96,2044108.96,0.0
+kp_n1c1,serial,128,2048,medium,0.0,0,0,0.0,1,2353651.608,2353651.608,0.0

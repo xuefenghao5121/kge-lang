@@ -1,0 +1,53 @@
+[
+  {
+    "repeat": 0,
+    "mode": "serial",
+    "workers": 0,
+    "Q": 128,
+    "N": 4096,
+    "chunk": 1,
+    "host_span_ms": 68.4518,
+    "last_launch_ms": 68.4517,
+    "host_events": 384,
+    "launches": 128,
+    "validation_total": 128,
+    "validation_ok": 128,
+    "validation_failed": 0,
+    "checksum": "1288636140528728269",
+    "error": ""
+  },
+  {
+    "repeat": 1,
+    "mode": "serial",
+    "workers": 0,
+    "Q": 128,
+    "N": 4096,
+    "chunk": 1,
+    "host_span_ms": 15.6976,
+    "last_launch_ms": 15.6975,
+    "host_events": 384,
+    "launches": 128,
+    "validation_total": 128,
+    "validation_ok": 128,
+    "validation_failed": 0,
+    "checksum": "1288636140528728269",
+    "error": ""
+  },
+  {
+    "repeat": 2,
+    "mode": "serial",
+    "workers": 0,
+    "Q": 128,
+    "N": 4096,
+    "chunk": 1,
+    "host_span_ms": 15.9339,
+    "last_launch_ms": 15.9338,
+    "host_events": 384,
+    "launches": 128,
+    "validation_total": 128,
+    "validation_ok": 128,
+    "validation_failed": 0,
+    "checksum": "1288636140528728269",
+    "error": ""
+  }
+]

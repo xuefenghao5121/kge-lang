@@ -1,0 +1,80 @@
+[
+  {
+    "workers": 1,
+    "max_new_tokens": 32,
+    "per_worker_dt_s": [
+      0.9766
+    ],
+    "generated_per_worker": [
+      32
+    ],
+    "total_generated": 32,
+    "wall_s": 0.9765932559967041,
+    "throughput_tok_per_s": 32.76696803250093,
+    "startup_s": 10.342237710952759
+  },
+  {
+    "workers": 2,
+    "max_new_tokens": 32,
+    "per_worker_dt_s": [
+      1.032,
+      1.0532
+    ],
+    "generated_per_worker": [
+      32,
+      32
+    ],
+    "total_generated": 64,
+    "wall_s": 1.053269624710083,
+    "throughput_tok_per_s": 60.76316880173609,
+    "startup_s": 9.80223798751831
+  },
+  {
+    "workers": 4,
+    "max_new_tokens": 32,
+    "per_worker_dt_s": [
+      1.0095,
+      1.0414,
+      1.0615,
+      1.0663
+    ],
+    "generated_per_worker": [
+      32,
+      32,
+      32,
+      32
+    ],
+    "total_generated": 128,
+    "wall_s": 1.0662868022918701,
+    "throughput_tok_per_s": 120.04274996640454,
+    "startup_s": 13.734849452972412
+  },
+  {
+    "workers": 8,
+    "max_new_tokens": 32,
+    "per_worker_dt_s": [
+      1.0521,
+      1.0736,
+      1.1028,
+      1.1051,
+      1.1148,
+      1.1155,
+      1.1184,
+      1.1218
+    ],
+    "generated_per_worker": [
+      32,
+      32,
+      32,
+      32,
+      32,
+      32,
+      32,
+      32
+    ],
+    "total_generated": 256,
+    "wall_s": 1.1219515800476074,
+    "throughput_tok_per_s": 228.17383972054947,
+    "startup_s": 17.3212411403656
+  }
+]

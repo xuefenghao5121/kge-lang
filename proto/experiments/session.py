@@ -8,7 +8,7 @@ from concurrent.futures import wait
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from proto.common import WARM_SPIN_NS, busy_cpus, busy_processes, now_ns, plan_cpus, process_thread_cpus, read_topology, set_affinity, spin_ns
+from proto.common import WARM_SPIN_NS, busy_cpus, busy_processes, cpu_quota_cores, now_ns, plan_cpus, process_thread_cpus, read_topology, set_affinity, spin_ns
 from proto.descriptors.generator import Relation, generate, validate
 from proto.orchestrator.executors import HostPool, noop
 from proto.tasks.host_tasks import TASK_CHAIN, KernelConfig, ProfileCost, kernel_config_from, load_profiles, measure_actual, measure_one_pass
@@ -106,7 +106,8 @@ class Session:
         self.warm_spin_ns = warm_spin_ns
         self.spec = load_profiles(profiles_path)
         self.kernel_cfg = kernel_config_from(self.spec)
-        self._core_of = {cpu: c.core_id for c in read_topology() for cpu in c.cpus}
+        topology = read_topology()
+        self._core_of = {cpu: c.core_id for c in topology for cpu in c.cpus}
         self._cpus_of_core: dict[int, list[int]] = {}
         for cpu, core_id in self._core_of.items():
             self._cpus_of_core.setdefault(core_id, []).append(cpu)
@@ -114,8 +115,13 @@ class Session:
         self._requested_workers = max_workers
         self.busy = busy_processes()
         self.cpu_plan = plan_cpus(self._whole_cores(self._avoid_cpus | busy_cpus(self.busy)))
-        self.total_pcores = sum(1 for c in read_topology() if c.hyperthreaded)
-        # 有后台占核进程时给它留一个 P-core 的余量：它换到哪里，可用 worker 数都不变
+        # 同构无超线程机器（如鲲鹏）给主进程留一个核，worker 上限是核数减 1；
+        # 容器 cgroup 的 CPU 配额小于可见核数时，以配额为准
+        quota = cpu_quota_cores()
+        cap_cores = len(topology) if quota is None else min(len(topology), int(quota))
+        n_hyper = sum(1 for c in topology if c.hyperthreaded)
+        self.total_pcores = min(n_hyper, cap_cores) if n_hyper else max(1, cap_cores - 1)
+        # 有后台占核进程时给它留一个核的余量：它换到哪里，可用 worker 数都不变
         self.stable_max_workers = max(1, min(max_workers, self.total_pcores - (1 if self.busy else 0)))
         self.max_workers = max(1, min(self.stable_max_workers, self.cpu_plan.max_workers))
         self._busy_pids = [p["pid"] for p in self.busy]

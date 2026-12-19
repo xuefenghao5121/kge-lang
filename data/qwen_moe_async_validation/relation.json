@@ -1,0 +1,24 @@
+[
+  {
+    "repeat": 0,
+    "mode": "relation",
+    "iters": 4,
+    "relations": 8192,
+    "useful_tokens": 1048576,
+    "computed_tokens": 1048576,
+    "padding_waste": 1,
+    "plan_serial_ms": 374.923,
+    "plan_parallel_ms": 30.1394,
+    "plan_ms_total": 120.558,
+    "launch_ms_total": 0.796685,
+    "host_span_ms": 121.354,
+    "sync_wait_ms": 406.808,
+    "e2e_ms": 528.647,
+    "throughput_useful_tok_s": 7.93404e+06,
+    "validation_total": 4,
+    "validation_ok": 4,
+    "max_abs_err": 0,
+    "checksum": "893435985378573983",
+    "error": ""
+  }
+]

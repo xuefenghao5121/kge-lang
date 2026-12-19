@@ -1,0 +1,7 @@
+experiment,mode,Q,topk,profile,td_us,n_workers,chunk_size,lock_fraction,n_rounds,p50_min,p50_max,drift_pct
+kp_chunk1,stage_process,64,2048,medium,0.0,27,1,0.0,1,71693.941,71693.941,0.0
+kp_chunk1,relation_process,128,2048,medium,0.0,27,1,0.0,1,91662.913,91662.913,0.0
+kp_chunk1,relation_process,64,2048,medium,0.0,27,1,0.0,1,53752.92,53752.92,0.0
+kp_chunk1,stage_process,128,2048,medium,0.0,27,1,0.0,1,118928.408,118928.408,0.0
+kp_chunk1,serial,128,2048,medium,0.0,0,0,0.0,1,2510441.697,2510441.697,0.0
+kp_chunk1,serial,64,2048,medium,0.0,0,0,0.0,1,1257075.219,1257075.219,0.0

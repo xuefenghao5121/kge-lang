@@ -1,0 +1,107 @@
+#include <acl/acl.h>
+#include <aclnn/acl_meta.h>
+#include "aclnn_matmul.h"
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <fstream>
+#include <iostream>
+#include <mutex>
+#include <string>
+#include <sstream>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+using i64=int64_t; using u64=uint64_t;
+static i64 ns(){timespec t{};clock_gettime(CLOCK_MONOTONIC,&t);return i64(t.tv_sec)*1000000000LL+t.tv_nsec;}
+static void chk(int r,const char* w){if(r)throw std::runtime_error(std::string(w)+" ret="+std::to_string(r));}
+static float bf2f(uint16_t b){uint32_t u=uint32_t(b)<<16;float f;memcpy(&f,&u,4);return f;}
+struct Branch{int node;std::vector<int> pref;};
+struct Work{int Q,H,V,S;std::vector<uint16_t> hid,w,ref;std::unordered_map<int,std::vector<std::pair<int,int>>> adj;std::vector<Branch> br;};
+static std::vector<uint16_t> rd16(const std::string&p,size_t n){std::ifstream f(p,std::ios::binary);if(!f)throw std::runtime_error("open "+p);std::vector<uint16_t>v(n);f.read((char*)v.data(),n*2);if(!f)throw std::runtime_error("read "+p);return v;}
+int main(int argc,char**argv){
+  std::string dir="/mnt/workspace/models/onerec_beam_workload", mode="relation", out;
+  int iters=4, threads=8, repeat=1;
+  for(int i=1;i<argc;i++){std::string a=argv[i];auto nx=[&]()->const char*{if(i+1>=argc)std::exit(2);return argv[++i];};
+    if(a=="--workload-dir")dir=nx(); else if(a=="--mode")mode=nx(); else if(a=="--iters")iters=atoi(nx());
+    else if(a=="--planner-threads")threads=atoi(nx()); else if(a=="--repeat")repeat=atoi(nx()); else if(a=="--json-out")out=nx();}
+  try{
+    aclInit(nullptr); aclrtSetDevice(0);
+    Work w; w.Q=256; w.H=2048; w.V=176384; w.S=4;
+    std::ifstream mf(dir+"/meta.json"); (void)mf;
+    w.hid=rd16(dir+"/hidden.bin",size_t(w.Q)*w.H);
+    w.w=rd16(dir+"/weight.bin",size_t(w.H)*w.V);
+    w.ref=rd16(dir+"/ref.bin",size_t(w.S)*w.V);
+    std::ifstream ef(dir+"/trie_edges.txt"); int p,t,c;
+    while(ef>>p>>t>>c) w.adj[p].push_back({t,c});
+    std::ifstream bf(dir+"/branches.txt"); int q; 
+    while(bf>>q>>p){Branch b;b.node=p;int v;std::string rest;std::getline(bf,rest);std::istringstream is(rest);while(is>>v)b.pref.push_back(v);w.br.push_back(b);}
+    if((int)w.br.size()!=w.Q) throw std::runtime_error("branches count");
+    aclrtStream stream; chk(aclrtCreateStream(&stream),"create stream");
+    void *dh,*dw,*dout[2]; u64 ws0=0; aclTensor *th,*tw,*to[2]; aclOpExecutor* ex0=nullptr;
+    chk(aclrtMalloc(&dh,w.hid.size()*2,ACL_MEM_MALLOC_HUGE_FIRST),"malloc h");
+    chk(aclrtMemcpy(dh,w.hid.size()*2,w.hid.data(),w.hid.size()*2,ACL_MEMCPY_HOST_TO_DEVICE),"copy h");
+    chk(aclrtMalloc(&dw,w.w.size()*2,ACL_MEM_MALLOC_HUGE_FIRST),"malloc w");
+    chk(aclrtMemcpy(dw,w.w.size()*2,w.w.data(),w.w.size()*2,ACL_MEMCPY_HOST_TO_DEVICE),"copy w");
+    auto mk=[&](void*ptr,i64 r,i64 cc){int64_t sh[2]={r,cc};int64_t st[2]={cc,1};return aclCreateTensor(sh,2,ACL_BF16,st,0,ACL_FORMAT_ND,sh,2,ptr);};
+    th=mk(dh,w.Q,w.H); tw=mk(dw,w.H,w.V);
+    for(int s=0;s<2;s++){
+      chk(aclrtMalloc(&dout[s],size_t(w.Q)*w.V*2,ACL_MEM_MALLOC_HUGE_FIRST),"malloc out");
+      to[s]=mk(dout[s],w.Q,w.V);
+    }
+    // planning function
+    auto plan_one=[&](int i)->std::pair<int,u64>{
+      const Branch& b=w.br[i]; int node=0;
+      for(int tok:b.pref){auto it=w.adj.find(node);int nxt=-1;if(it!=w.adj.end())for(auto&e:it->second)if(e.first==tok){nxt=e.second;break;}if(nxt<0)throw std::runtime_error("bad trie prefix");node=nxt;}
+      auto it=w.adj.find(node); auto* ch=(it==w.adj.end()?nullptr:&it->second);
+      thread_local std::vector<uint8_t> mask; mask.assign(w.V,0);
+      u64 acc=0; int cnt=0;
+      if(ch){for(auto& e:*ch){mask[e.first]=1;acc=(acc*1000003ULL+u64(e.first)+u64(e.second)*131)%((1ULL<<61)-1);cnt++;}}
+      for(int j=0;j<w.V;j++) acc=(acc*1000003ULL+mask[j]+u64(j))%((1ULL<<61)-1);
+      return {cnt,acc};};
+    auto run_plan=[&](bool parallel)->double{
+      auto t0=ns(); std::vector<std::pair<int,u64>> res(w.Q);
+      if(!parallel){for(int i=0;i<w.Q;i++)res[i]=plan_one(i);}
+      else{std::vector<std::thread> ts;for(int t=0;t<threads;t++)ts.emplace_back([&,t](){for(int i=t;i<w.Q;i+=threads)res[i]=plan_one(i);});for(auto&x:ts)x.join();}
+      auto t1=ns(); (void)res; return double(t1-t0)/1e6;};
+    // warmup graph
+    void* dwws=nullptr; u64 wscap=0;
+    for(int it=0;it<iters;it++){
+      int slot=it&1; aclOpExecutor* ex=nullptr; u64 ws=0;
+      chk(aclnnMatmulGetWorkspaceSize(th,tw,to[slot],0,&ws,&ex),"ws");
+      if(ws>wscap){if(dwws)aclrtFree(dwws);chk(aclrtMalloc(&dwws,ws,ACL_MEM_MALLOC_HUGE_FIRST),"malloc ws");wscap=ws;}
+      chk(aclnnMatmul(ws?dwws:nullptr,ws,ex,stream),"mm");
+    }
+    aclrtSynchronizeStream(stream);
+    std::ostringstream js; js<<"[\n";
+    for(int rep=0;rep<repeat;rep++){
+      double plan_tot=0, launch_tot=0; i64 t0=ns(); void* dws=nullptr; u64 cap=0;
+      for(int it=0;it<iters;it++){
+        // plan phase
+        plan_tot+=run_plan(mode=="relation");
+        int slot=it&1; i64 s0=ns(); aclOpExecutor* ex=nullptr; u64 ws=0;
+        chk(aclnnMatmulGetWorkspaceSize(th,tw,to[slot],0,&ws,&ex),"ws");
+        if(ws>cap){if(dws)aclrtFree(dws);chk(aclrtMalloc(&dws,ws,ACL_MEM_MALLOC_HUGE_FIRST),"malloc ws");cap=ws;}
+        chk(aclnnMatmul(ws?dws:nullptr,ws,ex,stream),"mm");
+        launch_tot+=double(ns()-s0)/1e6;
+      }
+      i64 w0=ns(); chk(aclrtSynchronizeStream(stream),"sync"); i64 w1=ns();
+      int last=(iters-1)&1; std::vector<uint16_t> hout(size_t(w.S)*w.V);
+      chk(aclrtMemcpy(hout.data(),hout.size()*2,dout[last],hout.size()*2,ACL_MEMCPY_DEVICE_TO_HOST),"d2h");
+      double maxerr=0; int bad=0;
+      for(size_t i=0;i<hout.size();i++){double e=std::abs(bf2f(hout[i])-bf2f(w.ref[i])); if(e>maxerr)maxerr=e; if(e>0.05)bad++;}
+      double e2e=double(w1-t0)/1e6;
+      double host=plan_tot+launch_tot;
+      js<<"  {\"repeat\":"<<rep<<",\"mode\":\""<<mode<<"\",\"iters\":"<<iters<<",\"branches\":"<<w.Q
+        <<",\"plan_total_ms\":"<<plan_tot<<",\"launch_total_ms\":"<<launch_tot
+        <<",\"host_span_ms\":"<<host<<",\"sync_wait_ms\":"<<double(w1-w0)/1e6
+        <<",\"e2e_ms\":"<<e2e<<",\"max_abs_err\":"<<maxerr<<",\"bad\":"<<bad<<"}";
+      if(rep+1<repeat)js<<",\n";
+      std::cout<<"RUN rep="<<rep<<" mode="<<mode<<" iters="<<iters<<" host_span_ms="<<host
+               <<" plan_total_ms="<<plan_tot<<" sync_ms="<<double(w1-w0)/1e6
+               <<" e2e_ms="<<e2e<<" max_abs_err="<<maxerr<<" bad="<<bad<<"\n";
+    }
+    js<<"\n]\n"; if(!out.empty()){std::ofstream f(out);f<<js.str();}
+    aclFinalize(); std::_Exit(0);
+  }catch(const std::exception&e){std::cerr<<"ERR "<<e.what()<<"\n";aclFinalize();return 1;}
+}

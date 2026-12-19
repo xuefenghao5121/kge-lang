@@ -1,4 +1,8 @@
-# kge-lang：x86 关系级 Host 编排原型
+# kge-lang：关系级 Host 编排（原型 + 真机 C++ 实现）
+
+> 真机 NPU 实现、设计总结与集中结果见：
+> [docs/relation_centric_orchestration.md](docs/relation_centric_orchestration.md)、
+> [reports/consolidated_results.md](reports/consolidated_results.md)。
 
 验证一个设计思路：在面向计算图的执行之前，先在 Host 侧组织一个面向"关系"的图，
 以关系为单位并行完成 InferShape / Tiling / 内存规划，能否把下发时间压缩到让端到端离开 Host Bound。

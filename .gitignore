@@ -7,3 +7,18 @@ __pycache__/
 
 # 实验临时产物
 *.log
+
+# 生成产物与仿真日志
+*.o
+*.so
+*.so.*
+core*.dump
+kernel_meta/
+profile_*_log0.toml
+cpp/build/
+cpp/cann_backend/kge_cann_runner
+cpp/minimal_npu_op/vector_add_host
+cpp/qwen_host_orch/kge_qwen_runner
+cpp/qwen_host_orch/kge_moe_runner
+cpp/qwen_host_orch/kge_planner_agg_runner
+cpp/qwen_host_orch/kge_beam_runner

@@ -317,7 +317,7 @@ def run_experiment(args) -> int:
     configs = build_configs(spec, cal, session.max_workers)
     runs_path = ROOT / "data" / f"{name}_runs.csv"
     out_path = ROOT / "data" / f"{name}.csv"
-    plots_dir = ROOT / "plots"
+    plots_dir = ROOT / spec.get("plots_dir", "plots")
     meta_path = ROOT / "data" / f"{name}_meta.json"
 
     done = done_repeats(runs_path)
@@ -378,7 +378,7 @@ def run_experiment(args) -> int:
     session.shutdown()
 
     if n_done and len(done_repeats(runs_path)) >= total_runs:
-        analyze.run(name if name in ANALYZE_KINDS else "custom", runs_path, out_path, plots_dir)
+        analyze.run(spec.get("analyze_kind") or (name if name in ANALYZE_KINDS else "custom"), runs_path, out_path, plots_dir)
     return 0
 
 

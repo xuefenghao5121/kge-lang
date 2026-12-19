@@ -45,6 +45,14 @@ def collect_env() -> dict:
         if line.startswith("model name"):
             model = line.split(":", 1)[1].strip()
             break
+    if not model:
+        for path in ("/proc/device-tree/model", "/sys/firmware/devicetree/base/model"):
+            text = _read(path).rstrip("\x00").strip()
+            if text:
+                model = text
+                break
+    if not model:
+        model = platform.processor() or platform.machine()
     meminfo = {}
     for line in Path("/proc/meminfo").read_text().splitlines()[:3]:
         key, value = line.split(":", 1)
@@ -56,13 +64,15 @@ def collect_env() -> dict:
         idle.append({"name": _read(base + "name"), "latency_us": int(_read(base + "latency") or 0)})
         state += 1
     cores = read_topology()
+    n_hyper = sum(1 for c in cores if c.hyperthreaded)
     return {
         "kernel": _read("/proc/sys/kernel/osrelease"),
         "cmdline": _read("/proc/cmdline"),
         "cpu_model": model,
         "logical_cpus": sum(len(c.cpus) for c in cores),
-        "pcores": sum(1 for c in cores if c.hyperthreaded),
+        "pcores": n_hyper,
         "ecores": sum(1 for c in cores if not c.hyperthreaded),
+        "homogeneous": n_hyper == 0,
         "numa_nodes": len([p for p in Path("/sys/devices/system/node").glob("node[0-9]*")]),
         "governor": _read(CPUFREQ + "scaling_governor"),
         "scaling_driver": _read(CPUFREQ + "scaling_driver"),
@@ -206,13 +216,27 @@ def build_report(data: dict, freq_section: str) -> str:
         )
     sleep_lines = [f"| {t} | {v['p50_us']:.1f} | {v['p95_us']:.1f} |" for t, v in sleep.items()]
     idle_text = "，".join(f"{s['name']} 退出延迟 {s['latency_us']} µs" for s in env["cpuidle"])
+    if env.get("homogeneous"):
+        cpu_desc = f"- CPU：{env['cpu_model']}，{env['logical_cpus']} 个同构核（无超线程），{env['numa_nodes']} 个 NUMA 节点"
+        bind_lines = (
+            f"- worker：逻辑 CPU {plan['worker_cpus'][:n_max]}，各占一个核；worker 数 N={n_max}\n"
+            f"- serial 模式的主进程：逻辑 CPU {plan['serial_cpu']}\n"
+            f"- 并行模式的主进程、进程池管理线程、Device 线程：逻辑 CPU {plan['parent_cpu']}（专用核，不与 worker 共用）"
+        )
+    else:
+        cpu_desc = f"- CPU：{env['cpu_model']}，{env['pcores']} 个 P-core（带超线程）+ {env['ecores']} 个 E-core，共 {env['logical_cpus']} 个逻辑 CPU，{env['numa_nodes']} 个 NUMA 节点"
+        bind_lines = (
+            f"- worker：逻辑 CPU {plan['worker_cpus'][:n_max]}，各占一个 P-core 的主线程；同构 worker 数 N={n_max}\n"
+            f"- serial 模式的主进程：逻辑 CPU {plan['serial_cpu']}\n"
+            f"- 并行模式的主进程、进程池管理线程、Device 线程：逻辑 CPU {plan['parent_cpu']}（E-core）"
+        )
     md = f"""# 环境与基线校准（T0）
 
 测量时间：{data.get('generated_at', '（见 data/baseline.json 的修改时间）')}，脚本 `proto/experiments/baseline_timing.py`，原始数据 `data/baseline.json`。
 
 ## 机器
 
-- CPU：{env['cpu_model']}，{env['pcores']} 个 P-core（带超线程）+ {env['ecores']} 个 E-core，共 {env['logical_cpus']} 个逻辑 CPU，{env['numa_nodes']} 个 NUMA 节点
+{cpu_desc}
 - 内核 {env['kernel']}；`isolcpus`={env['isolcpus'] or '无'}，`nohz_full`={env['nohz_full'] or '无'}
 - 调频：driver `{env['scaling_driver']}`，governor `{env['governor']}`，EPP `{env['epp']}`，频率范围 {env['freq_min_khz']/1000:.0f}–{env['freq_max_khz']/1000:.0f} MHz。{data.get('governor_note') or governor_note()}
 - timer slack：{env['timerslack_ns']/1000:.0f} µs
@@ -226,13 +250,11 @@ def build_report(data: dict, freq_section: str) -> str:
 
 {chr(10).join(busy_lines)}
 
-它没有绑核并且会换核。实验在每次运行前检查它的位置，把它所在的物理核整个排除；有这类进程时固定给它留一个 P-core 的余量，所以可用 worker 数不随它换核而变。每次运行还记录它当时是否压在实验核上（runs CSV 的 `bg_overlap` 列）。
+它没有绑核并且会换核。实验在每次运行前检查它的位置，把它所在的物理核整个排除；有这类进程时固定给它留一个核的余量，所以可用 worker 数不随它换核而变。每次运行还记录它当时是否压在实验核上（runs CSV 的 `bg_overlap` 列）。
 
 ## 绑核方案
 
-- worker：逻辑 CPU {plan['worker_cpus'][:n_max]}，各占一个 P-core 的主线程；同构 worker 数 N={n_max}
-- serial 模式的主进程：逻辑 CPU {plan['serial_cpu']}
-- 并行模式的主进程、进程池管理线程、Device 线程：逻辑 CPU {plan['parent_cpu']}（E-core）
+{bind_lines}
 - 避开的逻辑 CPU：{plan['avoided_cpus']}
 - 每次计时前主进程和全部 worker 自旋 {data['warm_spin_ns']/1e6:.0f} ms
 
@@ -244,7 +266,7 @@ O_hot：worker 连续被喂空任务时每个任务的平均下发成本。O_col
 
 {fmt_overhead(data['overhead'])}
 
-三档任务成本按 **O_hot（process，N={n_max}）= {calj['o_hot_us']:.1f} µs** 定标。这个值是定标前紧接着重测的一次；O_hot 自身在各次测量间有 ±20% 的波动（本次工作中见到 57–92 µs），所以所有实验复用同一份定标（`data/baseline.json`），不各自重测。
+三档任务成本按 **O_hot（process，N={n_max}）= {calj['o_hot_us']:.1f} µs** 定标。这个值是定标前紧接着重测的一次；O_hot 自身在各次测量间可差 ±20%，所以所有实验复用同一份定标（`data/baseline.json`），不各自重测。
 
 ## 任务成本校准
 
@@ -295,7 +317,7 @@ def build_freq_text(probe: dict | None) -> str:
         f"{probe['n_workers']} 个 worker 同时满载、持续约 {seconds:.0f} s 时，前 10 s 是单核的 {probe['ratio_early']:.2f} 倍，"
         f"最后 10 s 是 {probe['ratio_late']:.2f} 倍（{probe['all_workers_late_us']:.0f} µs）。测量时 governor = {probe['governor']}。\n\n"
         f"并行模式的 worker 处于全核满载，serial 只用一个核，同一个任务在并行模式下更慢。"
-        f"并行效率（压缩比 ÷ worker 数）里要扣掉这一项。它是 x86 的物理效应，不能直接外推到鲲鹏。"
+        f"并行效率（压缩比 ÷ worker 数）里要扣掉这一项。它是该机器的物理效应，不能直接外推。"
     )
 
 
