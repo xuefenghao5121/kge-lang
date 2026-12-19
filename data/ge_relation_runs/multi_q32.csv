@@ -1,3 +1,0 @@
-run,Q,N,wall_ms,session_ms,load_model_ms,nodes,block_dim_sum,tiling_hits,tiling_misses,sync_to_first_infer_ms,sync_to_trace_start_ms,sync_to_first_launch_ms,sync_to_last_launch_ms,sync_to_endtrace_ms,first_launch_to_endtrace_ms,endtrace_to_finish_ms,node_trace_sum_ms
-0,32,256,1387.874,1387.590,120.011,32,32,0,32,6.866,6.807,9.335,15.748,16.185,6.850,924.856,6.439
-1,32,256,930.912,930.504,,32,32,32,0,2.583,2.527,2.798,8.579,9.007,6.209,921.244,3.688

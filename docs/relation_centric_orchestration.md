@@ -33,31 +33,23 @@
 | `cpp/qwen_host_orch/kge_beam_runner.cpp` | 约束 Beam 组件：真实 OneRec SID Trie 约束规划 + ACLNN lm_head 聚合打分 + 异步流水 |
 | `cpp/qwen_host_orch/kge_qwen_runner.cpp` | Qwen 单层 gate_proj 场景验证：串行/关系并行/池化 MemPlan/双缓冲 |
 | `cpp/onerec_kge/onerec_kge.cpp`、`test_ext.cpp` | OneRec-1.7B C++ Host 下沉扩展：无 GIL、共享权重、Qwen3 前向 + 图/请求聚合执行 |
-| `cpp/cann_backend/`、`cpp/minimal_npu_op/`、`cpp/host_pipeline_proto.cpp` | 早期 CANN ACLNN 后端、最小 AscendC 算子、C++ HostPipeline 原型 |
 | `cpp/qwen_host_orch/build_*.sh` | 各 runner 的编译脚本 |
 | `scripts/prepare_*.py` | 真实 Qwen/OneRec 权重/隐藏状态/路由/Trie/描述符负载构造 |
 | `scripts/*benchmark*.py`、`cpp/qwen_host_orch/*runner*` | 真机执行与基线对比脚本 |
-| `ge/` | GE 仿真/图级编排探针与验证脚本 |
-| `proto/` | 早期 x86 关系编排原型（描述符/任务/编排器/分析） |
 
 ## 3. 关键设计文档与实验报告
 
 | 文档 | 内容 |
 |---|---|
-| `reports/consolidated_results.md` | **全部场景验证结果集中汇总（当前主入口）** |
-| `reports/validation_scope_and_plan.md` | 验证范围、场景标记（dense decode 回退）、组件/基线计划 |
+| `reports/consolidated_results.md` | **全部真机场景验证结果集中汇总（当前主入口）** |
 | `reports/planner_agg_validation.md` | 两级结构、异构分组、15 场景 packed 聚合 vs padded batching |
 | `reports/moe_hetero_component_validation.md` | 真实 MoE 组件、真实 TopK 描述符规划验证 |
 | `reports/moe_long_sequence_1m_validation.md` | 1M 长序列 Host 隔离口径（plan/launch/sync 分离） |
 | `reports/async_overlap_validation.md` | MoE 真机 Host-Device 异步重叠 4 batch 流水验证 |
 | `reports/multitower_async_validation.md` | 多塔组件真机异步重叠验证 |
-| `reports/constrained_beam_validation.md` | 真实 OneRec + SID Trie 约束 Beam 正向验证 |
 | `reports/constrained_beam_relation_validation.md` | 约束 Beam 接入关系规划层 + 异步流水验证 |
+| `reports/final_supplement_validation.md` | 公平基线、消融、真实异构 trace、异步服务压测 |
 | `reports/ge_baseline_validation.md` | CANN GE 图引擎基线及异步 Host 提交口径 |
-| `reports/onerec_kge_cpp_validation.md`、`reports/onerec_kge_v2_comparison.md` | OneRec-1.7B C++ Host 下沉/两级方案验证 |
-| `reports/qwen_dynamic_scenarios_validation.md`、`reports/qwen_genrec_validation.md` | 15 类动态推理与生成式推荐场景对比 |
-| `reports/constraint_beam_relation_validation.md` | 约束 Beam 规划+聚合执行+异步流水 |
-| `reports/final_validation_summary.md`、`reports/consolidated_results.md` | 当前状态与后续待办 |
 
 ## 4. 已验证的关键 Host 侧结果（真机 Ascend910_9362）
 
