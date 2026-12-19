@@ -1,69 +1,64 @@
-# kge-lang：关系级 Host 编排（原型 + 真机 C++ 实现）
+# kge-lang：关系中心 Host 编排（x86 原型 + 真机 NPU C++ 实现）
 
-> 真机 NPU 实现、设计总结与集中结果见：
-> [docs/relation_centric_orchestration.md](docs/relation_centric_orchestration.md)、
-> [reports/consolidated_results.md](reports/consolidated_results.md)。
+本仓库包含两个阶段：
 
-验证一个设计思路：在面向计算图的执行之前，先在 Host 侧组织一个面向"关系"的图，
-以关系为单位并行完成 InferShape / Tiling / 内存规划，能否把下发时间压缩到让端到端离开 Host Bound。
+1. **早期 x86 合成原型**（`proto/`、`task.md`、`reports/report.md`、`reports/decision_gate.md`、`reports/migration.md`）：
+   用合成 Host 任务成本和 Device 延迟注入模型做控制变量实验，验证关系级并行的编排结构、迁移点与
+   Q_min 阈值；其中的“Host 成本合成 / Device 延迟注入”仅指这部分历史原型，不代表后续真机实现。
+2. **真机 NPU 关系中心编排实现**（`cpp/`、`scripts/`、`docs/`、`reports/consolidated_results.md`）：
+   - 真实 NPU（Ascend910_9362）+ CANN 9.2.0；
+   - 真实 OneRec-1.7B / Qwen2.5-1.5B 权重、隐藏状态、router、OneRec SID tokenizer Trie；
+   - 真实 CANN ACLNN 算子（MatMul/SiLU/Mul/Swish 等）与 GE 图引擎基线；
+   - 关系规划层 + 聚合执行层两级结构：并行完成真实描述符/约束/Tiling/MemPlan 规划，
+     按 op/weight/group 打包聚合执行、预分配 buffer、Host-Device 异步流水；
+   - 真机报告见 [docs/relation_centric_orchestration.md](docs/relation_centric_orchestration.md)、
+     [reports/consolidated_results.md](reports/consolidated_results.md)。
 
-路书见 [task.md](task.md)（T0–T11，4 周 2 人力）。本仓库是完整实现：三模式原型、五组实验、三份报告和 Go/No-Go 结论。
+## 核心设计（真机阶段）
 
-## 一句话结论
+- **关系规划层**：对每条关系（shape、TopK/KV 描述符、Trie 约束、op/weight/group）并行做纯 Host
+  规划（合法性校验、InferShape/block 统计、Tiling、MemPlan、mask/分组/打包偏移），不调用设备接口。
+- **聚合执行层**：按 op/weight 分组无 padding 打包，预分配/复用 buffer，每组一次聚合 ACLNN Launch，
+  多 batch 双缓冲异步提交与 device 执行重叠；同构 dense decode 由 cost model 回退 batching。
+- **边界结论**：旧的“每条关系独立 worker/stream 下发”在真机上被 CANN/ATen Host 锁竞争否证；
+  同构 dense decode 只追平 batching，不作为优势场景。
 
-7 个同构 P-core 上，以关系为单位并行（依赖链在一个 worker 内跑完、算完就下发）：
+## 关键真机结果
 
-- Host 下发时间压到串行的 **1/4.65**（Q=128，medium）；
-- Host Bound → Device Bound 的分界（`task.md` 称"迁移点"，指标 `Td_cross`）从 Td=11.2 ms 前移到 **2.33 ms（前移 79%）**；
-- 净收益阈值 **Q_min = 2**（每批至少 2 条关系才值得并行）；
-- 按阶段并行、阶段间设屏障的结构：Host 压缩比相同（4.64×），但迁移点推后到 29.3 ms，Device Bound 区比串行慢 2–11%，**不建议**；
-- 全局锁占比 ≥ 约 60% 时压缩比掉到 1.5× 以下（E5）。
-
-判定：**relation_process 条件 Go**（待"实际每批关系数 ≥ 2"确认），详见 [reports/decision_gate.md](reports/decision_gate.md)。
+- 111 关系真实 MoE：Host plan 串行 2.50ms → 并行 0.38ms（6.55×）；
+- 1M 长序列 Host 隔离：Host span 93.9→8.1ms（11.6×），同 exact-packed device wait 均 125.6ms；
+- 1M×4 batch 异步流水：Host span 1499→114ms，吞吐 2.58M→7.76M tok/s（p50 压测）；
+- 多塔 1M×4 batch：Host span 1123→84.6ms（13.3×）；
+- 约束 Beam（真实 OneRec SID Trie）：Host span 790→53.6ms（14.7×），logits max_abs_err=0；
+- CANN GE 异步 Host submit 基线：0.430ms（静态预编译图，不含动态关系规划）。
 
 ## 目录
 
 | 路径 | 内容 |
 |---|---|
-| `task.md` | 路书：范围、指标公式、Go/No-Go 判据 |
-| `proto/` | 原型代码（见下） |
-| `reports/` | [report.md](reports/report.md) 实验报告（回答路书 5 问）；[migration.md](reports/migration.md) 鲲鹏 + GE 迁移接口；[decision_gate.md](reports/decision_gate.md) 决策门 |
-| `data/` | 全部实验原始数据（`*_runs.csv` 逐次，`*.csv` 汇总）与校准（`baseline.json`）、判据评估（`decision_summary.json`） |
-| `plots/` | E1/E1b/E2/E3/E5 五张图 |
-| `env_report.md` | 测量机器环境、空任务开销定标、sleep 精度、频率效应 |
+| `docs/relation_centric_orchestration.md` | **设计总览与代码/报告索引** |
+| `reports/consolidated_results.md` | **真机场景结果集中汇总** |
+| `cpp/qwen_host_orch/` | 关系两级结构、MoE/多塔/约束 Beam C++ 真机 runner |
+| `cpp/onerec_kge/` | OneRec-1.7B C++ Host 下沉（共享权重、无 GIL） |
+| `cpp/cann_backend/`、`cpp/minimal_npu_op/`、`cpp/host_pipeline_proto.cpp` | 早期 CANN/最小算子/HostPipeline 原型 |
+| `scripts/` | 真实权重/路由/Trie/描述符负载构造与真机基准脚本 |
+| `ge/` | GE 图级探针与验证脚本 |
+| `proto/`、`task.md`、`reports/report.md` 等 | 历史 x86 合成成本原型（合成 Host 成本/延迟注入模型仅属于此部分） |
 
-## proto/ 结构
-
-```
-proto/
-├── common.py                 # 拓扑读取、绑核、忙进程检测
-├── descriptors/              # Relation 描述符：生成、schema、校验
-├── tasks/host_tasks.py       # infer_shape → tiling → mem_plan（合成成本，含锁占比注入）
-├── orchestrator/             # serial / stage_parallel / relation_parallel × 进程池|线程池
-├── device/simulator.py       # 单设备流 FCFS，logical（逻辑时间）/ realtime 两种模式
-├── recorder/                 # 事件时间线与指标计算
-├── experiments/              # 基线定标、自检、E1/E1b/E2/E3/E5 矩阵、run_all.sh
-└── analysis/                 # 汇总、迁移点、Q_min、判据评估、画图
-```
-
-## 复现
+## 构建运行（真机 NPU 容器）
 
 ```bash
-# 全部实验（基线校准 → M1 自检 → E1/E1b/E2/E3/E5），约 4 小时
-bash proto/experiments/run_all.sh
-
-# 中断后续跑：同一命令即可，已完成的运行自动跳过
-# 只看判据评估：
-python3 -m proto.analysis.decision
+source /home/developer/Ascend/cann-9.2.0/set_env.sh
+bash cpp/qwen_host_orch/build_planner_agg.sh
+bash cpp/qwen_host_orch/build_moe.sh
 ```
 
-实验前提见 [env_report.md](env_report.md)：需要稳定空闲的同构 P-core；`--perf` 选项可用 sudo 把 governor
-切到 performance 并在结束时恢复。
+更完整的命令、脚本和报告链接见 `docs/relation_centric_orchestration.md`。
 
 ## 注意
 
-- Host 任务成本是合成的（按空任务开销的 10×/50×/200× 定标），Device 是延迟注入模拟。4.65× 含 x86
-  全核频率效应（0.725）和 Python 进程池 IPC，**不能直接外推到鲲鹏 + GE**；要实测的四个量见
-  [reports/migration.md](reports/migration.md) §6。
-- `data/` 里是 2026-12-17 在 i7-13700（8 P-core + 8 E-core，单 NUMA，governor=performance）上跑的数据，
-  共 3760 次运行，每配置 20 次重复，漂移检查最大 8.0%。
+- `proto/` 中的 Host 任务成本合成（10×/50×/200× 空任务开销定标）与 Device 延迟注入模型只用于
+  早期 x86 原型控制变量实验；**真机 C++ 实现使用真实 ACLNN/GE 算子、真实模型权重/隐藏状态，
+  指标默认以 Host span（plan + launch）为主，device 执行固定或异步重叠**。
+- `proto/` 的 x86 数据为 2026-12-17 i7-13700 上 3760 次运行结果，不能直接外推真机；
+  真机结果以 `reports/consolidated_results.md` 为准。
