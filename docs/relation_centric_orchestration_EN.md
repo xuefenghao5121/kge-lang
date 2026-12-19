@@ -1,0 +1,84 @@
+# Relation-Centric Host Orchestration — Design Overview (EN)
+
+## 1. Positioning
+
+Target workload: **dynamic heterogeneous inference** (generative recommendation, sparse attention,
+MoE, multi-tower, constrained beam search). Optimization target: **Host-side orchestration cost**,
+not NPU device execution time.
+
+Core two-level design:
+
+1. **Relation Planning Layer**: input a batch of independent relations (op/weight, shape,
+   TopK/KV descriptors, constraint trie, reducer). Each CPU thread performs pure Host work:
+   descriptor validation, InferShape/Tiling, MemPlan (workspace/gather/scatter/offset/alignment),
+   heterogeneous grouping/packing plans, constraint mask construction. Planning never calls
+   ACL/CANN device APIs or allocates device memory, avoiding CANN/ATen global Host lock contention.
+2. **Aggregate Execution Layer**: group relations by `(op, weight, shape/tower/expert)`, pack rows
+   without padding, reuse preallocated input/output/workspace buffers, issue one aggregate ACLNN
+   launch per group, and overlap Host planning/submission with device execution via double-buffered
+   async pipelines. Homogeneous dense decode falls back to batching/static graph through the cost model.
+
+Validated boundaries:
+- The old "one worker/executor/stream per relation" model was disproved on real NPU (CANN/ATen Host
+  lock contention degrades as W grows); parallelize planning, not device submission.
+- Homogeneous dense decode (e.g., OneRec main path) shows no incremental advantage from relation
+  orchestration; it is marked as a batching fallback.
+
+## 2. Software Framework & Key Code
+
+| Path | Role |
+|---|---|
+| `cpp/qwen_host_orch/kge_planner_agg_runner.cpp` | Two-level prototype: parallel relation planning + grouped packed execution + preallocated buffers; 15 dynamic scenarios / heterogeneous groups |
+| `cpp/qwen_host_orch/kge_moe_runner.cpp` | Real MoE expert MLP component: real router/weights/ACLNN `gate→up→SiLU-mul→down`; 1M long sequence, TopK descriptor planning, double-buffered async pipeline |
+| `cpp/qwen_host_orch/kge_beam_runner.cpp` | Constrained Beam component: real OneRec SID Trie planning + ACLNN lm_head aggregate scoring + async pipeline |
+| `cpp/qwen_host_orch/kge_qwen_runner.cpp` | Qwen single-layer gate_proj validation: serial/relation parallel/pooled MemPlan/double buffer |
+| `cpp/onerec_kge/onerec_kge.cpp`, `test_ext.cpp` | OneRec-1.7B C++ Host offload: GIL-free, shared weights, Qwen3 forward + batched execution |
+| `cpp/qwen_host_orch/build_*.sh` | Build scripts for runners |
+| `scripts/prepare_*.py` | Workload constructors (real Qwen/OneRec weights, hidden states, routing, Trie, descriptors) |
+| `scripts/*benchmark*.py`, `cpp/qwen_host_orch/*runner*` | Real-NPU execution and baseline comparison scripts |
+| `proto/`, `ge/` | Legacy x86 prototype and GE simulation source (retained as source) |
+
+## 3. Key Reports (English versions in `reports/en/`)
+
+| Report | Content |
+|---|---|
+| `consolidated_results.md` | Consolidated real-NPU scenario results (main entry) |
+| `planner_agg_validation.md` | Two-level structure, heterogeneous groups, 15-scenario packed vs padded batching |
+| `moe_hetero_component_validation.md` | Real MoE component with real TopK descriptors |
+| `moe_long_sequence_1m_validation.md` | 1M long sequence Host-isolated metrics (plan/launch/sync separated) |
+| `async_overlap_validation.md` | Real Host-Device async overlap, 4-batch pipeline |
+| `multitower_async_validation.md` | Multi-tower component async overlap |
+| `constrained_beam_relation_validation.md` | Constrained Beam integrated into relation planner + async pipeline |
+| `ge_baseline_validation.md` | CANN GE graph baseline and async Host-submit metric |
+| `final_supplement_validation.md` | Fair baseline, ablation, heterogeneous trace, async server pressure test |
+
+## 4. Key Real-NPU Host Results
+
+- 111-relation MoE: Host plan serial 2.502ms → parallel 0.382ms (6.55×); relation Host span ≈0.56ms vs grouped/bucketed ≈2.68/2.70ms.
+- 1M long-sequence MoE (2048 relations, Host-isolated): relation Host span 8.08ms vs grouped 93.94ms (11.6×); exact-packed device wait both 125.6ms.
+- 1M×4-batch async pipeline (8192 relations): Host span 121.4ms vs 1499.4/1509.3ms (12.35×); e2e 528.6 vs 1625.1/1707.2ms; throughput 2.58M→7.93M tok/s.
+- Multi-tower 1M×4-batch (6144 relations): Host span 84.6ms vs 1123.5/1122.7ms (13.3×); e2e 526.7 vs 1250.5/1295.5ms.
+- Constrained Beam (256 branches, real OneRec SID Trie, 4-batch async): Host span 53.6ms vs 790.4ms (14.7×); e2e 58.7 vs 794.5ms; logits max_abs_err=0.
+- CANN GE async Host submit (111-relation MoE): median 0.430ms (static precompiled graph, no dynamic relation planning; graph load ~10.4s).
+
+## 5. Build & Run
+
+```bash
+source /home/developer/Ascend/cann-9.2.0/set_env.sh
+bash cpp/qwen_host_orch/build_planner_agg.sh
+bash cpp/qwen_host_orch/build_moe.sh
+# Beam runner
+g++ -std=c++17 -O2 -pthread -Icpp/qwen_host_orch \
+  -I/home/developer/Ascend/cann-9.2.0/include \
+  -I/home/developer/Ascend/cann-9.2.0/include/aclnnop/level2 \
+  cpp/qwen_host_orch/kge_beam_runner.cpp \
+  -L/home/developer/Ascend/cann-9.2.0/lib64 -Wl,-rpath,/home/developer/Ascend/cann-9.2.0/lib64 \
+  -lascendcl -lopapi -lnnopbase -o cpp/qwen_host_orch/kge_beam_runner
+```
+
+## 6. Productization Direction
+
+- Extract a stable C++ SDK (`Relation/HostPlanner/AggregateExecutor/Backend`, memory pool/workspace, multi-device/streams, metrics/timeline);
+- Python bindings/plugins for serving frameworks and OneRec/HSTU;
+- Port constrained-beam Python verification path into unified C++ planner/executor;
+- Complete generic operator coverage, error handling, CMake/wheel packaging and regression tests.
