@@ -48,6 +48,7 @@
 | `cpp/onerec_kge/` | OneRec-1.7B C++ Host 下沉（共享权重、无 GIL、真实 ACLNN） |
 | `cpp/cann_backend/`、`cpp/minimal_npu_op/` | CANN ACLNN 参考后端与最小自定义算子验证 |
 | `scripts/` | 真实权重/路由/Trie/描述符负载构造与真机验证脚本 |
+| `proto/`、`ge/` | 早期 x86 原型与 GE 仿真源码（保留源码，不再作为对外报告/主入口） |
 | `data/` | 真机验证产物（JSON/log） |
 | `reports/` | 最终真机验证报告 |
 | `docs/` | 框架设计总览 |

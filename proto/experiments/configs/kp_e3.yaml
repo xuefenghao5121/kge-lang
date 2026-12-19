@@ -1,0 +1,14 @@
+# 鲲鹏 Host 基线 E3：净收益阈值 Q_min（Td=50 us，Device Bound 判据下的 Host 比较）。
+name: kp_e3
+analyze_kind: e3
+plots_dir: plots_kp
+seed: 0
+topk: 2048
+warmup: 3
+repeats: 10
+rounds: 2
+modes: [serial, stage_process, relation_process]
+n_workers: [max]
+Q: [1, 2, 4, 8, 16, 32, 64, 128]
+profiles: [small, medium]
+td_us: [50]

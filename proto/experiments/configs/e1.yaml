@@ -1,0 +1,12 @@
+# E1：Host 压缩比与 GIL/IPC 影响（Device 延迟为 0）。
+name: e1
+seed: 0
+topk: 2048
+warmup: 5
+repeats: 20
+rounds: 4
+modes: [serial, stage_process, relation_process, stage_thread, relation_thread]
+n_workers: [max]          # 这台机器上可用 P-core 数，见 data/e1_meta.json
+Q: [8, 32, 128, 256]
+profiles: [small, medium, large]
+td_us: [0]

@@ -35,6 +35,7 @@
 | `cpp/onerec_kge/onerec_kge.cpp`、`test_ext.cpp` | OneRec-1.7B C++ Host 下沉扩展：无 GIL、共享权重、Qwen3 前向 + 图/请求聚合执行 |
 | `cpp/qwen_host_orch/build_*.sh` | 各 runner 的编译脚本 |
 | `scripts/prepare_*.py` | 真实 Qwen/OneRec 权重/隐藏状态/路由/Trie/描述符负载构造 |
+| `proto/`、`ge/` | 早期 x86 关系编排原型与 GE 仿真源码（保留源码） |
 | `scripts/*benchmark*.py`、`cpp/qwen_host_orch/*runner*` | 真机执行与基线对比脚本 |
 
 ## 3. 关键设计文档与实验报告
