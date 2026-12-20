@@ -619,6 +619,7 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
     }
     if (rep < 0) continue;
     std::ostringstream row;
+    row.precision(12);  // Keep ns resolution when adding the emitted Host segments in ms.
     row << "{\"mode\":\"" << mode << "\",\"repeat\":" << rep << ",\"iters\":" << iters
         << ",\"planner\":\"" << policy << "\",\"planner_reason\":\"" << totals.reason << "\""
         << ",\"planner_min_tokens_override\":" << min_tokens
