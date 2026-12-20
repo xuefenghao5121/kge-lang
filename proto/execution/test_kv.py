@@ -62,6 +62,16 @@ class KVTest(unittest.TestCase):
         self.assertEqual(plan_kv(same, self.kv).strategy, "shared")
         self.assertEqual(plan_kv(same, self.kv, shared_budget=1024).reason, "budget")
 
+    def test_float_sum_retains_original_reduction(self):
+        kv = np.random.default_rng(9).normal(size=(1024, 1)).astype(np.float32)
+        kv.flags.writeable = False
+        rels = [relation(0, range(513)), relation(1, range(49, 562))]
+        self.assertEqual(plan_kv(rels, kv, "tiled").reason, "preserve_reduction")
+        for mode in ("direct", "tiled", "shared", "auto"):
+            out, _ = execute(plan_kv(rels, kv, mode), kv)
+            for r in rels:
+                np.testing.assert_array_equal(out[r.query_id], kv[r.topk_indices].sum(axis=0))
+
     def test_bad_descriptors(self):
         r = self.rels[0]
         for invalid in [replace(r, kv_offsets=r.kv_offsets + 4), relation(0, [1024]),

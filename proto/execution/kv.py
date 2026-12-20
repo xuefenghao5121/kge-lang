@@ -7,7 +7,7 @@ from time import perf_counter_ns
 import numpy as np
 
 from proto.descriptors.generator import Relation
-from proto.execution.contract import ExecutionPlan, Group, Member, check_inputs, check_mapping
+from proto.execution.contract import ExecutionPlan, Group, Member, can_tile, check_inputs, check_mapping
 from proto.tasks.host_tasks import KernelConfig, _tile_spans
 
 
@@ -28,6 +28,8 @@ def plan_kv(relations: list[Relation], kv: np.ndarray, strategy: str = "auto", *
     reason = "requested"
     sizes = [len(r.topk_indices) for r in relations]
     total = sum(sizes)
+    if strategy == "tiled" and not any(can_tile(r, kv.dtype) for r in relations):
+        strategy, reason = "direct", "preserve_reduction"
     if strategy in ("auto", "shared"):
         # Budget covers shared gather, inverse map and largest local expansion.
         row_bytes = kv.dtype.itemsize * kv.shape[1]
@@ -50,7 +52,7 @@ def plan_kv(relations: list[Relation], kv: np.ndarray, strategy: str = "auto", *
     offset = 0
     for r, size in zip(relations, sizes):
         spans = ((0, size),)
-        if strategy == "tiled" and r.reducer["associative"]:
+        if strategy == "tiled" and can_tile(r, kv.dtype):
             spans = tuple(_tile_spans(r.topk_indices, size, cfg, r.reducer["commutative"]))
         inverse = _snapshot(inv[offset:offset + size]) if strategy == "shared" else None
         members.append(Member(r.relation_id, r.query_id, r.reducer["op"], inverse, spans))

@@ -55,6 +55,12 @@ def check_inputs(relations: list[Relation], kv: np.ndarray) -> None:
             raise ValueError(f"incorrect byte offsets for relation {r.relation_id}")
 
 
+def can_tile(r: Relation, dtype: np.dtype) -> bool:
+    # Reassociating IEEE addition can change a finite result to infinity even
+    # when the descriptor allows the mathematical sum to be regrouped.
+    return r.reducer["associative"] and not (dtype.kind == "f" and r.reducer["op"] == "sum")
+
+
 def check_mapping(plan: ExecutionPlan, relations: list[Relation]) -> None:
     """Compare with the logical inputs once at the planner/executor boundary."""
     remaining = {r.relation_id: r for r in relations}
@@ -83,7 +89,7 @@ def check_mapping(plan: ExecutionPlan, relations: list[Relation]) -> None:
                 if start != pos or length <= 0:
                     raise ValueError("overlapping or missing span")
                 pos += length
-            if pos != len(r.topk_indices) or (len(m.spans) > 1 and not r.reducer["associative"]):
+            if pos != len(r.topk_indices) or (len(m.spans) > 1 and not can_tile(r, plan.dtype)):
                 raise ValueError("incomplete or illegal reduction")
         if used is not None and not used.all():
             raise ValueError("unreferenced gather rows")
