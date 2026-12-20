@@ -152,13 +152,14 @@ inline void check_shard(const ExecutionPlan& plan, const Shard& s,
   size_t covered = 0;
   slices(s, layout, cap, [&](size_t e, size_t gi, size_t pos, size_t local, size_t n) {
     const auto& g = plan.groups.at(gi);
+    const size_t base = (gi - layout[e].first_group) * cap;
     if (g.expert != static_cast<int>(e) || g.reads.size() != g.writes.size() ||
-        g.reads.size() > cap || pos + n > g.reads.size())
+        g.reads.size() != std::min(cap, layout[e].rows - base) || pos + n > g.reads.size())
       throw std::invalid_argument("bad expert group");
     // The predecessor may belong to another shard or the preceding group.
     size_t next = 0;
     if (pos) next = g.reads[pos - 1] + 1;
-    else if (gi != layout[e].first_group) next = plan.groups[gi - 1].reads.back() + 1;
+    else if (gi != layout[e].first_group) next = plan.groups[gi - 1].reads.at(cap - 1) + 1;
     for (size_t j = pos; j < pos + n; ++j) {
       size_t t = g.reads[j];
       if (t < next || t < s.begin || t >= s.end || route[t] != g.expert ||
@@ -189,15 +190,21 @@ inline void check_group_members(const Group& g, const ExpertLayout& l, size_t ba
   if (pos != g.reads.size()) throw std::invalid_argument("missing member");
 }
 
-inline ExecutionPlan parallel(ThreadPool& pool, bool relations, const std::vector<int64_t>& requests,
+inline ExecutionPlan parallel(ThreadPool& pool, std::vector<Shard>& shards, bool relations,
+                              const std::vector<int64_t>& requests,
                               const std::vector<int32_t>& route, Limits limits, PlanStats& stats) {
   const auto start = clock_ns();
   if (route.empty() || limits.experts <= 0) throw std::invalid_argument("bad route dimensions");
   const size_t cap = limits.row_limit ? limits.row_limit : route.size();
   const size_t count = std::min(pool.size(), route.size());
   pool.reset_usage();
-  std::vector<Shard> shards(count);
+  // Reuse only scratch capacity. Counts, membership and rows are rebuilt
+  // even when successive requests happen to have the same shape.
+  shards.resize(count);
   for (size_t i = 0; i < count; ++i) {
+    shards[i].fragments.clear();
+    shards[i].offsets.clear();
+    for (auto& bucket : shards[i].selected) bucket.clear();
     shards[i].begin = i * route.size() / count;
     shards[i].end = (i + 1) * route.size() / count;
   }
@@ -246,10 +253,15 @@ inline ExecutionPlan parallel(ThreadPool& pool, bool relations, const std::vecto
 class Planner {
  public:
   Planner(bool relations, const std::string& policy, int threads)
-      : relations_(relations), policy_(policy) {
+      : Planner(relations, policy, policy == "serial" ? nullptr : std::make_shared<ThreadPool>(threads)) {}
+
+  // Paired benchmarks share the same worker threads between strategies.
+  // As with the pool, build() is synchronous and has one coordinator.
+  Planner(bool relations, const std::string& policy, std::shared_ptr<ThreadPool> pool)
+      : relations_(relations), policy_(policy), pool_(std::move(pool)) {
     if (policy != "serial" && policy != "parallel" && policy != "auto")
       throw std::invalid_argument("invalid planner policy");
-    if (policy != "serial") pool_ = std::make_unique<ThreadPool>(threads);
+    if (policy != "serial" && !pool_) throw std::invalid_argument("missing planner pool");
   }
 
   ExecutionPlan build(const std::vector<int64_t>& requests, const std::vector<int32_t>& route,
@@ -257,7 +269,7 @@ class Planner {
     stats = {};
     if (policy_ == "parallel") {
       stats.reason = "parallel";
-      return detail::parallel(*pool_, relations_, requests, route, limits, stats);
+      return detail::parallel(*pool_, scratch_, relations_, requests, route, limits, stats);
     }
     if (policy_ == "auto") stats.reason = "uncalibrated";
     return relations_ ? plan_relations(requests, route, limits.experts, limits.chunk, limits.row_limit, &stats)
@@ -267,7 +279,8 @@ class Planner {
  private:
   bool relations_;
   std::string policy_;
-  std::unique_ptr<ThreadPool> pool_;
+  std::shared_ptr<ThreadPool> pool_;
+  std::vector<detail::Shard> scratch_;
 };
 
 }  // namespace kge::moe

@@ -243,12 +243,14 @@ static int host_bench(int argc, char** argv) {
     Planner planner;
   };
   std::vector<Case> cases;
+  auto pool = std::make_shared<ThreadPool>(threads);
+  auto single = threads == 1 ? pool : std::make_shared<ThreadPool>(1);
   cases.push_back({"A", false, Planner(false, "serial", threads)});
-  cases.push_back({"B", false, Planner(false, "parallel", threads)});
+  cases.push_back({"B", false, Planner(false, "parallel", pool)});
   cases.push_back({"C", true, Planner(true, "serial", threads)});
-  cases.push_back({"D", true, Planner(true, "parallel", threads)});
-  cases.push_back({"D1", true, Planner(true, "parallel", 1)});
-  cases.push_back({"auto", true, Planner(true, "auto", threads)});
+  cases.push_back({"D", true, Planner(true, "parallel", pool)});
+  cases.push_back({"D1", true, Planner(true, "parallel", single)});
+  cases.push_back({"auto", true, Planner(true, "auto", pool)});
   std::mt19937 rng(401);
   for (int rep = -3; rep < repeats; ++rep) {
     std::shuffle(cases.begin(), cases.end(), rng);
