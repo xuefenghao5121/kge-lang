@@ -1,8 +1,9 @@
 // Standalone C++17 CPU checks and paired benchmark; no ACL headers or model files.
-#include "relation_plan.hpp"
+#include "parallel_plan.hpp"
 
 #include <array>
 #include <cmath>
+#include <fstream>
 #include <iostream>
 #include <random>
 #include <string>
@@ -120,7 +121,83 @@ static void paired_test(size_t tokens, size_t cap, int repeats, bool skewed) {
   }
 }
 
-int main(int argc, char** argv) {
+static void equivalent(const ExecutionPlan& ref, const ExecutionPlan& got, bool relations) {
+  require(ref.tokens == got.tokens && ref.groups.size() == got.groups.size());
+  require(got.relations == (relations ? ref.relations : 0));
+  for (size_t i = 0; i < ref.groups.size(); ++i) {
+    const auto& a = ref.groups[i];
+    const auto& b = got.groups[i];
+    require(a.expert == b.expert && a.reads == b.reads && a.writes == b.writes);
+    require(b.members.size() == (relations ? a.members.size() : 0));
+    for (size_t j = 0; j < b.members.size(); ++j) {
+      const auto& x = a.members[j];
+      const auto& y = b.members[j];
+      require(x.relation_id == y.relation_id && x.start == y.start && x.length == y.length);
+    }
+  }
+}
+
+// Input files match the online runner. No weights, ACL runtime or mock device.
+static int host_bench(int argc, char** argv) {
+  if (argc != 7) throw std::invalid_argument("--host-bench DIR EXPERTS THREADS ROW_LIMIT REPEATS");
+  const std::string dir = argv[2];
+  const int experts = std::stoi(argv[3]), threads = std::stoi(argv[4]), repeats = std::stoi(argv[6]);
+  if (threads < 1 || repeats < 1) throw std::invalid_argument("invalid benchmark size");
+  Limits limits{experts, size_t{1} << 30, std::stoull(argv[5])};
+  std::ifstream meta(dir + "/desc_meta.txt"), req(dir + "/requests.txt");
+  int64_t n;
+  if (meta >> n >> n >> n >> n >> n) {
+    if (n <= 0) throw std::invalid_argument("invalid chunk size");
+    limits.chunk = n;
+  }
+  std::vector<int64_t> requests;
+  while (req >> n) requests.push_back(n);
+  if (!req.eof() || requests.empty()) throw std::invalid_argument("invalid requests.txt");
+  std::ifstream file(dir + "/route.bin", std::ios::binary | std::ios::ate);
+  const std::streamoff bytes = file.tellg();
+  if (bytes <= 0 || bytes % sizeof(int32_t)) throw std::invalid_argument("invalid route.bin size");
+  std::vector<int32_t> route(bytes / sizeof(int32_t));
+  if (!file.seekg(0).read(reinterpret_cast<char*>(route.data()), bytes))
+    throw std::runtime_error("short route.bin read");
+  auto ref = plan_relations(requests, route, experts, limits.chunk, limits.row_limit);
+  struct Case {
+    const char* name;
+    bool relations;
+    Planner planner;
+  };
+  std::vector<Case> cases;
+  cases.push_back({"A", false, Planner(false, "serial", threads)});
+  cases.push_back({"B", false, Planner(false, "parallel", threads)});
+  cases.push_back({"C", true, Planner(true, "serial", threads)});
+  cases.push_back({"D", true, Planner(true, "parallel", threads)});
+  cases.push_back({"D1", true, Planner(true, "parallel", 1)});
+  cases.push_back({"auto", true, Planner(true, "auto", threads)});
+  std::mt19937 rng(401);
+  for (int rep = -3; rep < repeats; ++rep) {
+    std::shuffle(cases.begin(), cases.end(), rng);
+    for (auto& c : cases) {
+      PlanStats s;
+      auto start = clock_ns();
+      auto plan = c.planner.build(requests, route, limits, s);
+      auto elapsed = clock_ns() - start;
+      equivalent(ref, plan, c.relations);  // Independent audit, outside the measured interval.
+      if (rep < 0) continue;
+      std::cout << "{\"rep\":" << rep << ",\"mode\":\"" << c.name << "\",\"ns\":" << elapsed
+                << ",\"tokens\":" << route.size() << ",\"requests\":" << requests.size()
+                << ",\"chunk\":" << limits.chunk << ",\"experts\":" << experts
+                << ",\"row_limit\":" << limits.row_limit << ",\"threads\":" << threads
+                << ",\"reason\":\"" << s.reason << "\",\"workers\":" << s.workers
+                << ",\"tasks\":" << s.tasks << ",\"relations\":" << plan.relations
+                << ",\"groups\":" << plan.groups.size() << ",\"local_ns\":" << s.local_ns
+                << ",\"prefix_ns\":" << s.prefix_ns << ",\"fill_ns\":" << s.fill_ns
+                << ",\"mapping_ns\":" << s.mapping_ns << ",\"members_ns\":" << s.members_ns << "}\n";
+    }
+  }
+  return 0;
+}
+
+int main(int argc, char** argv) try {
+  if (argc > 1 && std::string(argv[1]) == "--host-bench") return host_bench(argc, argv);
   mapping_tests();
   for (size_t n : {1, 4, 127, 128, 129, 1024})
     for (size_t cap : {0, 1, 7, 128})
@@ -131,4 +208,8 @@ int main(int argc, char** argv) {
     for (bool skewed : {false, true})
       for (size_t cap : {0, 512}) paired_test(32768, cap, 50, skewed);
   }
+  return 0;
+} catch (const std::exception& e) {
+  std::cerr << e.what() << '\n';
+  return 1;
 }
