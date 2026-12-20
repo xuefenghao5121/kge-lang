@@ -4,24 +4,20 @@
 #include "aclnn_silu.h"
 #include "aclnn_mul.h"
 #include "relation_plan.hpp"
+#include "planner_pool.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
 #include <fstream>
-#include <functional>
 #include <iostream>
 #include <limits>
-#include <mutex>
 #include <sstream>
 #include <string>
-#include <thread>
 #include <vector>
 
 namespace {
@@ -63,55 +59,7 @@ std::vector<int32_t> read_i32(const std::string& path, size_t n) {
   return v;
 }
 
-class ThreadPool {
- public:
-  explicit ThreadPool(int n) : n_(std::max(1, n)) {
-    for (int i = 0; i < n_; ++i) threads_.emplace_back([this] { loop(); });
-    std::unique_lock<std::mutex> lock(mu_);
-    ready_cv_.wait(lock, [&] { return ready_ == n_; });
-  }
-  ~ThreadPool() { shutdown(); }
-  void submit(std::function<void()> fn) {
-    { std::lock_guard<std::mutex> l(mu_); q_.push_back(std::move(fn)); ++submitted_; }
-    cv_.notify_one();
-  }
-  void wait_all() {
-    std::unique_lock<std::mutex> l(mu_);
-    done_cv_.wait(l, [&] { return completed_ >= submitted_; });
-  }
-  void shutdown() {
-    { std::lock_guard<std::mutex> l(mu_); if (stop_) return; stop_ = true; }
-    cv_.notify_all();
-    for (auto& t : threads_) if (t.joinable()) t.join();
-  }
-
- private:
-  void loop() {
-    { std::lock_guard<std::mutex> l(mu_); ++ready_; }
-    ready_cv_.notify_all();
-    for (;;) {
-      std::function<void()> fn;
-      {
-        std::unique_lock<std::mutex> l(mu_);
-        cv_.wait(l, [&] { return stop_ || !q_.empty(); });
-        if (stop_ && q_.empty()) return;
-        fn = std::move(q_.front());
-        q_.pop_front();
-      }
-      fn();
-      { std::lock_guard<std::mutex> l(mu_); ++completed_; }
-      done_cv_.notify_all();
-    }
-  }
-  int n_;
-  std::vector<std::thread> threads_;
-  std::deque<std::function<void()>> q_;
-  std::mutex mu_;
-  std::condition_variable cv_, done_cv_, ready_cv_;
-  u64 submitted_ = 0, completed_ = 0;
-  int ready_ = 0;
-  bool stop_ = false;
-};
+using kge::moe::ThreadPool;
 
 struct RelationInfo {
   int req = 0;
@@ -365,12 +313,9 @@ PlanOut plan_relations_serial(const WorkloadData& w) {
 PlanOut plan_relations_parallel(const WorkloadData& w, ThreadPool& pool) {
   PlanOut out;
   out.rels.resize(w.relations.size());
-  for (size_t i = 0; i < w.relations.size(); ++i) {
-    pool.submit([&, i]() {
-      out.rels[i] = plan_relation(w, w.relations[static_cast<size_t>(i)], static_cast<int>(i));
-    });
-  }
-  pool.wait_all();
+  pool.run(w.relations.size(), [&](size_t i) {
+    out.rels[i] = plan_relation(w, w.relations[i], static_cast<int>(i));
+  });
   out.expert_rows = w.expert_counts;
   u64 acc = 0;
   for (auto& p : out.rels) acc = (acc * 1000003ULL + p.checksum) % CHECKSUM_MOD;
