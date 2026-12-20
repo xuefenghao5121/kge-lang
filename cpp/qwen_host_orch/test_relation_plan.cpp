@@ -2,8 +2,10 @@
 #include "parallel_plan.hpp"
 
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <random>
 #include <string>
@@ -137,6 +139,81 @@ static void equivalent(const ExecutionPlan& ref, const ExecutionPlan& got, bool 
   }
 }
 
+static void parallel_tests() {
+  ThreadPool pool(2);
+  std::atomic<int> completed{0};
+  std::promise<void> second;
+  auto ready = second.get_future();
+  rejects([&] {
+    pool.run(4, [&](size_t i) {
+      if (i == 0) {
+        ready.wait();  // Force a later task to finish its work first.
+        throw std::invalid_argument("worker failure");
+      }
+      ++completed;
+      if (i == 1) second.set_value();
+    });
+  });
+  require(completed == 3);
+  pool.run(2, [&](size_t) { ++completed; });
+  require(completed == 5);
+
+  std::mt19937 rng(701);
+  for (int workers : {1, 2, 4}) {
+    Planner grouped(false, "parallel", workers), relations(true, "parallel", workers);
+    PlanStats stats;
+    rejects([&] { relations.build({2}, {0, 2}, {2, 1, 0}, stats); });
+    rejects([&] { grouped.build({2}, {0, -1}, {2, 1, 0}, stats); });
+    rejects([&] { relations.build({-1}, {0}, {2, 1, 0}, stats); });
+    rejects([&] { relations.build({1}, {0}, {2, 0, 0}, stats); });
+    for (size_t n : {1, 3, 7, 32, 257, 1025, 4099}) {
+      for (size_t chunk : {1, 19, 2048, 10000}) {
+        for (size_t cap : {0, 1, 37, 128}) {
+          std::vector<int64_t> requests{0, 1, static_cast<int64_t>(n - 1), 0};
+          std::vector<int32_t> route(n);
+          std::vector<int> input(2 * n), expected(2 * n);
+          for (size_t t = 0; t < n; ++t) {
+            int e = route[t] = cap == 37 ? 2 : rng() % 3;  // Always leave expert 3 empty.
+            int a = input[2 * t] = t + 1, b = input[2 * t + 1] = t % 5;
+            expected[2 * t] = (e + 1) * a + 2 * b;
+            expected[2 * t + 1] = (e + 2) * b - a;
+          }
+          auto ref = plan_relations(requests, route, 4, chunk, cap);
+          auto logical = select(requests, route, 4, chunk);
+          for (Planner* planner : {&grouped, &relations}) {
+            auto plan = planner->build(requests, route, {4, chunk, cap}, stats);
+            require(stats.workers > 0 && stats.workers <= static_cast<size_t>(workers));
+            equivalent(ref, plan, planner == &relations);
+            check_mapping(plan, route, 4, cap);
+            if (planner == &relations) check_members(plan, logical);
+            ExecutionStats exec;
+            require(execute(plan, input, 2, expert, exec) == expected);
+          }
+        }
+      }
+    }
+  }
+  // Inject faults at a shard boundary, independent of numerical coincidences.
+  std::vector<detail::Shard> shards{{0, 2, {}, {}, {}}, {2, 4, {}, {}, {}}};
+  const std::vector<int32_t> route{0, 0, 0, 0};
+  detail::split_requests(shards, {4}, 4, {1, 4, 0});
+  pool.run(2, [&](size_t i) { detail::scan(shards[i], route, 1); });
+  ExecutionPlan plan{4, {}};
+  auto layout = detail::prefix(shards, 1, 4, plan);
+  auto& g = plan.groups[0];
+  g.reads = g.writes = {0, 1, 2, 3};
+  g.members = {{0, 0, 4}};
+  detail::check_group_members(g, layout[0], 0);
+  for (Member bad : {Member{1, 0, 4}, Member{0, 0, 3}, Member{0, 1, 4}}) {
+    g.members[0] = bad;
+    rejects([&] { detail::check_group_members(g, layout[0], 0); });
+  }
+  g.writes[2] = 1;
+  rejects([&] { detail::check_shard(plan, shards[1], layout, 4, route); });
+  g.reads[2] = 1;
+  rejects([&] { detail::check_shard(plan, shards[1], layout, 4, route); });
+}
+
 // Input files match the online runner. No weights, ACL runtime or mock device.
 static int host_bench(int argc, char** argv) {
   if (argc != 7) throw std::invalid_argument("--host-bench DIR EXPERTS THREADS ROW_LIMIT REPEATS");
@@ -199,6 +276,7 @@ static int host_bench(int argc, char** argv) {
 int main(int argc, char** argv) try {
   if (argc > 1 && std::string(argv[1]) == "--host-bench") return host_bench(argc, argv);
   mapping_tests();
+  parallel_tests();
   for (size_t n : {1, 4, 127, 128, 129, 1024})
     for (size_t cap : {0, 1, 7, 128})
       for (bool skewed : {false, true}) paired_test(n, cap, 1, skewed);
