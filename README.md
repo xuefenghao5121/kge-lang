@@ -28,6 +28,7 @@
 
 ## 设计与文档
 
+- [关系驱动执行：CPU 复现、在线 MoE 基线与真机验收](docs/relation_execution.md)。新模式按计划实际读取和回填数据；上表历史测量不代表新模式的端到端性能。
 - 设计总览与代码/报告索引：[docs/relation_centric_orchestration.md](docs/relation_centric_orchestration.md)
 - 汇总结果：[reports/consolidated_results.md](reports/consolidated_results.md)
 - 详细真机报告：
@@ -48,7 +49,7 @@
 | `cpp/onerec_kge/` | OneRec-1.7B C++ Host 下沉（共享权重、无 GIL、真实 ACLNN） |
 | `cpp/cann_backend/`、`cpp/minimal_npu_op/` | CANN ACLNN 参考后端与最小自定义算子验证 |
 | `scripts/` | 真实权重/路由/Trie/描述符负载构造与真机验证脚本 |
-| `proto/`、`ge/` | 早期 x86 原型与 GE 仿真源码（保留源码，不再作为对外报告/主入口） |
+| `proto/`、`ge/` | `proto/execution` 是 CPU 稀疏 KV 执行原型；旧 Host 计时和 GE 仿真仍可单独运行 |
 | `data/` | 真机验证产物（JSON/log） |
 | `reports/` | 最终真机验证报告 |
 | `docs/` | 框架设计总览 |
