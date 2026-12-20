@@ -161,6 +161,18 @@ static void parallel_tests() {
   for (bool has_relations : {false, true}) {
     Planner automatic(has_relations, "auto", 2);
     PlanStats s;
+    const std::vector<int32_t> large(65536, 1);
+    automatic.build({65536}, large, {4, 2048, 0}, s);
+#if defined(__x86_64__)
+    require(s.tasks && std::string(s.reason) == "above_threshold");
+#else
+    require(!s.tasks && std::string(s.reason) == "uncalibrated");
+#endif
+    automatic.build({65536}, large, {4, 2048, 128}, s);
+    require(!s.tasks && std::string(s.reason) == "uncalibrated");
+    Planner single(has_relations, "auto", 1);
+    single.build({1}, {0}, {1, 1, 0, 1}, s);
+    require(!s.tasks && std::string(s.reason) == "single_worker");
     for (const std::vector<int32_t>& ids : {std::vector<int32_t>{0, 1, 1, 0}, {1, 0, 1, 0}}) {
       const auto ref = plan_relations({4}, ids, 2, 2);
       equivalent(ref, automatic.build({4}, ids, {2, 2, 0, 5}, s), has_relations);
