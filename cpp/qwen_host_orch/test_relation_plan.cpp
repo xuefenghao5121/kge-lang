@@ -158,6 +158,18 @@ static void parallel_tests() {
   pool.run(2, [&](size_t) { ++completed; });
   require(completed == 5);
 
+  for (bool has_relations : {false, true}) {
+    Planner automatic(has_relations, "auto", 2);
+    PlanStats s;
+    for (const std::vector<int32_t>& ids : {std::vector<int32_t>{0, 1, 1, 0}, {1, 0, 1, 0}}) {
+      const auto ref = plan_relations({4}, ids, 2, 2);
+      equivalent(ref, automatic.build({4}, ids, {2, 2, 0, 5}, s), has_relations);
+      require(!s.tasks && !s.workers);
+      equivalent(ref, automatic.build({4}, ids, {2, 2, 0, 4}, s), has_relations);
+      require(s.tasks && s.workers);
+    }
+  }
+
   std::mt19937 rng(701);
   for (int workers : {1, 2, 4}) {
     Planner grouped(false, "parallel", workers), relations(true, "parallel", workers);
@@ -216,11 +228,13 @@ static void parallel_tests() {
 
 // Input files match the online runner. No weights, ACL runtime or mock device.
 static int host_bench(int argc, char** argv) {
-  if (argc != 7) throw std::invalid_argument("--host-bench DIR EXPERTS THREADS ROW_LIMIT REPEATS");
+  if (argc != 7 && argc != 8)
+    throw std::invalid_argument("--host-bench DIR EXPERTS THREADS ROW_LIMIT REPEATS [MIN_TOKENS]");
   const std::string dir = argv[2];
   const int experts = std::stoi(argv[3]), threads = std::stoi(argv[4]), repeats = std::stoi(argv[6]);
   if (threads < 1 || repeats < 1) throw std::invalid_argument("invalid benchmark size");
   Limits limits{experts, size_t{1} << 30, std::stoull(argv[5])};
+  if (argc == 8) limits.min_tokens = std::stoull(argv[7]);
   std::ifstream meta(dir + "/desc_meta.txt"), req(dir + "/requests.txt");
   int64_t n;
   if (meta >> n >> n >> n >> n >> n) {
@@ -265,6 +279,7 @@ static int host_bench(int argc, char** argv) {
                 << ",\"tokens\":" << route.size() << ",\"requests\":" << requests.size()
                 << ",\"chunk\":" << limits.chunk << ",\"experts\":" << experts
                 << ",\"row_limit\":" << limits.row_limit << ",\"threads\":" << threads
+                << ",\"min_tokens_override\":" << limits.min_tokens
                 << ",\"reason\":\"" << s.reason << "\",\"workers\":" << s.workers
                 << ",\"tasks\":" << s.tasks << ",\"relations\":" << plan.relations
                 << ",\"groups\":" << plan.groups.size() << ",\"local_ns\":" << s.local_ns

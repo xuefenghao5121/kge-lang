@@ -11,6 +11,7 @@ namespace kge::moe {
 struct Limits {
   int experts;
   size_t chunk, row_limit;
+  size_t min_tokens = 0;  // Optional target-specific calibration for auto.
 };
 
 namespace detail {
@@ -267,16 +268,36 @@ class Planner {
   ExecutionPlan build(const std::vector<int64_t>& requests, const std::vector<int32_t>& route,
                       Limits limits, PlanStats& stats) {
     stats = {};
-    if (policy_ == "parallel") {
-      stats.reason = "parallel";
+    if (policy_ == "parallel" || (policy_ == "auto" && choose_parallel(requests.size(), route.size(), limits, stats))) {
+      if (policy_ == "parallel") stats.reason = "parallel";
       return detail::parallel(*pool_, scratch_, relations_, requests, route, limits, stats);
     }
-    if (policy_ == "auto") stats.reason = "uncalibrated";
     return relations_ ? plan_relations(requests, route, limits.experts, limits.chunk, limits.row_limit, &stats)
                       : plan_grouped(route, limits.experts, limits.row_limit, &stats);
   }
 
  private:
+  bool choose_parallel([[maybe_unused]] size_t requests, size_t tokens, Limits limits, PlanStats& stats) const {
+    const size_t workers = pool_->size();
+    size_t threshold = limits.min_tokens;
+#if defined(__x86_64__)
+    // Conservative crossover measured for four experts on 2/4 worker CPUs.
+    // Do not extrapolate to unmeasured architectures or highly fragmented inputs.
+    if (!threshold && (workers == 2 || workers == 4) && limits.experts == 4 &&
+        limits.chunk >= 2048 && requests <= tokens / 32 &&
+        (!limits.row_limit || limits.row_limit >= 2048))
+      threshold = 65536;
+#endif
+    if (workers < 2) stats.reason = "single_worker";
+    else if (!threshold) stats.reason = "uncalibrated";
+    else if (tokens < threshold) stats.reason = "below_threshold";
+    else {
+      stats.reason = "above_threshold";
+      return true;
+    }
+    return false;
+  }
+
   bool relations_;
   std::string policy_;
   std::shared_ptr<ThreadPool> pool_;

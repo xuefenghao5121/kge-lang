@@ -6,6 +6,7 @@
 #include "parallel_plan.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -559,9 +560,9 @@ ValResult validate_tokens(const WorkloadData& w, const std::vector<uint16_t>& ou
 
 int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
                i64 row_limit, int repeat, int iters, double tol, const std::string& json_out,
-               const std::string& policy, int planner_threads) {
+               const std::string& policy, int planner_threads, size_t min_tokens) {
   kge::moe::Planner planner(mode == "relation_exec", policy, planner_threads);
-  const kge::moe::Limits limits{w.E, static_cast<size_t>(w.chunk_size), static_cast<size_t>(row_limit)};
+  const kge::moe::Limits limits{w.E, static_cast<size_t>(w.chunk_size), static_cast<size_t>(row_limit), min_tokens};
   std::ofstream json;
   if (!json_out.empty()) {
     json.open(json_out);
@@ -620,6 +621,7 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
     std::ostringstream row;
     row << "{\"mode\":\"" << mode << "\",\"repeat\":" << rep << ",\"iters\":" << iters
         << ",\"planner\":\"" << policy << "\",\"planner_reason\":\"" << totals.reason << "\""
+        << ",\"planner_min_tokens_override\":" << min_tokens
         << ",\"planner_threads\":" << planner_threads << ",\"planner_workers_max\":" << totals.workers
         << ",\"planner_tasks\":" << totals.tasks << ",\"local_ms\":" << totals.local_ns / 1e6
         << ",\"prefix_ms\":" << totals.prefix_ns / 1e6 << ",\"fill_ms\":" << totals.fill_ns / 1e6
@@ -674,7 +676,7 @@ void cleanup(ModeCtx& ctx) {
 int main(int argc, char** argv) {
   std::string mode = "relation", workload_dir = "/mnt/workspace/models/qwen_moe_workload", json_out;
   int repeat = 5, planner_threads = 8, iters = 1, experts = 4; bool force_parallel_plan=false;
-  i64 validate_rows = 0, row_limit = 0;
+  i64 validate_rows = 0, row_limit = 0, min_tokens = 0;
   std::string policy = "serial";
   double tol = 0.05;
   for (int i = 1; i < argc; ++i) {
@@ -688,6 +690,15 @@ int main(int argc, char** argv) {
     else if (a == "--repeat") repeat = std::atoi(need("--repeat"));
     else if (a == "--planner-threads") planner_threads = std::atoi(need("--planner-threads"));
     else if (a == "--planner") policy = need("--planner");
+    else if (a == "--planner-min-tokens") {
+      auto arg = need("--planner-min-tokens");
+      auto end = arg + std::strlen(arg);
+      auto parsed = std::from_chars(arg, end, min_tokens);
+      if (parsed.ec != std::errc{} || parsed.ptr != end || min_tokens <= 0) {
+        std::cerr << "--planner-min-tokens must be a positive integer\n";
+        return 2;
+      }
+    }
     else if (a == "--tol") tol = std::atof(need("--tol"));
     else if (a == "--iters") iters = std::atoi(need("--iters"));
     else if (a == "--experts") experts = std::atoi(need("--experts"));
@@ -704,8 +715,10 @@ int main(int argc, char** argv) {
     return 2;
   }
   if ((policy != "serial" && policy != "parallel" && policy != "auto") ||
-      (!online && policy != "serial") || planner_threads <= 0) {
-    std::cerr << "online --planner serial|parallel|auto; --planner-threads must be positive\n";
+      (!online && policy != "serial") || planner_threads <= 0 ||
+      (min_tokens && policy != "auto")) {
+    std::cerr << "online --planner serial|parallel|auto; --planner-threads must be positive; "
+                 "--planner-min-tokens is for auto only\n";
     return 2;
   }
   if (experts <= 0 || iters <= 0 || repeat <= 0 || row_limit < 0 || !std::isfinite(tol) || tol < 0 ||
@@ -721,7 +734,7 @@ int main(int argc, char** argv) {
     ModeCtx ctx;
     init_ctx(w, ctx, padded, online, row_limit);
     if (online) {
-      int status = run_online(w, ctx, mode, row_limit, repeat, iters, tol, json_out, policy, planner_threads);
+      int status = run_online(w, ctx, mode, row_limit, repeat, iters, tol, json_out, policy, planner_threads, min_tokens);
       cleanup(ctx);
       aclFinalize();
       return status;

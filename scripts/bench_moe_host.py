@@ -53,11 +53,12 @@ def main():
     ap.add_argument("--threads", type=int, nargs="+", default=[1, 2, 4, 8, 16])
     ap.add_argument("--repeats", type=int, default=30)
     ap.add_argument("--row-limit", type=int, default=0, help="row cap for workload-dir")
+    ap.add_argument("--planner-min-tokens", type=int, default=0, help="target-specific auto threshold")
     ap.add_argument("--seed", type=int, default=41)
     ap.add_argument("--jsonl", required=True, type=Path)
     args = ap.parse_args()
     threads = [w for w in args.threads if 0 < w <= len(os.sched_getaffinity(0))]
-    if not threads or args.repeats < 1 or args.row_limit < 0 or args.experts < 1:
+    if not threads or args.repeats < 1 or args.row_limit < 0 or args.experts < 1 or args.planner_min_tokens < 0:
         ap.error("invalid benchmark limits or no requested worker count fits CPU affinity")
     if not args.workload_dir and args.experts != 4:
         ap.error("synthetic routes use four experts")
@@ -72,7 +73,7 @@ def main():
                 generate(directory, size, name == "skewed", args.seed)
             for w in threads:
                 cmd = [args.binary.resolve(), "--host-bench", directory, str(args.experts),
-                       str(w), str(cap), str(args.repeats)]
+                       str(w), str(cap), str(args.repeats), str(args.planner_min_tokens)]
                 raw = subprocess.check_output(cmd, text=True)
                 records = [json.loads(line) for line in raw.splitlines()]
                 if len(records) != args.repeats * 6:
