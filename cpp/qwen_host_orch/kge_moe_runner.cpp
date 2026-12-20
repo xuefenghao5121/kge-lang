@@ -3,8 +3,7 @@
 #include "aclnn_matmul.h"
 #include "aclnn_silu.h"
 #include "aclnn_mul.h"
-#include "relation_plan.hpp"
-#include "planner_pool.hpp"
+#include "parallel_plan.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -559,7 +558,10 @@ ValResult validate_tokens(const WorkloadData& w, const std::vector<uint16_t>& ou
 }
 
 int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
-               i64 row_limit, int repeat, int iters, double tol, const std::string& json_out) {
+               i64 row_limit, int repeat, int iters, double tol, const std::string& json_out,
+               const std::string& policy, int planner_threads) {
+  kge::moe::Planner planner(mode == "relation_exec", policy, planner_threads);
+  const kge::moe::Limits limits{w.E, static_cast<size_t>(w.chunk_size), static_cast<size_t>(row_limit)};
   std::ofstream json;
   if (!json_out.empty()) {
     json.open(json_out);
@@ -569,6 +571,7 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
   int failed = 0;
   for (int rep = -1; rep < repeat; ++rep) {
     kge::moe::ExecutionStats stats;
+    kge::moe::PlanStats totals;
     i64 plan_ns = 0, h2d_ns = 0, d2h_ns = 0, launch_ns = 0, sync_ns = 0, wall_ns = 0;
     size_t relations = 0;
     double max_error = 0;
@@ -592,14 +595,21 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
       d2h_ns += now_ns() - t3;
     };
     for (int it = 0; it < (rep < 0 ? 1 : iters); ++it) {
+      kge::moe::PlanStats step;
       const auto start = now_ns();
-      auto plan = mode == "relation_exec"
-          ? kge::moe::plan_relations(w.req_lengths, w.route, w.E, w.chunk_size, row_limit)
-          : kge::moe::plan_grouped(w.route, w.E, row_limit);
+      auto plan = planner.build(w.req_lengths, w.route, limits, step);
       plan_ns += now_ns() - start;
       relations = plan.relations;
       auto output = kge::moe::execute(plan, w.input, w.K, compute, stats);
       wall_ns += now_ns() - start;
+      totals.reason = step.reason;
+      totals.tasks += step.tasks;
+      totals.workers = std::max(totals.workers, step.workers);
+      totals.local_ns += step.local_ns;
+      totals.prefix_ns += step.prefix_ns;
+      totals.fill_ns += step.fill_ns;
+      totals.mapping_ns += step.mapping_ns;
+      totals.members_ns += step.members_ns;
       auto vr = validate_tokens(w, output, tol);
       valid += vr.ok;
       max_error = std::max(max_error, vr.max_abs_err);
@@ -609,6 +619,12 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
     if (rep < 0) continue;
     std::ostringstream row;
     row << "{\"mode\":\"" << mode << "\",\"repeat\":" << rep << ",\"iters\":" << iters
+        << ",\"planner\":\"" << policy << "\",\"planner_reason\":\"" << totals.reason << "\""
+        << ",\"planner_threads\":" << planner_threads << ",\"planner_workers_max\":" << totals.workers
+        << ",\"planner_tasks\":" << totals.tasks << ",\"local_ms\":" << totals.local_ns / 1e6
+        << ",\"prefix_ms\":" << totals.prefix_ns / 1e6 << ",\"fill_ms\":" << totals.fill_ns / 1e6
+        << ",\"mapping_ms\":" << totals.mapping_ns / 1e6 << ",\"members_ms\":" << totals.members_ns / 1e6
+        << ",\"host_span_ms\":" << (plan_ns + launch_ns) / 1e6
         << ",\"row_limit\":" << row_limit << ",\"relations\":" << relations
         << ",\"useful_tokens\":" << w.total << ",\"gather_rows\":" << stats.rows
         << ",\"group_submissions\":" << stats.submissions << ",\"peak_row_bytes\":" << stats.peak_row_bytes
@@ -659,6 +675,7 @@ int main(int argc, char** argv) {
   std::string mode = "relation", workload_dir = "/mnt/workspace/models/qwen_moe_workload", json_out;
   int repeat = 5, planner_threads = 8, iters = 1, experts = 4; bool force_parallel_plan=false;
   i64 validate_rows = 0, row_limit = 0;
+  std::string policy = "serial";
   double tol = 0.05;
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
@@ -670,6 +687,7 @@ int main(int argc, char** argv) {
     else if (a == "--workload-dir") workload_dir = need("--workload-dir");
     else if (a == "--repeat") repeat = std::atoi(need("--repeat"));
     else if (a == "--planner-threads") planner_threads = std::atoi(need("--planner-threads"));
+    else if (a == "--planner") policy = need("--planner");
     else if (a == "--tol") tol = std::atof(need("--tol"));
     else if (a == "--iters") iters = std::atoi(need("--iters"));
     else if (a == "--experts") experts = std::atoi(need("--experts"));
@@ -685,6 +703,11 @@ int main(int argc, char** argv) {
     std::cerr << "invalid mode\n";
     return 2;
   }
+  if ((policy != "serial" && policy != "parallel" && policy != "auto") ||
+      (!online && policy != "serial") || planner_threads <= 0) {
+    std::cerr << "online --planner serial|parallel|auto; --planner-threads must be positive\n";
+    return 2;
+  }
   if (experts <= 0 || iters <= 0 || repeat <= 0 || row_limit < 0 || !std::isfinite(tol) || tol < 0 ||
       (!online && row_limit) || (online && (validate_rows || force_parallel_plan))) {
     std::cerr << "invalid arguments: --row-limit is online only; online modes require full validation "
@@ -698,7 +721,7 @@ int main(int argc, char** argv) {
     ModeCtx ctx;
     init_ctx(w, ctx, padded, online, row_limit);
     if (online) {
-      int status = run_online(w, ctx, mode, row_limit, repeat, iters, tol, json_out);
+      int status = run_online(w, ctx, mode, row_limit, repeat, iters, tol, json_out, policy, planner_threads);
       cleanup(ctx);
       aclFinalize();
       return status;
