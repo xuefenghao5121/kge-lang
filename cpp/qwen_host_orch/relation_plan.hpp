@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -89,52 +90,187 @@ inline void check_members(const ExecutionPlan& plan, const std::vector<Relation>
     if (consumed[i] != relations[i].tokens.size()) throw std::invalid_argument("missing relation");
 }
 
-inline std::vector<Relation> select(const std::vector<int64_t>& requests,
-                                    const std::vector<int32_t>& route, int experts, size_t chunk) {
+namespace flat_relation_detail {
+
+struct FlatRelation {
+  size_t id, request, chunk;
+  int expert;
+  size_t offset, count;
+};
+
+struct FlatRelations {
+  std::vector<FlatRelation> relations;
+  std::vector<size_t> tokens;
+  size_t total_tokens = 0;
+};
+
+inline FlatRelations build_flat_relations(const std::vector<int64_t>& requests,
+                                          const std::vector<int32_t>& route,
+                                          int experts, size_t chunk) {
   if (!chunk || experts <= 0 || route.empty()) throw std::invalid_argument("bad input dimensions");
-  std::vector<Relation> result;
-  size_t base = 0;
-  for (size_t req = 0; req < requests.size(); ++req) {
-    if (requests[req] < 0 || static_cast<size_t>(requests[req]) > route.size() - base)
+  size_t total_chunks = 0;
+  size_t expected = 0;
+  for (int64_t len : requests) {
+    if (len < 0 || static_cast<size_t>(len) > route.size() - expected)
       throw std::invalid_argument("invalid request length");
-    size_t end = base + requests[req];
+    expected += static_cast<size_t>(len);
+    if (len > 0)
+      total_chunks += (static_cast<size_t>(len) + chunk - 1) / chunk;
+  }
+  if (expected != route.size()) throw std::invalid_argument("request lengths do not cover route");
+  FlatRelations out;
+  out.total_tokens = route.size();
+  out.tokens.resize(route.size());
+  out.relations.reserve(std::min<size_t>(
+      std::min<size_t>(total_chunks * static_cast<size_t>(experts), route.size()), 65536));
+  std::vector<size_t> counts(static_cast<size_t>(experts), 0);
+  std::vector<size_t> starts(static_cast<size_t>(experts), 0);
+  std::vector<size_t> cursors(static_cast<size_t>(experts), 0);
+  size_t base = 0;
+  size_t token_cursor = 0;
+  for (size_t req = 0; req < requests.size(); ++req) {
+    const size_t end = base + static_cast<size_t>(requests[req]);
     for (size_t part = 0; base < end; ++part) {
-      size_t stop = base + std::min(chunk, end - base);
-      std::vector<std::vector<size_t>> buckets(experts);
-      for (; base < stop; ++base) {
-        int e = route[base];
+      const size_t stop = base + std::min(chunk, end - base);
+      std::fill(counts.begin(), counts.end(), size_t{0});
+      for (size_t t = base; t < stop; ++t) {
+        const int e = route[t];
         if (e < 0 || e >= experts) throw std::invalid_argument("invalid expert");
-        buckets[e].push_back(base);
+        ++counts[static_cast<size_t>(e)];
       }
-      for (int e = 0; e < experts; ++e)
-        if (!buckets[e].empty())
-          result.push_back({result.size(), req, part, e, std::move(buckets[e])});
+      size_t running = 0;
+      for (int e = 0; e < experts; ++e) {
+        starts[static_cast<size_t>(e)] = token_cursor + running;
+        cursors[static_cast<size_t>(e)] = starts[static_cast<size_t>(e)];
+        running += counts[static_cast<size_t>(e)];
+      }
+      for (size_t t = base; t < stop; ++t) {
+        const int e = route[t];
+        out.tokens[cursors[static_cast<size_t>(e)]++] = t;
+      }
+      for (int e = 0; e < experts; ++e) {
+        const size_t count = counts[static_cast<size_t>(e)];
+        if (!count) continue;
+        const size_t id = out.relations.size();
+        out.relations.push_back({id, req, part, e, starts[static_cast<size_t>(e)], count});
+      }
+      token_cursor += running;
+      base = stop;
     }
   }
   if (base != route.size()) throw std::invalid_argument("request lengths do not cover route");
+  return out;
+}
+
+}  // namespace flat_relation_detail
+
+inline std::vector<Relation> select(const std::vector<int64_t>& requests,
+                                    const std::vector<int32_t>& route, int experts, size_t chunk) {
+  auto flat = flat_relation_detail::build_flat_relations(requests, route, experts, chunk);
+  std::vector<Relation> result;
+  result.reserve(flat.relations.size());
+  for (const auto& fr : flat.relations) {
+    Relation rel;
+    rel.id = fr.id;
+    rel.request = fr.request;
+    rel.chunk = fr.chunk;
+    rel.expert = fr.expert;
+    rel.tokens.assign(flat.tokens.begin() + static_cast<std::ptrdiff_t>(fr.offset),
+                      flat.tokens.begin() + static_cast<std::ptrdiff_t>(fr.offset + fr.count));
+    result.push_back(std::move(rel));
+  }
   return result;
+}
+
+inline void check_members(const ExecutionPlan& plan,
+                          const flat_relation_detail::FlatRelations& relations) {
+  if (plan.relations != relations.relations.size()) throw std::invalid_argument("bad relation count");
+  std::vector<size_t> consumed(relations.relations.size());
+  for (const auto& g : plan.groups) {
+    size_t pos = 0;
+    for (const auto& m : g.members) {
+      if (m.relation_id >= relations.relations.size() || m.start != pos || !m.length ||
+          m.length > g.reads.size() - pos)
+        throw std::invalid_argument("bad member span");
+      const auto& r = relations.relations[m.relation_id];
+      auto& off = consumed[m.relation_id];
+      if (r.id != m.relation_id || r.expert != g.expert || m.length > r.count - off ||
+          !std::equal(relations.tokens.begin() + static_cast<std::ptrdiff_t>(r.offset + off),
+                      relations.tokens.begin() + static_cast<std::ptrdiff_t>(r.offset + off + m.length),
+                      g.reads.begin() + static_cast<std::ptrdiff_t>(pos)))
+        throw std::invalid_argument("wrong member selection");
+      off += m.length;
+      pos += m.length;
+    }
+    if (pos != g.reads.size()) throw std::invalid_argument("missing member");
+  }
+  for (size_t i = 0; i < relations.relations.size(); ++i)
+    if (consumed[i] != relations.relations[i].count)
+      throw std::invalid_argument("missing relation");
 }
 
 inline ExecutionPlan plan_relations(const std::vector<int64_t>& requests,
                                     const std::vector<int32_t>& route, int experts,
                                     size_t chunk, size_t row_limit = 0, PlanStats* stats = nullptr) {
   auto start = clock_ns();
-  const auto relations = select(requests, route, experts, chunk);
+  const auto flat = flat_relation_detail::build_flat_relations(requests, route, experts, chunk);
   auto selected = clock_ns();
-  ExecutionPlan plan{route.size(), {}, relations.size()};
-  std::vector<std::vector<const Relation*>> by_expert(experts);
-  for (const auto& r : relations) by_expert[r.expert].push_back(&r);
+  ExecutionPlan plan{route.size(), {}, flat.relations.size()};
   const size_t cap = row_limit ? row_limit : route.size();
+  std::vector<size_t> expert_rows(static_cast<size_t>(experts), 0);
+  std::vector<size_t> expert_rel_counts(static_cast<size_t>(experts), 0);
+  for (const auto& r : flat.relations) {
+    expert_rows[static_cast<size_t>(r.expert)] += r.count;
+    ++expert_rel_counts[static_cast<size_t>(r.expert)];
+  }
+  std::vector<size_t> first_group(static_cast<size_t>(experts),
+                                  std::numeric_limits<size_t>::max());
+  std::vector<size_t> groups_in_expert(static_cast<size_t>(experts), 0);
+  size_t total_groups = 0;
   for (int e = 0; e < experts; ++e) {
-    for (const auto* r : by_expert[e]) {
+    const size_t rows = expert_rows[static_cast<size_t>(e)];
+    if (!rows) continue;
+    groups_in_expert[static_cast<size_t>(e)] = (rows + cap - 1) / cap;
+    total_groups += groups_in_expert[static_cast<size_t>(e)];
+  }
+  plan.groups.reserve(total_groups);
+  for (int e = 0; e < experts; ++e) {
+    const size_t gcount = groups_in_expert[static_cast<size_t>(e)];
+    if (!gcount) continue;
+    first_group[static_cast<size_t>(e)] = plan.groups.size();
+    const size_t rows = expert_rows[static_cast<size_t>(e)];
+    const size_t rel_count = expert_rel_counts[static_cast<size_t>(e)];
+    for (size_t k = 0; k < gcount; ++k) {
+      Group g;
+      g.expert = e;
+      const size_t gcap = std::min(cap, rows - k * cap);
+      g.reads.reserve(gcap);
+      g.members.reserve(std::min(rel_count, cap));
+      plan.groups.push_back(std::move(g));
+    }
+  }
+  std::vector<size_t> rel_offsets(static_cast<size_t>(experts) + 1, 0);
+  for (const auto& r : flat.relations) ++rel_offsets[static_cast<size_t>(r.expert) + 1];
+  for (int e = 0; e < experts; ++e)
+    rel_offsets[static_cast<size_t>(e) + 1] += rel_offsets[static_cast<size_t>(e)];
+  std::vector<size_t> by_expert(flat.relations.size());
+  std::vector<size_t> rel_cursor = rel_offsets;
+  for (size_t i = 0; i < flat.relations.size(); ++i)
+    by_expert[rel_cursor[static_cast<size_t>(flat.relations[i].expert)]++] = i;
+  for (int e = 0; e < experts; ++e) {
+    if (!groups_in_expert[static_cast<size_t>(e)]) continue;
+    size_t group_index = first_group[static_cast<size_t>(e)];
+    for (size_t k = rel_offsets[static_cast<size_t>(e)];
+         k < rel_offsets[static_cast<size_t>(e) + 1]; ++k) {
+      const auto& r = flat.relations[by_expert[k]];
       size_t off = 0;
-      while (off < r->tokens.size()) {
-        if (plan.groups.empty() || plan.groups.back().expert != e || plan.groups.back().reads.size() == cap)
-          plan.groups.push_back({e, {}, {}, {}});
-        auto& g = plan.groups.back();
-        size_t n = std::min(cap - g.reads.size(), r->tokens.size() - off);
-        g.members.push_back({r->id, g.reads.size(), n});
-        g.reads.insert(g.reads.end(), r->tokens.begin() + off, r->tokens.begin() + off + n);
+      while (off < r.count) {
+        if (plan.groups[group_index].reads.size() == cap) ++group_index;
+        auto& g = plan.groups[group_index];
+        const size_t n = std::min(cap - g.reads.size(), r.count - off);
+        g.members.push_back({r.id, g.reads.size(), n});
+        const auto* src = flat.tokens.data() + r.offset + off;
+        g.reads.insert(g.reads.end(), src, src + n);
         off += n;
       }
     }
@@ -143,7 +279,7 @@ inline ExecutionPlan plan_relations(const std::vector<int64_t>& requests,
   auto filled = clock_ns();
   check_mapping(plan, route, experts, row_limit);
   auto checked = clock_ns();
-  check_members(plan, relations);
+  check_members(plan, flat);
   if (stats) {
     stats->local_ns = selected - start;
     stats->fill_ns = filled - selected;
@@ -153,7 +289,6 @@ inline ExecutionPlan plan_relations(const std::vector<int64_t>& requests,
   return plan;
 }
 
-// No relation construction or descriptor cost. Identical row cap and execution path.
 inline ExecutionPlan plan_grouped(const std::vector<int32_t>& route, int experts,
                                   size_t row_limit = 0, PlanStats* stats = nullptr) {
   auto start = clock_ns();

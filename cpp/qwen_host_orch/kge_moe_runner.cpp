@@ -4,6 +4,7 @@
 #include "aclnn_silu.h"
 #include "aclnn_mul.h"
 #include "parallel_plan.hpp"
+#include "relation_decision.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -91,6 +92,7 @@ struct WorkloadData {
   int64_t desc_topk = 0, desc_kv_len = 0, desc_shift = 6, plan_cores = 20;
   int64_t chunk_size = (i64(1) << 30);
   std::vector<int32_t> desc;  // [num_relations, desc_topk]
+  std::vector<int> weight_group;  // leader expert id per expert
 };
 
 WorkloadData load_workload(const std::string& dir, int E, i64 K, i64 NE, bool online) {
@@ -139,6 +141,24 @@ WorkloadData load_workload(const std::string& dir, int E, i64 K, i64 NE, bool on
     }
     if (vals.size() >= 5) d.chunk_size = vals[4];
     if (d.chunk_size <= 0) throw std::runtime_error("bad chunk size");
+  }
+  d.weight_group.resize(static_cast<size_t>(E));
+  for (int e = 0; e < E; ++e) d.weight_group[static_cast<size_t>(e)] = e;
+  {
+    std::ifstream wg(dir + "/weight_groups.txt");
+    if (wg) {
+      for (int e = 0; e < E; ++e) {
+        int v = -1;
+        if (!(wg >> v) || v < 0 || v >= E)
+          throw std::runtime_error("bad weight_groups.txt");
+        d.weight_group[static_cast<size_t>(e)] = v;
+      }
+      for (int e = 0; e < E; ++e) {
+        const int leader = d.weight_group[static_cast<size_t>(e)];
+        if (d.weight_group[static_cast<size_t>(leader)] != leader)
+          throw std::runtime_error("weight group leader must reference itself");
+      }
+    }
   }
 
   if (!online) {
@@ -393,13 +413,29 @@ void bind_rows(ExpertCtx& ec, i64 rows, i64 K, i64 NE) {
   ec.rows = rows;
 }
 
-void init_ctx(const WorkloadData& w, ModeCtx& ctx, bool padded, bool online, i64 row_limit) {
+void init_ctx(const WorkloadData& w, ModeCtx& ctx, bool padded, bool online, i64 row_limit,
+              bool decision_planning = false) {
   ctx.padded = padded;
   check_acl(aclrtCreateStream(&ctx.stream), "create stream");
   ctx.experts.resize(w.E);
   for (int e = 0; e < w.E; ++e) {
     ExpertCtx& ec = ctx.experts[static_cast<size_t>(e)];
-    ec.capacity = padded ? w.capacity : w.expert_counts[static_cast<size_t>(e)];
+    if (padded) {
+      ec.capacity = w.capacity;
+    } else if (online && decision_planning && !w.weight_group.empty()) {
+      const int leader = w.weight_group[static_cast<size_t>(e)];
+      if (leader == e) {
+        i64 group_rows = 0;
+        for (int e2 = 0; e2 < w.E; ++e2)
+          if (w.weight_group[static_cast<size_t>(e2)] == leader)
+            group_rows += w.expert_counts[static_cast<size_t>(e2)];
+        ec.capacity = group_rows;
+      } else {
+        ec.capacity = 0;
+      }
+    } else {
+      ec.capacity = w.expert_counts[static_cast<size_t>(e)];
+    }
     if (online && !ec.capacity) continue;
     if (online && row_limit) ec.capacity = std::min(ec.capacity, row_limit);
     size_t x_bytes = static_cast<size_t>(ec.capacity * w.K) * 2;
@@ -645,6 +681,189 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
   return failed ? 1 : 0;
 }
 
+struct DecisionWorkload {
+  std::vector<kge::decision::Relation> relations;
+  std::vector<size_t> token_offsets;
+  std::vector<size_t> tokens;
+  size_t total_tokens = 0;
+};
+
+DecisionWorkload build_decision_workload(const WorkloadData& w) {
+  if (w.chunk_size <= 0) throw std::invalid_argument("bad chunk size");
+  DecisionWorkload dw;
+  dw.total_tokens = static_cast<size_t>(w.total);
+  dw.tokens.reserve(dw.total_tokens);
+  dw.token_offsets.reserve(static_cast<size_t>(w.req_lengths.size()) * 4 + 1);
+  dw.relations.reserve(static_cast<size_t>(w.req_lengths.size()) * static_cast<size_t>(w.E));
+  size_t next_id = 1;
+  i64 toff = 0;
+  std::vector<size_t> counts(static_cast<size_t>(w.E));
+  std::vector<size_t> starts(static_cast<size_t>(w.E));
+  std::vector<size_t> cursor(static_cast<size_t>(w.E));
+  for (int r = 0; r < static_cast<int>(w.req_lengths.size()); ++r) {
+    const i64 len = w.req_lengths[static_cast<size_t>(r)];
+    for (i64 cs = 0; cs < len; cs += w.chunk_size) {
+      const i64 ce = std::min(len, cs + w.chunk_size);
+      std::fill(counts.begin(), counts.end(), size_t{0});
+      for (i64 t = cs; t < ce; ++t) {
+        const int e = w.route[static_cast<size_t>(toff + t)];
+        if (e < 0 || e >= w.E) throw std::invalid_argument("bad route id");
+        ++counts[static_cast<size_t>(e)];
+      }
+      const size_t base = dw.tokens.size();
+      size_t running = 0;
+      for (int e = 0; e < w.E; ++e) {
+        starts[static_cast<size_t>(e)] = base + running;
+        cursor[static_cast<size_t>(e)] = starts[static_cast<size_t>(e)];
+        running += counts[static_cast<size_t>(e)];
+      }
+      dw.tokens.resize(base + running);
+      for (i64 t = cs; t < ce; ++t) {
+        const int e = w.route[static_cast<size_t>(toff + t)];
+        dw.tokens[cursor[static_cast<size_t>(e)]++] = static_cast<size_t>(toff + t);
+      }
+      for (int e = 0; e < w.E; ++e) {
+        const size_t count = counts[static_cast<size_t>(e)];
+        if (!count) continue;
+        kge::decision::Relation rel;
+        rel.id = next_id++;
+        rel.kind = kge::decision::Kind::Dense;
+        rel.op = 0;
+        const int leader = w.weight_group.empty() ? e : w.weight_group[static_cast<size_t>(e)];
+        rel.weight.storage = static_cast<uint64_t>(leader + 1);
+        rel.weight.offset = 0;
+        rel.weight.K = w.K;
+        rel.weight.N = w.NE;
+        rel.weight.dtype = 1;
+        rel.weight.layout = 0;
+        rel.rows = static_cast<int64_t>(count);
+        dw.relations.push_back(rel);
+        dw.token_offsets.push_back(starts[static_cast<size_t>(e)]);
+      }
+    }
+    toff += len;
+  }
+  return dw;
+}
+
+kge::moe::ExecutionPlan to_execution_plan(const kge::decision::DecisionPlan& dp,
+                                          const DecisionWorkload& dw, int experts) {
+  kge::moe::ExecutionPlan ep;
+  ep.tokens = dw.total_tokens;
+  ep.relations = dp.stats.relations;
+  ep.groups.reserve(dp.groups.size());
+  for (const auto& dg : dp.groups) {
+    if (dg.key.kind != kge::decision::Kind::Dense)
+      throw std::runtime_error("decision runner supports dense groups only");
+    const int expert = static_cast<int>(dg.key.weight.storage) - 1;
+    if (expert < 0 || expert >= experts) throw std::runtime_error("bad decision expert");
+    kge::moe::Group g;
+    g.expert = expert;
+    g.reads.reserve(dg.rows);
+    for (const auto& m : dg.members) {
+      if (m.relation_id == 0 || m.relation_id > dw.token_offsets.size())
+        throw std::runtime_error("bad decision member relation");
+      const size_t rel_idx = m.relation_id - 1;
+      if (dw.relations[rel_idx].id != m.relation_id)
+        throw std::runtime_error("decision relation id mismatch");
+      const size_t rows = static_cast<size_t>(dw.relations[rel_idx].rows);
+      if (m.start > rows || m.length > rows - m.start)
+        throw std::runtime_error("bad decision member span");
+      const size_t begin = dw.token_offsets[rel_idx] + m.start;
+      g.reads.insert(g.reads.end(), dw.tokens.begin() + static_cast<std::ptrdiff_t>(begin),
+                     dw.tokens.begin() + static_cast<std::ptrdiff_t>(begin + m.length));
+    }
+    if (g.reads.size() != dg.rows) throw std::runtime_error("decision group row mismatch");
+    g.writes = g.reads;
+    ep.groups.push_back(std::move(g));
+  }
+  return ep;
+}
+
+int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_label,
+                 i64 row_limit, int repeat, int iters, double tol,
+                 const std::string& json_out, int planner_threads) {
+  kge::decision::Options opt;
+  opt.row_limit = static_cast<size_t>(row_limit);
+  std::ofstream json;
+  if (!json_out.empty()) {
+    json.open(json_out);
+    if (!json) throw std::runtime_error("cannot open output");
+    json << "[\n";
+  }
+  int failed = 0;
+  bool verified = false;
+  for (int rep = -1; rep < repeat; ++rep) {
+    kge::moe::ExecutionStats stats;
+    i64 plan_ns = 0, h2d_ns = 0, d2h_ns = 0, launch_ns = 0, sync_ns = 0, wall_ns = 0;
+    size_t relations = 0, groups = 0;
+    double max_error = 0;
+    u64 checksum = 0;
+    i64 valid = 0;
+    auto compute = [&](int expert, size_t rows, const uint16_t* src, uint16_t* dst) {
+      auto& ec = ctx.experts.at(expert);
+      bind_rows(ec, rows, w.K, w.NE);
+      const size_t bytes = rows * w.K * sizeof(uint16_t);
+      auto t0 = now_ns();
+      check_acl(aclrtMemcpy(ec.d_x, bytes, src, bytes, ACL_MEMCPY_HOST_TO_DEVICE), "pack H2D");
+      auto t1 = now_ns();
+      submit_expert(ec, ctx, 0);
+      auto t2 = now_ns();
+      run_sync(ctx);
+      auto t3 = now_ns();
+      check_acl(aclrtMemcpy(dst, bytes, ec.d_out, bytes, ACL_MEMCPY_DEVICE_TO_HOST), "result D2H");
+      h2d_ns += t1 - t0;
+      launch_ns += t2 - t1;
+      sync_ns += t3 - t2;
+      d2h_ns += now_ns() - t3;
+    };
+    for (int it = 0; it < (rep < 0 ? 1 : iters); ++it) {
+      const auto start = now_ns();
+      DecisionWorkload dw = build_decision_workload(w);
+      auto dplan = kge::decision::decide(dw.relations, opt);
+      if (!verified) {
+        kge::decision::verify_plan(dw.relations, dplan, opt);
+        verified = true;
+      }
+      auto plan = to_execution_plan(dplan, dw, w.E);
+      plan_ns += now_ns() - start;
+      relations = dplan.stats.relations;
+      groups = dplan.groups.size();
+      auto output = kge::moe::execute(plan, w.input, w.K, compute, stats);
+      wall_ns += now_ns() - start;
+      auto vr = validate_tokens(w, output, tol);
+      valid += vr.ok;
+      max_error = std::max(max_error, vr.max_abs_err);
+      checksum = vr.checksum;
+      if (vr.ok != vr.total) ++failed;
+    }
+    if (rep < 0) continue;
+    std::ostringstream row;
+    row.precision(12);
+    row << "{\"mode\":\"" << mode_label << "\",\"repeat\":" << rep << ",\"iters\":" << iters
+        << ",\"planner\":\"decision\",\"planner_reason\":\"decision\""
+        << ",\"planner_min_tokens_override\":0,\"planner_threads\":" << planner_threads
+        << ",\"planner_workers_max\":0,\"planner_tasks\":0,\"local_ms\":0"
+        << ",\"prefix_ms\":0,\"fill_ms\":0,\"mapping_ms\":0,\"members_ms\":0"
+        << ",\"host_span_ms\":" << (plan_ns + launch_ns) / 1e6
+        << ",\"row_limit\":" << row_limit << ",\"relations\":" << relations
+        << ",\"decision_groups\":" << groups
+        << ",\"useful_tokens\":" << w.total << ",\"gather_rows\":" << stats.rows
+        << ",\"group_submissions\":" << stats.submissions << ",\"peak_row_bytes\":" << stats.peak_row_bytes
+        << ",\"plan_ms_total\":" << plan_ns / 1e6 << ",\"pack_ms\":" << stats.pack_ns / 1e6
+        << ",\"h2d_ms\":" << h2d_ns / 1e6 << ",\"launch_ms_total\":" << launch_ns / 1e6
+        << ",\"sync_wait_ms\":" << sync_ns / 1e6 << ",\"d2h_ms\":" << d2h_ns / 1e6
+        << ",\"scatter_ms\":" << stats.scatter_ns / 1e6 << ",\"e2e_ms\":" << wall_ns / 1e6
+        << ",\"throughput_useful_tok_s\":" << stats.rows * 1e9 / wall_ns
+        << ",\"validation_total\":" << w.total * iters << ",\"validation_ok\":" << valid
+        << ",\"max_abs_err\":" << max_error << ",\"checksum\":\"" << checksum << "\"}";
+    std::cout << row.str() << std::endl;
+    if (json.is_open()) json << (rep ? ",\n" : "") << row.str();
+  }
+  if (json.is_open()) json << "\n]\n";
+  return failed ? 1 : 0;
+}
+
 void cleanup(ModeCtx& ctx) {
   for (auto& ec : ctx.experts) {
     if (ec.t_x) aclDestroyTensor(ec.t_x);
@@ -710,12 +929,25 @@ int main(int argc, char** argv) {
     else { std::cerr << "unknown arg " << a << "\n"; return 2; }
   }
   bool padded = (mode == "bucketed_padded");
-  const bool online = mode == "relation_exec" || mode == "grouped_exec";
+  const bool decision_mode = mode == "decision_exec";
+  const bool online = mode == "relation_exec" || mode == "grouped_exec" || decision_mode;
   if (!online && mode != "relation" && mode != "grouped_packed" && mode != "bucketed_padded") {
     std::cerr << "invalid mode\n";
     return 2;
   }
-  if ((policy != "serial" && policy != "parallel" && policy != "auto") ||
+  if (decision_mode && (policy != "serial" && policy != "decision") ) {
+    std::cerr << "--mode decision_exec uses --planner decision only\n";
+    return 2;
+  }
+  if (decision_mode && min_tokens != 0) {
+    std::cerr << "--mode decision_exec does not use --planner-min-tokens\n";
+    return 2;
+  }
+  if (policy == "decision" && !(mode == "relation_exec" || decision_mode)) {
+    std::cerr << "--planner decision is only valid for relation_exec\n";
+    return 2;
+  }
+  if ((policy != "serial" && policy != "parallel" && policy != "auto" && policy != "decision") ||
       (!online && policy != "serial") || planner_threads <= 0 ||
       (min_tokens && policy != "auto")) {
     std::cerr << "online --planner serial|parallel|auto; --planner-threads must be positive; "
@@ -733,9 +965,14 @@ int main(int argc, char** argv) {
     if (aclrtSetDevice(0) != 0) throw std::runtime_error("aclrtSetDevice");
     WorkloadData w = load_workload(workload_dir, experts, 1536, 2240, online);
     ModeCtx ctx;
-    init_ctx(w, ctx, padded, online, row_limit);
+    const bool use_decision = decision_mode || (mode == "relation_exec" && policy == "decision");
+    init_ctx(w, ctx, padded, online, row_limit, use_decision);
     if (online) {
-      int status = run_online(w, ctx, mode, row_limit, repeat, iters, tol, json_out, policy, planner_threads, min_tokens);
+      int status = use_decision
+                       ? run_decision(w, ctx, mode, row_limit, repeat, iters, tol, json_out,
+                                      planner_threads)
+                       : run_online(w, ctx, mode, row_limit, repeat, iters, tol, json_out, policy,
+                                    planner_threads, min_tokens);
       cleanup(ctx);
       aclFinalize();
       return status;

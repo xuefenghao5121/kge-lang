@@ -1,0 +1,1194 @@
+#pragma once
+
+#include <algorithm>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <map>
+#include <set>
+#include <stdexcept>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+namespace kge::decision {
+
+enum class Kind { Dense = 0, SparseKV = 1 };
+enum class ReduceOp { Sum = 0, Max = 1 };
+
+struct WeightKey {
+  uint64_t storage = 0;
+  int64_t offset = 0;
+  int64_t K = 0;
+  int64_t N = 0;
+  int dtype = 0;
+  int layout = 0;
+
+  bool operator==(const WeightKey& o) const {
+    return storage == o.storage && offset == o.offset && K == o.K && N == o.N &&
+           dtype == o.dtype && layout == o.layout;
+  }
+  bool operator<(const WeightKey& o) const {
+    if (storage != o.storage) return storage < o.storage;
+    if (offset != o.offset) return offset < o.offset;
+    if (K != o.K) return K < o.K;
+    if (N != o.N) return N < o.N;
+    if (dtype != o.dtype) return dtype < o.dtype;
+    return layout < o.layout;
+  }
+};
+
+struct KVKey {
+  uint64_t storage = 0;
+  int64_t rows = 0;
+  int64_t width = 0;
+  int64_t row_bytes = 0;
+  int dtype = 0;
+  int stride = 0;
+  ReduceOp reducer = ReduceOp::Sum;
+  bool associative = true;
+  bool commutative = true;
+
+  bool operator==(const KVKey& o) const {
+    return storage == o.storage && rows == o.rows && width == o.width &&
+           row_bytes == o.row_bytes && dtype == o.dtype && stride == o.stride &&
+           reducer == o.reducer && associative == o.associative &&
+           commutative == o.commutative;
+  }
+  bool operator<(const KVKey& o) const {
+    if (storage != o.storage) return storage < o.storage;
+    if (rows != o.rows) return rows < o.rows;
+    if (width != o.width) return width < o.width;
+    if (row_bytes != o.row_bytes) return row_bytes < o.row_bytes;
+    if (dtype != o.dtype) return dtype < o.dtype;
+    if (stride != o.stride) return stride < o.stride;
+    if (reducer != o.reducer) return reducer < o.reducer;
+    if (associative != o.associative) return associative < o.associative;
+    return commutative < o.commutative;
+  }
+};
+
+struct ExecutionKey {
+  Kind kind = Kind::Dense;
+  int64_t stage = 0;
+  int op = 0;
+  WeightKey weight;
+  KVKey kv;
+
+  bool operator==(const ExecutionKey& o) const {
+    if (kind != o.kind || stage != o.stage || op != o.op) return false;
+    return kind == Kind::Dense ? weight == o.weight : kv == o.kv;
+  }
+  bool operator<(const ExecutionKey& o) const {
+    if (kind != o.kind) return kind < o.kind;
+    if (stage != o.stage) return stage < o.stage;
+    if (op != o.op) return op < o.op;
+    return kind == Kind::Dense ? weight < o.weight : kv < o.kv;
+  }
+};
+
+struct Relation {
+  size_t id = 0;
+  Kind kind = Kind::Dense;
+  int op = 0;
+  WeightKey weight;
+  KVKey kv;
+  int64_t rows = 0;
+  std::vector<int32_t> indices;
+  uint64_t output_id = 0;
+  std::vector<size_t> deps;
+};
+
+struct Options {
+  size_t row_limit = 0;
+  size_t min_kv_rows = 256;
+  double min_overlap = 0.25;
+  size_t shared_budget = 8u << 20;
+};
+
+struct MemberDecision {
+  size_t relation_id = 0;
+  size_t start = 0;
+  size_t length = 0;
+  size_t group_offset = 0;
+  size_t inverse_offset = 0;
+};
+
+struct GroupDecision {
+  ExecutionKey key;
+  std::vector<MemberDecision> members;
+  size_t rows = 0;
+  size_t read_rows = 0;
+  bool kv_shared = false;
+  std::vector<int32_t> kv_rows;
+  std::vector<size_t> inverse;
+};
+
+struct WeightResource {
+  WeightKey key;
+  std::vector<size_t> relation_ids;
+};
+
+struct DecisionStats {
+  size_t relations = 0;
+  size_t groups = 0;
+  size_t dense_relations = 0;
+  size_t dense_groups = 0;
+  size_t kv_relations = 0;
+  size_t kv_shared_groups = 0;
+  size_t kv_direct_groups = 0;
+  size_t kv_direct_rows = 0;
+  size_t kv_shared_rows = 0;
+  size_t kv_output_rows = 0;
+  size_t weight_views = 0;
+  size_t weight_storages = 0;
+  size_t weight_reuses = 0;
+  int64_t plan_ns = 0;
+};
+
+struct DecisionPlan {
+  std::vector<GroupDecision> groups;
+  std::vector<WeightResource> weights;
+  std::vector<size_t> relation_first_group;
+  std::vector<size_t> relation_last_group;
+  DecisionStats stats;
+};
+
+namespace detail {
+
+inline int64_t clock_ns() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+inline size_t relation_rows(const Relation& r) {
+  return r.kind == Kind::Dense ? static_cast<size_t>(r.rows) : r.indices.size();
+}
+
+inline void validate_relation(const Relation& r) {
+  if (r.kind == Kind::Dense) {
+    if (r.rows <= 0) throw std::invalid_argument("dense relation rows must be positive");
+    if (r.weight.K <= 0 || r.weight.N <= 0)
+      throw std::invalid_argument("dense relation shape must be positive");
+    if (!r.indices.empty()) throw std::invalid_argument("dense relation has kv indices");
+  } else {
+    if (r.rows < 0 || (r.rows > 0 && static_cast<size_t>(r.rows) != r.indices.size()))
+      throw std::invalid_argument("kv relation rows mismatch");
+    if (r.indices.empty()) throw std::invalid_argument("kv relation has no indices");
+    if (r.kv.rows <= 0) throw std::invalid_argument("kv length must be positive");
+    if (r.kv.row_bytes < 0) throw std::invalid_argument("negative kv row bytes");
+    int32_t prev = -1;
+    for (int32_t v : r.indices) {
+      if (v < 0 || v >= r.kv.rows) throw std::invalid_argument("kv index out of range");
+      if (v <= prev) throw std::invalid_argument("kv indices must be strictly increasing");
+      prev = v;
+    }
+  }
+}
+
+inline void hash_mix(size_t& seed, size_t v) {
+  seed ^= v + size_t{0x9e3779b97f4a7c15ULL} + (seed << 6) + (seed >> 2);
+}
+
+struct WeightKeyHash {
+  size_t operator()(const WeightKey& w) const {
+    size_t h = static_cast<size_t>(w.storage) * size_t{0x9e3779b97f4a7c15ULL};
+    h ^= static_cast<size_t>(w.offset) * size_t{0xbf58476d1ce4e5b9ULL};
+    h ^= static_cast<size_t>(w.K) * size_t{0x94d049bb133111ebULL};
+    h ^= static_cast<size_t>(w.N);
+    h ^= static_cast<size_t>(w.dtype) * size_t{31} + static_cast<size_t>(w.layout);
+    return h;
+  }
+};
+
+struct KVKeyHash {
+  size_t operator()(const KVKey& k) const {
+    size_t h = 0;
+    hash_mix(h, static_cast<size_t>(k.storage));
+    hash_mix(h, static_cast<size_t>(k.rows));
+    hash_mix(h, static_cast<size_t>(k.width));
+    hash_mix(h, static_cast<size_t>(k.row_bytes));
+    hash_mix(h, static_cast<size_t>(k.dtype));
+    hash_mix(h, static_cast<size_t>(k.stride));
+    hash_mix(h, static_cast<size_t>(k.reducer));
+    hash_mix(h, static_cast<size_t>(k.associative));
+    hash_mix(h, static_cast<size_t>(k.commutative));
+    return h;
+  }
+};
+
+struct ExecutionKeyHash {
+  size_t operator()(const ExecutionKey& e) const {
+    size_t h = 0;
+    hash_mix(h, static_cast<size_t>(e.kind));
+    hash_mix(h, static_cast<size_t>(e.stage));
+    hash_mix(h, static_cast<size_t>(e.op));
+    if (e.kind == Kind::Dense) {
+      hash_mix(h, WeightKeyHash{}(e.weight));
+    } else {
+      hash_mix(h, KVKeyHash{}(e.kv));
+    }
+    return h;
+  }
+};
+
+struct IdIndex {
+  bool dense = false;
+  size_t base = 0;
+  std::vector<size_t> dense_values;
+  std::unordered_map<size_t, size_t> sparse;
+
+  void build(const std::vector<Relation>& rels) {
+    dense_values.clear();
+    sparse.clear();
+    const size_t n = rels.size();
+    if (!n) {
+      dense = true;
+      base = 0;
+      return;
+    }
+    size_t mn = rels[0].id, mx = rels[0].id;
+    for (const auto& r : rels) {
+      mn = std::min(mn, r.id);
+      mx = std::max(mx, r.id);
+    }
+    if (mx >= mn && mx - mn + 1 == n) {
+      dense = true;
+      base = mn;
+      dense_values.assign(n, std::numeric_limits<size_t>::max());
+      for (size_t i = 0; i < n; ++i) {
+        const size_t off = rels[i].id - base;
+        if (dense_values[off] != std::numeric_limits<size_t>::max())
+          throw std::invalid_argument("duplicate relation id");
+        dense_values[off] = i;
+      }
+    } else {
+      dense = false;
+      sparse.reserve(n * 2);
+      for (size_t i = 0; i < n; ++i)
+        if (!sparse.emplace(rels[i].id, i).second)
+          throw std::invalid_argument("duplicate relation id");
+    }
+  }
+
+  bool find(size_t id, size_t& out) const {
+    if (dense) {
+      if (id < base || id - base >= dense_values.size()) return false;
+      const size_t v = dense_values[id - base];
+      if (v == std::numeric_limits<size_t>::max()) return false;
+      out = v;
+      return true;
+    }
+    auto it = sparse.find(id);
+    if (it == sparse.end()) return false;
+    out = it->second;
+    return true;
+  }
+};
+
+inline bool has_dependencies(const std::vector<Relation>& rels) {
+  for (const auto& r : rels)
+    if (!r.deps.empty()) return true;
+  return false;
+}
+
+inline std::vector<int64_t> stages(const std::vector<Relation>& rels,
+                                   const IdIndex& id_index) {
+  const size_t n = rels.size();
+  std::vector<int64_t> stage(n, 0);
+  if (!has_dependencies(rels)) return stage;
+  std::vector<size_t> indegree(n, 0);
+  std::vector<std::vector<size_t>> next(n);
+  std::vector<size_t> deps;
+  for (size_t i = 0; i < n; ++i) {
+    if (rels[i].deps.empty()) continue;
+    deps.clear();
+    deps.reserve(rels[i].deps.size());
+    for (size_t dep_id : rels[i].deps) {
+      size_t d = 0;
+      if (!id_index.find(dep_id, d))
+        throw std::invalid_argument("unknown relation dependency");
+      if (d == i) throw std::invalid_argument("self relation dependency");
+      deps.push_back(d);
+    }
+    std::sort(deps.begin(), deps.end());
+    deps.erase(std::unique(deps.begin(), deps.end()), deps.end());
+    for (size_t d : deps) {
+      next[d].push_back(i);
+      ++indegree[i];
+    }
+  }
+  std::vector<size_t> queue;
+  queue.reserve(n);
+  for (size_t i = 0; i < n; ++i)
+    if (!indegree[i]) queue.push_back(i);
+  size_t head = 0;
+  while (head < queue.size()) {
+    size_t u = queue[head++];
+    for (size_t v : next[u]) {
+      stage[v] = std::max(stage[v], stage[u] + 1);
+      if (--indegree[v] == 0) queue.push_back(v);
+    }
+  }
+  if (queue.size() != n) throw std::invalid_argument("cyclic relation dependency");
+  return stage;
+}
+
+inline std::vector<int32_t> merge_union(const std::vector<int32_t>& a,
+                                        const std::vector<int32_t>& b) {
+  std::vector<int32_t> out;
+  out.reserve(a.size() + b.size());
+  std::set_union(a.begin(), a.end(), b.begin(), b.end(), std::back_inserter(out));
+  return out;
+}
+
+inline size_t estimate_shared_bytes(const std::vector<int32_t>& union_rows,
+                                    size_t total_rows, size_t max_relation_rows,
+                                    const KVKey& key) {
+  const size_t row_bytes = static_cast<size_t>(std::max<int64_t>(0, key.row_bytes));
+  return (union_rows.size() + max_relation_rows) * row_bytes +
+         total_rows * sizeof(size_t);
+}
+
+struct KVState {
+  std::vector<size_t> relation_indexes;
+  std::vector<int32_t> union_rows;
+  size_t total_rows = 0;
+  size_t max_relation_rows = 0;
+};
+
+}  // namespace detail
+
+namespace detail {
+
+struct DenseClassKey {
+  int64_t stage = 0;
+  int op = 0;
+  WeightKey weight;
+  bool operator==(const DenseClassKey& o) const {
+    return stage == o.stage && op == o.op && weight == o.weight;
+  }
+};
+
+struct DenseClassKeyHash {
+  size_t operator()(const DenseClassKey& k) const {
+    size_t h = 0;
+    hash_mix(h, static_cast<size_t>(k.stage));
+    hash_mix(h, static_cast<size_t>(k.op));
+    hash_mix(h, WeightKeyHash{}(k.weight));
+    return h;
+  }
+};
+
+struct KVClassKey {
+  int64_t stage = 0;
+  int op = 0;
+  KVKey kv;
+  bool operator==(const KVClassKey& o) const {
+    return stage == o.stage && op == o.op && kv == o.kv;
+  }
+};
+
+struct KVClassKeyHash {
+  size_t operator()(const KVClassKey& k) const {
+    size_t h = 0;
+    hash_mix(h, static_cast<size_t>(k.stage));
+    hash_mix(h, static_cast<size_t>(k.op));
+    hash_mix(h, KVKeyHash{}(k.kv));
+    return h;
+  }
+};
+
+}  // namespace detail
+
+inline DecisionPlan decide_dense_fast(const std::vector<Relation>& relations,
+                                      const Options& options) {
+  const int64_t t0 = detail::clock_ns();
+  DecisionPlan plan;
+  const size_t n = relations.size();
+  plan.stats.relations = n;
+  plan.stats.dense_relations = n;
+  plan.relation_first_group.assign(n, std::numeric_limits<size_t>::max());
+  plan.relation_last_group.assign(n, 0);
+  struct DenseClass {
+    detail::DenseClassKey key;
+    size_t count = 0;
+    size_t offset = 0;
+    size_t first_relation_id = 0;
+    size_t weight_index = 0;
+    size_t total_rows = 0;
+    size_t group_index = 0;
+    size_t group_current = 0;
+    size_t rows_current = 0;
+    size_t original_index = 0;
+  };
+  struct WeightEntry {
+    WeightKey key;
+    size_t count = 0;
+  };
+  std::unordered_map<detail::DenseClassKey, size_t, detail::DenseClassKeyHash> dense_index;
+  dense_index.reserve(std::min<size_t>(n, 32) * 2 + 1);
+  std::vector<DenseClass> dense_classes;
+  dense_classes.reserve(8);
+  std::unordered_map<WeightKey, size_t, detail::WeightKeyHash> weight_index;
+  weight_index.reserve(16);
+  std::vector<WeightEntry> weight_entries;
+  weight_entries.reserve(8);
+  std::unordered_set<uint64_t> storages;
+  storages.reserve(16);
+  std::vector<uint32_t> rel_class(n, 0);
+  std::vector<int32_t> dense_cache(64, -1);
+  std::vector<int32_t> weight_cache(64, -1);
+  for (size_t i = 0; i < n; ++i) {
+    const auto& r = relations[i];
+    detail::validate_relation(r);
+    const size_t wh = detail::WeightKeyHash{}(r.weight);
+    size_t dh = wh;
+    detail::hash_mix(dh, static_cast<size_t>(r.op));
+    int32_t& dslot = dense_cache[dh & 63];
+    if (dslot >= 0) {
+      const size_t ci = static_cast<size_t>(dslot);
+      const auto& cached = dense_classes[ci].key;
+      if (cached.op == r.op && cached.weight == r.weight) {
+        ++dense_classes[ci].count;
+        dense_classes[ci].total_rows += static_cast<size_t>(r.rows);
+        ++weight_entries[dense_classes[ci].weight_index].count;
+        rel_class[i] = static_cast<uint32_t>(ci);
+        continue;
+      }
+    }
+    detail::DenseClassKey key{0, r.op, r.weight};
+    auto it = dense_index.find(key);
+    size_t ci = 0;
+    if (it == dense_index.end()) {
+      int32_t& wslot = weight_cache[wh & 63];
+      size_t wi = 0;
+      if (wslot >= 0 && weight_entries[static_cast<size_t>(wslot)].key == r.weight) {
+        wi = static_cast<size_t>(wslot);
+      } else {
+        auto wit = weight_index.find(r.weight);
+        if (wit == weight_index.end()) {
+          wi = weight_entries.size();
+          weight_index.emplace(r.weight, wi);
+          WeightEntry we;
+          we.key = r.weight;
+          we.count = 0;
+          weight_entries.push_back(we);
+          storages.insert(r.weight.storage);
+        } else {
+          wi = wit->second;
+        }
+        wslot = static_cast<int32_t>(wi);
+      }
+      ci = dense_classes.size();
+      dense_index.emplace(key, ci);
+      DenseClass dc;
+      dc.key = key;
+      dc.count = 1;
+      dc.first_relation_id = r.id;
+      dc.weight_index = wi;
+      dc.total_rows = static_cast<size_t>(r.rows);
+      dc.original_index = dense_classes.size();
+      dense_classes.push_back(dc);
+      ++weight_entries[wi].count;
+    } else {
+      ci = it->second;
+      ++dense_classes[ci].count;
+      dense_classes[ci].total_rows += static_cast<size_t>(r.rows);
+      ++weight_entries[dense_classes[ci].weight_index].count;
+    }
+    dslot = static_cast<int32_t>(ci);
+    rel_class[i] = static_cast<uint32_t>(ci);
+  }
+
+  std::stable_sort(dense_classes.begin(), dense_classes.end(),
+                   [](const DenseClass& a, const DenseClass& b) {
+                     if (a.key.op != b.key.op) return a.key.op < b.key.op;
+                     if (!(a.key.weight == b.key.weight)) return a.key.weight < b.key.weight;
+                     return a.first_relation_id < b.first_relation_id;
+                   });
+  std::vector<uint32_t> old_to_new(dense_classes.size(), 0);
+  for (size_t j = 0; j < dense_classes.size(); ++j)
+    old_to_new[dense_classes[j].original_index] = static_cast<uint32_t>(j);
+  std::vector<WeightResource> weights(weight_entries.size());
+  for (size_t w = 0; w < weight_entries.size(); ++w) {
+    weights[w].key = weight_entries[w].key;
+    weights[w].relation_ids.reserve(weight_entries[w].count);
+  }
+  const size_t dense_cap = options.row_limit ? options.row_limit
+                                             : std::numeric_limits<size_t>::max();
+  if (dense_cap == std::numeric_limits<size_t>::max()) {
+    plan.groups.resize(dense_classes.size());
+    for (size_t j = 0; j < dense_classes.size(); ++j) {
+      auto& c = dense_classes[j];
+      c.group_index = j;
+      auto& g = plan.groups[j];
+      g.key.kind = Kind::Dense;
+      g.key.stage = 0;
+      g.key.op = c.key.op;
+      g.key.weight = c.key.weight;
+      g.members.reserve(c.count);
+    }
+    plan.stats.dense_groups = dense_classes.size();
+    for (size_t i = 0; i < n; ++i) {
+      const size_t ci = old_to_new[rel_class[i]];
+      const auto& r = relations[i];
+      auto& c = dense_classes[ci];
+      weights[c.weight_index].relation_ids.push_back(r.id);
+      auto& g = plan.groups[c.group_index];
+      const size_t rows = detail::relation_rows(r);
+      g.members.push_back(MemberDecision{r.id, 0, rows, g.rows, 0});
+      g.rows += rows;
+      g.read_rows = g.rows;
+      plan.relation_first_group[i] = c.group_index;
+      plan.relation_last_group[i] = c.group_index;
+    }
+  } else {
+    size_t total_groups = 0;
+    for (const auto& c : dense_classes)
+      total_groups += (c.total_rows + dense_cap - 1) / dense_cap;
+    plan.groups.resize(total_groups);
+    size_t group_cursor = 0;
+    for (auto& c : dense_classes) {
+      const size_t groups = (c.total_rows + dense_cap - 1) / dense_cap;
+      c.group_index = group_cursor;
+      c.group_current = group_cursor;
+      c.rows_current = 0;
+      const size_t reserve_members = std::min(c.count, dense_cap);
+      for (size_t k = 0; k < groups; ++k) {
+        auto& g = plan.groups[group_cursor++];
+        g.key.kind = Kind::Dense;
+        g.key.stage = 0;
+        g.key.op = c.key.op;
+        g.key.weight = c.key.weight;
+        g.members.reserve(reserve_members);
+      }
+    }
+    plan.stats.dense_groups = total_groups;
+    for (size_t i = 0; i < n; ++i) {
+      const size_t ci = old_to_new[rel_class[i]];
+      const auto& r = relations[i];
+      auto& c = dense_classes[ci];
+      weights[c.weight_index].relation_ids.push_back(r.id);
+      size_t remaining = detail::relation_rows(r);
+      size_t start = 0;
+      while (remaining > 0) {
+        if (c.rows_current == dense_cap) {
+          ++c.group_current;
+          c.rows_current = 0;
+        }
+        auto& g = plan.groups[c.group_current];
+        const size_t take = std::min(remaining, dense_cap - c.rows_current);
+        g.members.push_back(MemberDecision{r.id, start, take, c.rows_current, 0});
+        g.rows += take;
+        g.read_rows = g.rows;
+        c.rows_current += take;
+        if (plan.relation_first_group[i] == std::numeric_limits<size_t>::max())
+          plan.relation_first_group[i] = c.group_current;
+        plan.relation_last_group[i] = c.group_current;
+        remaining -= take;
+        start += take;
+      }
+    }
+  }
+  plan.stats.groups = plan.groups.size();
+  plan.weights = std::move(weights);
+  for (const auto& w : plan.weights)
+    if (w.relation_ids.size() > 1)
+      plan.stats.weight_reuses += w.relation_ids.size() - 1;
+  plan.stats.weight_views = plan.weights.size();
+  plan.stats.weight_storages = storages.size();
+  plan.stats.plan_ns = detail::clock_ns() - t0;
+  return plan;
+}
+
+inline DecisionPlan decide(const std::vector<Relation>& relations, const Options& options) {
+  const int64_t t0 = detail::clock_ns();
+  const size_t n = relations.size();
+  bool all_dense = true;
+  bool any_deps = false;
+  for (const auto& r : relations) {
+    if (r.kind != Kind::Dense) all_dense = false;
+    if (!r.deps.empty()) any_deps = true;
+  }
+  if (all_dense && !any_deps) return decide_dense_fast(relations, options);
+  DecisionPlan plan;
+  plan.stats.relations = n;
+  detail::IdIndex id_index;
+  id_index.build(relations);
+  const std::vector<int64_t> stage = detail::stages(relations, id_index);
+  plan.relation_first_group.assign(n, std::numeric_limits<size_t>::max());
+  plan.relation_last_group.assign(n, 0);
+
+  struct DenseClass {
+    detail::DenseClassKey key;
+    std::vector<size_t> ids;
+  };
+  struct KVClass {
+    detail::KVClassKey key;
+    std::vector<size_t> ids;
+  };
+  std::unordered_map<detail::DenseClassKey, size_t, detail::DenseClassKeyHash> dense_index;
+  dense_index.reserve(std::min<size_t>(n, 32) * 2 + 1);
+  std::vector<DenseClass> dense_classes;
+  dense_classes.reserve(8);
+  std::unordered_map<detail::KVClassKey, size_t, detail::KVClassKeyHash> kv_index;
+  kv_index.reserve(std::min<size_t>(n, 32) * 2 + 1);
+  std::vector<KVClass> kv_classes;
+  kv_classes.reserve(8);
+  std::vector<WeightResource> weights;
+  std::unordered_map<WeightKey, size_t, detail::WeightKeyHash> weight_index;
+  weight_index.reserve(16);
+  std::unordered_set<uint64_t> storages;
+  storages.reserve(16);
+
+  std::vector<int32_t> dense_cache(64, -1);
+  std::vector<int32_t> weight_cache(64, -1);
+  for (size_t i = 0; i < n; ++i) {
+    const auto& r = relations[i];
+    detail::validate_relation(r);
+    if (r.kind == Kind::Dense) {
+      ++plan.stats.dense_relations;
+      const size_t wh = detail::WeightKeyHash{}(r.weight);
+      detail::DenseClassKey key{stage[i], r.op, r.weight};
+      size_t dh = wh;
+      detail::hash_mix(dh, static_cast<size_t>(stage[i]));
+      detail::hash_mix(dh, static_cast<size_t>(r.op));
+      int32_t& dslot = dense_cache[dh & 63];
+      size_t ci = 0;
+      if (dslot >= 0 && dense_classes[static_cast<size_t>(dslot)].key == key) {
+        ci = static_cast<size_t>(dslot);
+        dense_classes[ci].ids.push_back(i);
+      } else {
+        auto it = dense_index.find(key);
+        if (it == dense_index.end()) {
+          ci = dense_classes.size();
+          dense_index.emplace(key, ci);
+          dense_classes.push_back(DenseClass{key, {i}});
+        } else {
+          ci = it->second;
+          dense_classes[ci].ids.push_back(i);
+        }
+        dslot = static_cast<int32_t>(ci);
+      }
+      int32_t& wslot = weight_cache[wh & 63];
+      if (wslot >= 0 && weights[static_cast<size_t>(wslot)].key == r.weight) {
+        weights[static_cast<size_t>(wslot)].relation_ids.push_back(r.id);
+      } else {
+        size_t wi = 0;
+        auto wit = weight_index.find(r.weight);
+        if (wit == weight_index.end()) {
+          wi = weights.size();
+          weight_index.emplace(r.weight, wi);
+          WeightResource wr;
+          wr.key = r.weight;
+          wr.relation_ids.push_back(r.id);
+          weights.push_back(std::move(wr));
+          storages.insert(r.weight.storage);
+        } else {
+          wi = wit->second;
+          weights[wi].relation_ids.push_back(r.id);
+        }
+        wslot = static_cast<int32_t>(wi);
+      }
+    } else {
+      ++plan.stats.kv_relations;
+      plan.stats.kv_output_rows += detail::relation_rows(r);
+      detail::KVClassKey key{stage[i], r.op, r.kv};
+      auto it = kv_index.find(key);
+      if (it == kv_index.end()) {
+        const size_t ci = kv_classes.size();
+        kv_index.emplace(key, ci);
+        kv_classes.push_back(KVClass{key, {i}});
+      } else {
+        kv_classes[it->second].ids.push_back(i);
+      }
+    }
+  }
+
+  const size_t dense_cap = options.row_limit ? options.row_limit
+                                             : std::numeric_limits<size_t>::max();
+  plan.groups.reserve(dense_classes.size() + kv_classes.size());
+  for (const auto& entry : dense_classes) {
+    ExecutionKey key;
+    key.kind = Kind::Dense;
+    key.stage = entry.key.stage;
+    key.op = entry.key.op;
+    key.weight = entry.key.weight;
+    if (dense_cap == std::numeric_limits<size_t>::max()) {
+      plan.groups.push_back(GroupDecision{});
+      auto& g = plan.groups.back();
+      g.key = key;
+      g.members.reserve(entry.ids.size());
+      size_t offset = 0;
+      for (size_t idx : entry.ids) {
+        const auto& r = relations[idx];
+        const size_t rows = detail::relation_rows(r);
+        g.members.push_back(MemberDecision{r.id, 0, rows, offset, 0});
+        offset += rows;
+      }
+      g.rows = offset;
+      g.read_rows = offset;
+      continue;
+    }
+    size_t current_group = std::numeric_limits<size_t>::max();
+    size_t current_rows = 0;
+    for (size_t idx : entry.ids) {
+      const auto& r = relations[idx];
+      size_t remaining = detail::relation_rows(r);
+      size_t start = 0;
+      while (remaining > 0) {
+        if (current_group == std::numeric_limits<size_t>::max() || current_rows == dense_cap) {
+          plan.groups.push_back(GroupDecision{});
+          current_group = plan.groups.size() - 1;
+          plan.groups.back().key = key;
+          current_rows = 0;
+        }
+        auto& current = plan.groups[current_group];
+        const size_t take = std::min(remaining, dense_cap - current_rows);
+        MemberDecision m;
+        m.relation_id = r.id;
+        m.start = start;
+        m.length = take;
+        m.group_offset = current_rows;
+        m.inverse_offset = 0;
+        current.members.push_back(m);
+        current.rows += take;
+        current.read_rows = current.rows;
+        current_rows += take;
+        remaining -= take;
+        start += take;
+      }
+    }
+  }
+
+  for (const auto& entry : kv_classes) {
+    ExecutionKey key;
+    key.kind = Kind::SparseKV;
+    key.stage = entry.key.stage;
+    key.op = entry.key.op;
+    key.kv = entry.key.kv;
+    const auto& ids = entry.ids;
+    std::vector<detail::KVState> buckets;
+    constexpr int64_t dense_owner_limit = 1 << 20;
+    const bool use_dense_owner = key.kv.rows > 0 && key.kv.rows <= dense_owner_limit;
+    std::vector<int32_t> row_owner_vec;
+    if (use_dense_owner) row_owner_vec.assign(static_cast<size_t>(key.kv.rows), -1);
+    std::unordered_map<int32_t, size_t> row_owner_sparse;
+    std::unordered_map<int32_t, std::vector<size_t>> row_extra;
+    bool row_has_extra = false;
+    std::vector<uint32_t> seen_bucket(ids.size(), 0);
+    uint32_t bucket_stamp = 0;
+    size_t total_index_rows = 0;
+    for (size_t idx : ids) total_index_rows += relations[idx].indices.size();
+    if (!use_dense_owner) row_owner_sparse.reserve(total_index_rows * 2 + 1);
+    auto add_row_bucket = [&](int32_t row, size_t bucket) {
+      if (use_dense_owner) {
+        int32_t& owner = row_owner_vec[static_cast<size_t>(row)];
+        if (owner < 0) {
+          owner = static_cast<int32_t>(bucket);
+          return;
+        }
+        if (owner == static_cast<int32_t>(bucket)) return;
+        auto& extra = row_extra[row];
+        if (extra.empty()) extra.push_back(static_cast<size_t>(owner));
+        if (std::find(extra.begin(), extra.end(), bucket) == extra.end())
+          extra.push_back(bucket);
+        row_has_extra = true;
+        return;
+      }
+      auto it = row_owner_sparse.find(row);
+      if (it == row_owner_sparse.end()) {
+        row_owner_sparse.emplace(row, bucket);
+        return;
+      }
+      if (it->second == bucket) return;
+      auto& extra = row_extra[row];
+      if (extra.empty()) extra.push_back(it->second);
+      if (std::find(extra.begin(), extra.end(), bucket) == extra.end())
+        extra.push_back(bucket);
+      row_has_extra = true;
+    };
+    for (size_t idx : ids) {
+      const auto& r = relations[idx];
+      const size_t rel_rows = detail::relation_rows(r);
+      std::vector<size_t> candidates;
+      ++bucket_stamp;
+      auto add_candidate = [&](size_t b) {
+        if (seen_bucket[b] == bucket_stamp) return;
+        seen_bucket[b] = bucket_stamp;
+        candidates.push_back(b);
+      };
+      for (int32_t row : r.indices) {
+        if (use_dense_owner) {
+          int32_t owner = row_owner_vec[static_cast<size_t>(row)];
+          if (owner >= 0) add_candidate(static_cast<size_t>(owner));
+        } else {
+          auto it = row_owner_sparse.find(row);
+          if (it != row_owner_sparse.end()) add_candidate(it->second);
+        }
+        if (row_has_extra) {
+          auto extra = row_extra.find(row);
+          if (extra != row_extra.end())
+            for (size_t b : extra->second) add_candidate(b);
+        }
+      }
+      size_t best = std::numeric_limits<size_t>::max();
+      std::vector<int32_t> best_union;
+      size_t best_saved = 0;
+      bool best_unchanged = false;
+      for (size_t b : candidates) {
+        if (buckets[b].union_rows.size() == r.indices.size() &&
+            buckets[b].union_rows == r.indices) {
+          const size_t total = buckets[b].total_rows + rel_rows;
+          const size_t max_rel = std::max(buckets[b].max_relation_rows, rel_rows);
+          if (detail::estimate_shared_bytes(buckets[b].union_rows, total, max_rel, key.kv) <=
+              options.shared_budget) {
+            best = b;
+            best_union.clear();
+            best_saved = rel_rows;
+            best_unchanged = true;
+            break;
+          }
+        }
+        auto merged = detail::merge_union(buckets[b].union_rows, r.indices);
+        const size_t total = buckets[b].total_rows + rel_rows;
+        const size_t max_rel = std::max(buckets[b].max_relation_rows, rel_rows);
+        if (detail::estimate_shared_bytes(merged, total, max_rel, key.kv) >
+            options.shared_budget)
+          continue;
+        if (merged.size() >= buckets[b].union_rows.size() + rel_rows) continue;
+        const size_t added = merged.size() - buckets[b].union_rows.size();
+        const size_t saved_rows = rel_rows - added;
+        if (best == std::numeric_limits<size_t>::max() || saved_rows > best_saved ||
+            (saved_rows == best_saved && merged.size() < best_union.size())) {
+          best = b;
+          best_union = std::move(merged);
+          best_saved = saved_rows;
+          best_unchanged = false;
+        }
+      }
+      if (best == std::numeric_limits<size_t>::max()) {
+        detail::KVState s;
+        s.relation_indexes.push_back(idx);
+        s.union_rows = r.indices;
+        s.total_rows = rel_rows;
+        s.max_relation_rows = rel_rows;
+        buckets.push_back(std::move(s));
+        const size_t b = buckets.size() - 1;
+        for (int32_t row : r.indices) add_row_bucket(row, b);
+      } else {
+        auto& s = buckets[best];
+        if (best_unchanged) {
+          s.relation_indexes.push_back(idx);
+          s.total_rows += rel_rows;
+          s.max_relation_rows = std::max(s.max_relation_rows, rel_rows);
+        } else {
+          std::vector<int32_t> added_rows;
+          std::set_difference(best_union.begin(), best_union.end(),
+                              s.union_rows.begin(), s.union_rows.end(),
+                              std::back_inserter(added_rows));
+          s.relation_indexes.push_back(idx);
+          s.union_rows = std::move(best_union);
+          s.total_rows += rel_rows;
+          s.max_relation_rows = std::max(s.max_relation_rows, rel_rows);
+          for (int32_t row : added_rows) add_row_bucket(row, best);
+        }
+      }
+    }
+
+    for (auto& b : buckets) {
+      std::sort(b.relation_indexes.begin(), b.relation_indexes.end());
+      const size_t total_rows = b.total_rows;
+      const size_t union_rows = b.union_rows.size();
+      const bool shared = b.relation_indexes.size() > 1 && key.kv.associative &&
+                          total_rows >= options.min_kv_rows &&
+                          static_cast<double>(total_rows - union_rows) /
+                                  static_cast<double>(total_rows) >=
+                              options.min_overlap &&
+                          detail::estimate_shared_bytes(b.union_rows, total_rows,
+                                                        b.max_relation_rows, key.kv) <=
+                              options.shared_budget;
+      if (shared) {
+        GroupDecision g;
+        g.key = key;
+        g.kv_shared = true;
+        g.kv_rows = b.union_rows;
+        g.rows = total_rows;
+        g.read_rows = union_rows;
+        g.inverse.resize(total_rows);
+        g.members.reserve(b.relation_indexes.size());
+        size_t offset = 0;
+        for (size_t idx : b.relation_indexes) {
+          const auto& r = relations[idx];
+          const size_t len = detail::relation_rows(r);
+          MemberDecision m;
+          m.relation_id = r.id;
+          m.start = 0;
+          m.length = len;
+          m.group_offset = offset;
+          m.inverse_offset = offset;
+          if (len == g.kv_rows.size()) {
+            for (size_t j = 0; j < len; ++j) g.inverse[offset + j] = j;
+          } else {
+            for (size_t j = 0; j < len; ++j) {
+              auto it = std::lower_bound(g.kv_rows.begin(), g.kv_rows.end(), r.indices[j]);
+              if (it == g.kv_rows.end() || *it != r.indices[j])
+                throw std::logic_error("kv union missing relation index");
+              g.inverse[offset + j] = static_cast<size_t>(it - g.kv_rows.begin());
+            }
+          }
+          g.members.push_back(m);
+          offset += len;
+        }
+        ++plan.stats.kv_shared_groups;
+        plan.stats.kv_shared_rows += g.read_rows;
+        plan.groups.push_back(std::move(g));
+      } else {
+        for (size_t idx : b.relation_indexes) {
+          const auto& r = relations[idx];
+          const size_t len = detail::relation_rows(r);
+          GroupDecision g;
+          g.key = key;
+          g.kv_shared = false;
+          g.kv_rows = r.indices;
+          g.rows = len;
+          g.read_rows = len;
+          MemberDecision m;
+          m.relation_id = r.id;
+          m.start = 0;
+          m.length = len;
+          m.group_offset = 0;
+          m.inverse_offset = 0;
+          g.members.push_back(m);
+          ++plan.stats.kv_direct_groups;
+          plan.stats.kv_direct_rows += len;
+          plan.groups.push_back(std::move(g));
+        }
+      }
+    }
+  }
+
+  std::stable_sort(plan.groups.begin(), plan.groups.end(),
+                   [](const GroupDecision& a, const GroupDecision& b) {
+                     if (a.key.stage != b.key.stage) return a.key.stage < b.key.stage;
+                     if (!(a.key == b.key)) {
+                       if (a.key.kind != b.key.kind) return a.key.kind < b.key.kind;
+                       if (a.key.op != b.key.op) return a.key.op < b.key.op;
+                       if (a.key.kind == Kind::Dense) return a.key.weight < b.key.weight;
+                       return a.key.kv < b.key.kv;
+                     }
+                     if (a.members.empty() || b.members.empty())
+                       return a.members.size() < b.members.size();
+                     return a.members.front().relation_id < b.members.front().relation_id;
+                   });
+
+  plan.stats.dense_groups = 0;
+  plan.stats.groups = plan.groups.size();
+  for (size_t gi = 0; gi < plan.groups.size(); ++gi) {
+    const auto& g = plan.groups[gi];
+    if (g.key.kind == Kind::Dense) ++plan.stats.dense_groups;
+    for (const auto& m : g.members) {
+      size_t idx = 0;
+      if (!id_index.find(m.relation_id, idx))
+        throw std::logic_error("group references unknown relation");
+      plan.relation_first_group[idx] = std::min(plan.relation_first_group[idx], gi);
+      plan.relation_last_group[idx] = std::max(plan.relation_last_group[idx], gi);
+    }
+  }
+
+  plan.weights = std::move(weights);
+  for (const auto& w : plan.weights)
+    if (w.relation_ids.size() > 1)
+      plan.stats.weight_reuses += w.relation_ids.size() - 1;
+  plan.stats.weight_views = plan.weights.size();
+  plan.stats.weight_storages = storages.size();
+  plan.stats.plan_ns = detail::clock_ns() - t0;
+  return plan;
+}
+
+inline void verify_plan(const std::vector<Relation>& relations, const DecisionPlan& plan,
+                        const Options& options) {
+  const size_t n = relations.size();
+  detail::IdIndex id_index;
+  id_index.build(relations);
+  for (const auto& r : relations) detail::validate_relation(r);
+  const auto stages = detail::stages(relations, id_index);
+
+  struct SpanRec {
+    size_t ridx;
+    size_t start;
+    size_t len;
+  };
+  std::vector<SpanRec> spans;
+  size_t member_total = 0;
+  for (const auto& g : plan.groups) member_total += g.members.size();
+  spans.reserve(member_total);
+  std::vector<size_t> kv_seen(n, 0);
+  std::unordered_set<uint64_t> kv_outputs;
+  kv_outputs.reserve(n * 2 + 1);
+  std::vector<size_t> first(n, std::numeric_limits<size_t>::max()), last(n, 0);
+
+  std::unordered_map<WeightKey, size_t, detail::WeightKeyHash> weight_res_index;
+  weight_res_index.reserve(plan.weights.size() * 2 + 1);
+  std::vector<uint8_t> weight_rel_seen(n, 0);
+  for (size_t wi = 0; wi < plan.weights.size(); ++wi) {
+    const auto& w = plan.weights[wi];
+    if (w.relation_ids.empty()) throw std::invalid_argument("empty weight resource");
+    if (!weight_res_index.emplace(w.key, wi).second)
+      throw std::invalid_argument("duplicate weight resource");
+    for (size_t id : w.relation_ids) {
+      size_t ri = 0;
+      if (!id_index.find(id, ri)) throw std::invalid_argument("weight resource unknown relation");
+      if (relations[ri].kind != Kind::Dense)
+        throw std::invalid_argument("weight resource references kv relation");
+      if (!(relations[ri].weight == w.key))
+        throw std::invalid_argument("weight resource key mismatch");
+      if (weight_rel_seen[ri]++) throw std::invalid_argument("duplicate weight resource relation");
+    }
+  }
+  for (size_t i = 0; i < n; ++i)
+    if (relations[i].kind == Kind::Dense && !weight_rel_seen[i])
+      throw std::invalid_argument("missing weight resource");
+
+  for (size_t gi = 0; gi < plan.groups.size(); ++gi) {
+    const auto& g = plan.groups[gi];
+    size_t expected_offset = 0;
+    if (g.members.empty()) throw std::invalid_argument("empty group");
+    if (g.key.kind == Kind::Dense) {
+      if (g.kv_shared || !g.kv_rows.empty() || !g.inverse.empty())
+        throw std::invalid_argument("dense group has kv fields");
+      if (g.rows == 0 || g.read_rows != g.rows)
+        throw std::invalid_argument("dense group row mismatch");
+      if (options.row_limit && g.rows > options.row_limit)
+        throw std::invalid_argument("dense group exceeds row limit");
+      for (const auto& m : g.members) {
+        size_t ri = 0;
+        if (!id_index.find(m.relation_id, ri))
+          throw std::invalid_argument("unknown member relation");
+        const auto& r = relations[ri];
+        if (r.kind != Kind::Dense) throw std::invalid_argument("dense group has kv member");
+        if (!(g.key == ExecutionKey{r.kind, stages[ri], r.op, r.weight, r.kv}))
+          throw std::invalid_argument("dense member key mismatch");
+        if (m.group_offset != expected_offset)
+          throw std::invalid_argument("bad member offset");
+        const size_t rows = detail::relation_rows(r);
+        if (!m.length || m.start > rows || m.length > rows - m.start)
+          throw std::invalid_argument("bad member span");
+        spans.push_back({ri, m.start, m.length});
+        expected_offset += m.length;
+        first[ri] = std::min(first[ri], gi);
+        last[ri] = std::max(last[ri], gi);
+      }
+      if (expected_offset != g.rows) throw std::invalid_argument("dense group coverage mismatch");
+    } else {
+      if (!g.kv_shared) {
+        if (g.members.size() != 1)
+          throw std::invalid_argument("direct kv group must have one member");
+        if (!g.inverse.empty()) throw std::invalid_argument("direct kv group has inverse");
+      }
+      if (g.kv_shared && g.members.size() < 2)
+        throw std::invalid_argument("shared kv group needs multiple relations");
+      if (g.kv_shared) {
+        if (g.kv_rows.empty() || g.inverse.size() != g.rows)
+          throw std::invalid_argument("bad shared kv arrays");
+        if (!g.key.kv.associative)
+          throw std::invalid_argument("shared kv with non-associative reducer");
+        int32_t prev = -1;
+        for (int32_t v : g.kv_rows) {
+          if (v < 0 || v >= g.key.kv.rows || v <= prev)
+            throw std::invalid_argument("bad shared kv union rows");
+          prev = v;
+        }
+        if (g.rows < g.kv_rows.size()) throw std::invalid_argument("shared kv row mismatch");
+        if (g.read_rows != g.kv_rows.size())
+          throw std::invalid_argument("shared kv read rows mismatch");
+      } else {
+        if (g.rows != g.read_rows || g.kv_rows.size() != g.rows)
+          throw std::invalid_argument("bad direct kv rows");
+        int32_t prev = -1;
+        for (int32_t v : g.kv_rows) {
+          if (v < 0 || v >= g.key.kv.rows || v <= prev)
+            throw std::invalid_argument("bad direct kv rows");
+          prev = v;
+        }
+      }
+      for (const auto& m : g.members) {
+        size_t ri = 0;
+        if (!id_index.find(m.relation_id, ri))
+          throw std::invalid_argument("unknown kv member relation");
+        const auto& r = relations[ri];
+        if (r.kind != Kind::SparseKV) throw std::invalid_argument("kv group has dense member");
+        if (!(g.key == ExecutionKey{r.kind, stages[ri], r.op, r.weight, r.kv}))
+          throw std::invalid_argument("kv member key mismatch");
+        if (m.start != 0 || m.length != detail::relation_rows(r))
+          throw std::invalid_argument("bad kv member span");
+        if (!kv_outputs.insert(r.output_id).second)
+          throw std::invalid_argument("duplicate kv output id");
+        ++kv_seen[ri];
+        first[ri] = std::min(first[ri], gi);
+        last[ri] = std::max(last[ri], gi);
+        if (g.kv_shared) {
+          if (m.group_offset != expected_offset || m.inverse_offset != m.group_offset)
+            throw std::invalid_argument("bad kv member offset");
+          for (size_t j = 0; j < m.length; ++j) {
+            const size_t pos = g.inverse[m.inverse_offset + j];
+            if (pos >= g.kv_rows.size() || g.kv_rows[pos] != r.indices[j])
+              throw std::invalid_argument("bad kv inverse map");
+          }
+          expected_offset += m.length;
+        } else {
+          if (m.group_offset != 0 || m.inverse_offset != 0)
+            throw std::invalid_argument("bad direct kv member offset");
+          if (g.kv_rows != r.indices) throw std::invalid_argument("bad direct kv rows");
+        }
+      }
+      if (g.kv_shared && expected_offset != g.rows)
+        throw std::invalid_argument("shared kv coverage mismatch");
+    }
+  }
+
+  std::sort(spans.begin(), spans.end(), [](const SpanRec& a, const SpanRec& b) {
+    if (a.ridx != b.ridx) return a.ridx < b.ridx;
+    return a.start < b.start;
+  });
+  size_t si = 0;
+  for (size_t i = 0; i < n; ++i) {
+    if (first[i] == std::numeric_limits<size_t>::max())
+      throw std::invalid_argument("uncovered relation");
+    const size_t rows = detail::relation_rows(relations[i]);
+    if (relations[i].kind == Kind::Dense) {
+      size_t pos = 0;
+      while (si < spans.size() && spans[si].ridx == i) {
+        if (spans[si].start != pos)
+          throw std::invalid_argument("dense relation coverage gap or overlap");
+        pos += spans[si].len;
+        ++si;
+      }
+      if (pos != rows) throw std::invalid_argument("dense relation coverage incomplete");
+    } else if (kv_seen[i] != 1) {
+      throw std::invalid_argument("kv relation coverage mismatch");
+    }
+  }
+  if (si != spans.size()) throw std::invalid_argument("unexpected dense spans");
+
+  for (size_t i = 0; i < n; ++i) {
+    for (size_t dep_id : relations[i].deps) {
+      size_t d = 0;
+      if (!id_index.find(dep_id, d)) throw std::invalid_argument("unknown relation dependency");
+      if (last[d] >= first[i]) throw std::invalid_argument("dependency order violated");
+    }
+  }
+
+  if (plan.stats.groups != plan.groups.size())
+    throw std::invalid_argument("group stats mismatch");
+  if (plan.relation_first_group.size() != n || plan.relation_last_group.size() != n)
+    throw std::invalid_argument("relation group index stats missing");
+  for (size_t i = 0; i < n; ++i)
+    if (plan.relation_first_group[i] != first[i] || plan.relation_last_group[i] != last[i])
+      throw std::invalid_argument("relation group index stats mismatch");
+}
+
+}  // namespace kge::decision

@@ -1,0 +1,393 @@
+#include "relation_decision.hpp"
+
+#include <chrono>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+
+using namespace kge::decision;
+
+static void require(bool ok, int line) {
+  if (!ok) throw std::runtime_error("relation decision test failed at line " + std::to_string(line));
+}
+#define require(x) require((x), __LINE__)
+
+template <class F>
+static void rejects_impl(F f, int line) {
+  try {
+    f();
+  } catch (const std::invalid_argument&) {
+    return;
+  }
+  throw std::runtime_error("invalid plan or input accepted at line " + std::to_string(line));
+}
+#define rejects(x) rejects_impl((x), __LINE__)
+
+static WeightKey weight(uint64_t storage, int64_t K, int64_t N, int64_t offset = 0) {
+  WeightKey w;
+  w.storage = storage;
+  w.offset = offset;
+  w.K = K;
+  w.N = N;
+  w.dtype = 1;
+  w.layout = 0;
+  return w;
+}
+
+static KVKey kvkey(uint64_t storage, int64_t len, int64_t row_bytes = 8,
+                   bool associative = true, ReduceOp op = ReduceOp::Sum) {
+  KVKey k;
+  k.storage = storage;
+  k.rows = len;
+  k.width = 16;
+  k.row_bytes = row_bytes;
+  k.dtype = 1;
+  k.stride = row_bytes;
+  k.reducer = op;
+  k.associative = associative;
+  k.commutative = true;
+  return k;
+}
+
+static Relation dense_rel(size_t id, WeightKey w, int64_t rows, int op = 0,
+                          std::vector<size_t> deps = {}) {
+  Relation r;
+  r.id = id;
+  r.kind = Kind::Dense;
+  r.op = op;
+  r.weight = w;
+  r.rows = rows;
+  r.deps = std::move(deps);
+  return r;
+}
+
+static Relation kv_rel(size_t id, KVKey k, std::vector<int32_t> indices,
+                       std::vector<size_t> deps = {}) {
+  Relation r;
+  r.id = id;
+  r.kind = Kind::SparseKV;
+  r.kv = k;
+  r.indices = std::move(indices);
+  r.output_id = id + 1000;
+  r.deps = std::move(deps);
+  return r;
+}
+
+static std::vector<int32_t> range_indices(int32_t start, int32_t count, int32_t stride = 1) {
+  std::vector<int32_t> v(static_cast<size_t>(count));
+  for (int32_t i = 0; i < count; ++i) v[static_cast<size_t>(i)] = start + i * stride;
+  return v;
+}
+
+static void verify_rejects(const std::vector<Relation>& rels, const DecisionPlan& plan,
+                           const Options& opt, const char* what) {
+  try {
+    verify_plan(rels, plan, opt);
+  } catch (const std::invalid_argument&) {
+    (void)what;
+    return;
+  }
+  throw std::runtime_error(std::string("bad plan accepted: ") + what + " line " + std::to_string(__LINE__));
+}
+
+static void dense_tests() {
+  Options opt;
+  std::vector<Relation> rels;
+  for (int e = 0; e < 4; ++e)
+    for (size_t r = 0; r < 25; ++r)
+      rels.push_back(dense_rel(static_cast<size_t>(e * 25 + r) + 1,
+                               weight(static_cast<uint64_t>(e + 1), 16, 32), 40,
+                               e));
+  auto plan = decide(rels, opt);
+  verify_plan(rels, plan, opt);
+  require(plan.stats.dense_relations == 100);
+  require(plan.stats.dense_groups == 4);
+  require(plan.stats.weight_views == 4);
+  require(plan.stats.weight_storages == 4);
+  require(plan.stats.weight_reuses == 96);
+  require(plan.groups.size() == 4);
+
+  rels.clear();
+  for (size_t i = 1; i <= 64; ++i)
+    rels.push_back(dense_rel(i, weight(100, 16, 32), 8));
+  plan = decide(rels, opt);
+  verify_plan(rels, plan, opt);
+  require(plan.stats.dense_groups == 1);
+  require(plan.stats.weight_views == 1);
+  require(plan.stats.weight_reuses == 63);
+  require(plan.groups[0].rows == 512);
+
+  Options capped;
+  capped.row_limit = 128;
+  plan = decide(rels, capped);
+  verify_plan(rels, plan, capped);
+  require(plan.stats.dense_groups == 4);
+  require(plan.groups.size() == 4);
+  for (const auto& g : plan.groups) require(g.rows <= 128);
+
+  rels.clear();
+  rels.push_back(dense_rel(1, weight(200, 16, 32, 0), 10));
+  rels.push_back(dense_rel(2, weight(200, 16, 64, 0), 10));
+  rels.push_back(dense_rel(3, weight(200, 8, 32, 1024), 10));
+  plan = decide(rels, opt);
+  verify_plan(rels, plan, opt);
+  require(plan.stats.dense_groups == 3);
+  require(plan.stats.weight_views == 3);
+  require(plan.stats.weight_storages == 1);
+  require(plan.stats.weight_reuses == 0);
+
+  rels.clear();
+  for (size_t i = 1; i <= 30; ++i)
+    rels.push_back(dense_rel(i, weight(300, 16, 32), 10, static_cast<int>(i % 3)));
+  plan = decide(rels, opt);
+  verify_plan(rels, plan, opt);
+  require(plan.stats.dense_groups == 3);
+}
+
+static void kv_tests() {
+  Options opt;
+  opt.min_kv_rows = 256;
+  opt.min_overlap = 0.25;
+  opt.shared_budget = 1u << 20;
+  const auto k = kvkey(1, 8192, 8);
+
+  std::vector<Relation> rels;
+  auto ids = range_indices(0, 512, 2);
+  for (size_t i = 1; i <= 8; ++i) rels.push_back(kv_rel(i, k, ids));
+  auto plan = decide(rels, opt);
+  verify_plan(rels, plan, opt);
+  require(plan.stats.kv_shared_groups == 1 && plan.stats.kv_direct_groups == 0);
+  require(plan.groups.size() == 1);
+  require(plan.groups[0].kv_shared);
+  require(plan.groups[0].read_rows == 512);
+  require(plan.groups[0].rows == 4096);
+  require(plan.groups[0].inverse.size() == 4096);
+
+  rels.clear();
+  for (size_t i = 1; i <= 4; ++i)
+    rels.push_back(kv_rel(i, k, range_indices(static_cast<int32_t>((i - 1) * 512), 512)));
+  plan = decide(rels, opt);
+  verify_plan(rels, plan, opt);
+  require(plan.stats.kv_shared_groups == 0 && plan.stats.kv_direct_groups == 4);
+  require(plan.stats.kv_direct_rows == 2048);
+  require(plan.groups.size() == 4);
+
+  rels.clear();
+  rels.push_back(kv_rel(1, k, range_indices(0, 512)));
+  rels.push_back(kv_rel(2, k, range_indices(256, 512)));
+  plan = decide(rels, opt);
+  verify_plan(rels, plan, opt);
+  require(plan.stats.kv_shared_groups == 1);
+  require(plan.groups[0].read_rows == 768);
+  Options strict = opt;
+  strict.min_overlap = 0.30;
+  plan = decide(rels, strict);
+  verify_plan(rels, plan, strict);
+  require(plan.stats.kv_shared_groups == 0);
+  require(plan.stats.kv_direct_groups == 2);
+
+  rels.clear();
+  for (size_t i = 1; i <= 4; ++i) rels.push_back(kv_rel(i, k, ids));
+  plan = decide(rels, opt);
+  verify_plan(rels, plan, opt);
+  require(plan.stats.kv_shared_groups == 1);
+  Options tight = opt;
+  tight.shared_budget = 4096;
+  plan = decide(rels, tight);
+  verify_plan(rels, plan, tight);
+  require(plan.stats.kv_shared_groups == 0);
+
+  plan = decide(rels, opt);
+  auto non_assoc = rels;
+  for (auto& r : non_assoc) r.kv.associative = false;
+  auto non_assoc_plan = decide(non_assoc, opt);
+  verify_plan(non_assoc, non_assoc_plan, opt);
+  require(non_assoc_plan.stats.kv_shared_groups == 0);
+  require(non_assoc_plan.stats.kv_direct_groups == 4);
+
+  rels.clear();
+  for (size_t i = 1; i <= 4; ++i) rels.push_back(kv_rel(i, k, range_indices(0, 512)));
+  for (size_t i = 5; i <= 8; ++i)
+    rels.push_back(kv_rel(i, k, range_indices(2048, 512)));
+  plan = decide(rels, opt);
+  verify_plan(rels, plan, opt);
+  require(plan.stats.kv_shared_groups == 2);
+  require(plan.stats.kv_shared_rows == 1024);
+  require(plan.stats.kv_output_rows == 4096);
+}
+
+static void dependency_tests() {
+  Options opt;
+  const auto w = weight(400, 16, 32);
+  std::vector<Relation> rels;
+  rels.push_back(dense_rel(1, w, 8));
+  rels.push_back(dense_rel(2, w, 8));
+  rels.push_back(dense_rel(3, w, 8, 0, {1}));
+  rels.push_back(dense_rel(4, w, 8, 0, {3}));
+  auto plan = decide(rels, opt);
+  verify_plan(rels, plan, opt);
+  require(plan.stats.dense_groups == 3);
+  require(plan.relation_first_group[0] == plan.relation_first_group[1]);
+  require(plan.relation_last_group[0] < plan.relation_first_group[2]);
+  require(plan.relation_last_group[2] < plan.relation_first_group[3]);
+
+  auto cyclic = rels;
+  cyclic[0].deps = {4};
+  rejects([&] { decide(cyclic, opt); });
+  auto unknown = rels;
+  unknown[0].deps = {99};
+  rejects([&] { decide(unknown, opt); });
+  auto self = rels;
+  self[0].deps = {1};
+  rejects([&] { decide(self, opt); });
+  auto duplicate_id = rels;
+  duplicate_id[1].id = duplicate_id[0].id;
+  rejects([&] { decide(duplicate_id, opt); });
+}
+
+static void fault_tests() {
+  Options opt;
+  const auto w = weight(500, 16, 32);
+  const auto k = kvkey(2, 8192, 8);
+  std::vector<Relation> rels;
+  rels.push_back(dense_rel(1, w, 8));
+  rels.push_back(dense_rel(2, w, 8));
+  rels.push_back(kv_rel(3, k, range_indices(0, 512)));
+  rels.push_back(kv_rel(4, k, range_indices(0, 512)));
+  auto plan = decide(rels, opt);
+  verify_plan(rels, plan, opt);
+
+  auto bad = plan;
+  bad.groups.erase(bad.groups.begin());
+  verify_rejects(rels, bad, opt, "uncovered relation");
+
+  bad = plan;
+  bad.groups[0].members[0].group_offset = 1;
+  verify_rejects(rels, bad, opt, "member offset");
+
+  bad = plan;
+  bad.groups[0].members[0].length = 7;
+  verify_rejects(rels, bad, opt, "member length");
+
+  bad = plan;
+  bad.groups[0].rows += 1;
+  verify_rejects(rels, bad, opt, "group rows");
+
+  bad = plan;
+  for (auto& g : bad.groups)
+    if (g.kv_shared) g.inverse[0] = (g.inverse[0] + 1) % g.kv_rows.size();
+  verify_rejects(rels, bad, opt, "kv inverse");
+
+  bad = plan;
+  for (auto& g : bad.groups)
+    if (g.kv_shared) g.kv_rows[1] = g.kv_rows[0];
+  verify_rejects(rels, bad, opt, "kv union order");
+
+  auto swapped = plan;
+  std::swap(swapped.groups[0], swapped.groups[1]);
+  verify_rejects(rels, swapped, opt, "group order stats");
+
+  auto dep_rels = rels;
+  dep_rels.push_back(dense_rel(5, w, 8, 0, {1}));
+  auto dep_plan = decide(dep_rels, opt);
+  verify_plan(dep_rels, dep_plan, opt);
+  auto dep_bad = dep_plan;
+  std::swap(dep_bad.groups[0], dep_bad.groups.back());
+  verify_rejects(dep_rels, dep_bad, opt, "dependency order");
+
+  auto invalid_kv = rels;
+  invalid_kv[2].indices[1] = invalid_kv[2].indices[0];
+  rejects([&] { decide(invalid_kv, opt); });
+  auto out_of_range = rels;
+  out_of_range[2].indices[1] = static_cast<int32_t>(k.rows);
+  rejects([&] { decide(out_of_range, opt); });
+  auto zero_dense = rels;
+  zero_dense[0].rows = 0;
+  rejects([&] { decide(zero_dense, opt); });
+  auto duplicate_output = rels;
+  duplicate_output[3].output_id = duplicate_output[2].output_id;
+  auto dup_plan = decide(duplicate_output, opt);
+  verify_rejects(duplicate_output, dup_plan, opt, "duplicate kv output");
+}
+
+struct BenchRow {
+  std::string name;
+  size_t relations = 0;
+  size_t groups = 0;
+  size_t launches = 0;
+  size_t weight_views = 0;
+  size_t weight_storages = 0;
+  size_t kv_read_rows = 0;
+  size_t kv_output_rows = 0;
+  double plan_us = 0;
+};
+
+static BenchRow bench_case(const std::string& name, const std::vector<Relation>& rels,
+                           const Options& opt) {
+  const auto start = std::chrono::steady_clock::now();
+  auto plan = decide(rels, opt);
+  const auto end = std::chrono::steady_clock::now();
+  verify_plan(rels, plan, opt);
+  BenchRow row;
+  row.name = name;
+  row.relations = plan.stats.relations;
+  row.groups = plan.stats.groups;
+  row.launches = plan.stats.groups;
+  row.weight_views = plan.stats.weight_views;
+  row.weight_storages = plan.stats.weight_storages;
+  row.kv_read_rows = plan.stats.kv_direct_rows + plan.stats.kv_shared_rows;
+  row.kv_output_rows = plan.stats.kv_output_rows;
+  row.plan_us = std::chrono::duration<double, std::micro>(end - start).count();
+  require(plan.stats.plan_ns >= 0);
+  return row;
+}
+
+static void bench() {
+  Options opt;
+  opt.min_kv_rows = 256;
+  opt.min_overlap = 0.25;
+  opt.shared_budget = 8u << 20;
+  std::vector<BenchRow> rows;
+
+  std::vector<Relation> rels;
+  for (size_t i = 1; i <= 4096; ++i)
+    rels.push_back(dense_rel(i, weight(10, 16, 32), 8));
+  rows.push_back(bench_case("shared_weight", rels, opt));
+
+  rels.clear();
+  for (int e = 0; e < 4; ++e)
+    for (size_t i = 0; i < 1024; ++i)
+      rels.push_back(dense_rel(static_cast<size_t>(e * 1024 + i) + 1,
+                               weight(static_cast<uint64_t>(e + 1), 16, 32), 8, e));
+  rows.push_back(bench_case("homogeneous_moe", rels, opt));
+
+  rels.clear();
+  const auto k = kvkey(3, 131072, 8);
+  auto ids = range_indices(0, 256, 8);
+  for (size_t i = 1; i <= 512; ++i) rels.push_back(kv_rel(i, k, ids));
+  rows.push_back(bench_case("kv_identical", rels, opt));
+
+  rels.clear();
+  for (size_t i = 1; i <= 512; ++i)
+    rels.push_back(kv_rel(i, k, range_indices(static_cast<int32_t>((i - 1) * 256), 256)));
+  rows.push_back(bench_case("kv_disjoint", rels, opt));
+
+  std::cout << "BENCH name relations groups launches weight_views weight_storages kv_read_rows kv_output_rows plan_us\n";
+  for (const auto& r : rows)
+    std::cout << "BENCH " << r.name << ' ' << r.relations << ' ' << r.groups << ' '
+              << r.launches << ' ' << r.weight_views << ' ' << r.weight_storages << ' '
+              << r.kv_read_rows << ' ' << r.kv_output_rows << ' ' << r.plan_us << '\n';
+}
+
+int main() try {
+  dense_tests();
+  kv_tests();
+  dependency_tests();
+  fault_tests();
+  std::cout << "PASS: relation merge, weight sharing, kv union, scheduling, coverage\n";
+  bench();
+  return 0;
+} catch (const std::exception& e) {
+  std::cerr << e.what() << '\n';
+  return 1;
+}
