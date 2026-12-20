@@ -33,6 +33,17 @@ struct ExecutionPlan {
   size_t relations = 0;  // zero for the ordinary grouped baseline
 };
 
+inline int64_t clock_ns() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+struct PlanStats {
+  int64_t local_ns = 0, prefix_ns = 0, fill_ns = 0, mapping_ns = 0, members_ns = 0;
+  size_t tasks = 0, workers = 0;
+  const char* reason = "serial";
+};
+
 // Top-1: the input and output token must agree, even if two rows have equal values.
 inline void check_mapping(const ExecutionPlan& plan, const std::vector<int32_t>& route,
                           int experts, size_t row_limit) {
@@ -106,8 +117,10 @@ inline std::vector<Relation> select(const std::vector<int64_t>& requests,
 
 inline ExecutionPlan plan_relations(const std::vector<int64_t>& requests,
                                     const std::vector<int32_t>& route, int experts,
-                                    size_t chunk, size_t row_limit = 0) {
+                                    size_t chunk, size_t row_limit = 0, PlanStats* stats = nullptr) {
+  auto start = clock_ns();
   const auto relations = select(requests, route, experts, chunk);
+  auto selected = clock_ns();
   ExecutionPlan plan{route.size(), {}, relations.size()};
   std::vector<std::vector<const Relation*>> by_expert(experts);
   for (const auto& r : relations) by_expert[r.expert].push_back(&r);
@@ -127,19 +140,30 @@ inline ExecutionPlan plan_relations(const std::vector<int64_t>& requests,
     }
   }
   for (auto& g : plan.groups) g.writes = g.reads;
+  auto filled = clock_ns();
   check_mapping(plan, route, experts, row_limit);
+  auto checked = clock_ns();
   check_members(plan, relations);
+  if (stats) {
+    stats->local_ns = selected - start;
+    stats->fill_ns = filled - selected;
+    stats->mapping_ns = checked - filled;
+    stats->members_ns = clock_ns() - checked;
+  }
   return plan;
 }
 
 // No relation construction or descriptor cost. Identical row cap and execution path.
-inline ExecutionPlan plan_grouped(const std::vector<int32_t>& route, int experts, size_t row_limit = 0) {
+inline ExecutionPlan plan_grouped(const std::vector<int32_t>& route, int experts,
+                                  size_t row_limit = 0, PlanStats* stats = nullptr) {
+  auto start = clock_ns();
   if (experts <= 0 || route.empty()) throw std::invalid_argument("bad input dimensions");
   std::vector<std::vector<size_t>> buckets(experts);
   for (size_t t = 0; t < route.size(); ++t) {
     if (route[t] < 0 || route[t] >= experts) throw std::invalid_argument("invalid expert");
     buckets[route[t]].push_back(t);
   }
+  auto selected = clock_ns();
   ExecutionPlan plan{route.size(), {}};
   const size_t cap = row_limit ? row_limit : route.size();
   for (int e = 0; e < experts; ++e) {
@@ -151,7 +175,13 @@ inline ExecutionPlan plan_grouped(const std::vector<int32_t>& route, int experts
       i = stop;
     }
   }
+  auto filled = clock_ns();
   check_mapping(plan, route, experts, row_limit);
+  if (stats) {
+    stats->local_ns = selected - start;
+    stats->fill_ns = filled - selected;
+    stats->mapping_ns = clock_ns() - filled;
+  }
   return plan;
 }
 
@@ -159,11 +189,6 @@ struct ExecutionStats {
   int64_t pack_ns = 0, scatter_ns = 0;
   size_t submissions = 0, rows = 0, peak_row_bytes = 0;
 };
-
-inline int64_t clock_ns() {
-  return std::chrono::duration_cast<std::chrono::nanoseconds>(
-      std::chrono::steady_clock::now().time_since_epoch()).count();
-}
 
 // The callback must finish all reads/writes before returning (including async device work).
 template<class T, class Compute>

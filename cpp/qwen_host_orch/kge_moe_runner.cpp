@@ -3,25 +3,21 @@
 #include "aclnn_matmul.h"
 #include "aclnn_silu.h"
 #include "aclnn_mul.h"
-#include "relation_plan.hpp"
+#include "parallel_plan.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cmath>
-#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
 #include <fstream>
-#include <functional>
 #include <iostream>
 #include <limits>
-#include <mutex>
 #include <sstream>
 #include <string>
-#include <thread>
 #include <vector>
 
 namespace {
@@ -63,55 +59,7 @@ std::vector<int32_t> read_i32(const std::string& path, size_t n) {
   return v;
 }
 
-class ThreadPool {
- public:
-  explicit ThreadPool(int n) : n_(std::max(1, n)) {
-    for (int i = 0; i < n_; ++i) threads_.emplace_back([this] { loop(); });
-    std::unique_lock<std::mutex> lock(mu_);
-    ready_cv_.wait(lock, [&] { return ready_ == n_; });
-  }
-  ~ThreadPool() { shutdown(); }
-  void submit(std::function<void()> fn) {
-    { std::lock_guard<std::mutex> l(mu_); q_.push_back(std::move(fn)); ++submitted_; }
-    cv_.notify_one();
-  }
-  void wait_all() {
-    std::unique_lock<std::mutex> l(mu_);
-    done_cv_.wait(l, [&] { return completed_ >= submitted_; });
-  }
-  void shutdown() {
-    { std::lock_guard<std::mutex> l(mu_); if (stop_) return; stop_ = true; }
-    cv_.notify_all();
-    for (auto& t : threads_) if (t.joinable()) t.join();
-  }
-
- private:
-  void loop() {
-    { std::lock_guard<std::mutex> l(mu_); ++ready_; }
-    ready_cv_.notify_all();
-    for (;;) {
-      std::function<void()> fn;
-      {
-        std::unique_lock<std::mutex> l(mu_);
-        cv_.wait(l, [&] { return stop_ || !q_.empty(); });
-        if (stop_ && q_.empty()) return;
-        fn = std::move(q_.front());
-        q_.pop_front();
-      }
-      fn();
-      { std::lock_guard<std::mutex> l(mu_); ++completed_; }
-      done_cv_.notify_all();
-    }
-  }
-  int n_;
-  std::vector<std::thread> threads_;
-  std::deque<std::function<void()>> q_;
-  std::mutex mu_;
-  std::condition_variable cv_, done_cv_, ready_cv_;
-  u64 submitted_ = 0, completed_ = 0;
-  int ready_ = 0;
-  bool stop_ = false;
-};
+using kge::moe::ThreadPool;
 
 struct RelationInfo {
   int req = 0;
@@ -365,12 +313,9 @@ PlanOut plan_relations_serial(const WorkloadData& w) {
 PlanOut plan_relations_parallel(const WorkloadData& w, ThreadPool& pool) {
   PlanOut out;
   out.rels.resize(w.relations.size());
-  for (size_t i = 0; i < w.relations.size(); ++i) {
-    pool.submit([&, i]() {
-      out.rels[i] = plan_relation(w, w.relations[static_cast<size_t>(i)], static_cast<int>(i));
-    });
-  }
-  pool.wait_all();
+  pool.run(w.relations.size(), [&](size_t i) {
+    out.rels[i] = plan_relation(w, w.relations[i], static_cast<int>(i));
+  });
   out.expert_rows = w.expert_counts;
   u64 acc = 0;
   for (auto& p : out.rels) acc = (acc * 1000003ULL + p.checksum) % CHECKSUM_MOD;
@@ -614,7 +559,10 @@ ValResult validate_tokens(const WorkloadData& w, const std::vector<uint16_t>& ou
 }
 
 int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
-               i64 row_limit, int repeat, int iters, double tol, const std::string& json_out) {
+               i64 row_limit, int repeat, int iters, double tol, const std::string& json_out,
+               const std::string& policy, int planner_threads, size_t min_tokens) {
+  kge::moe::Planner planner(mode == "relation_exec", policy, planner_threads);
+  const kge::moe::Limits limits{w.E, static_cast<size_t>(w.chunk_size), static_cast<size_t>(row_limit), min_tokens};
   std::ofstream json;
   if (!json_out.empty()) {
     json.open(json_out);
@@ -624,6 +572,7 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
   int failed = 0;
   for (int rep = -1; rep < repeat; ++rep) {
     kge::moe::ExecutionStats stats;
+    kge::moe::PlanStats totals;
     i64 plan_ns = 0, h2d_ns = 0, d2h_ns = 0, launch_ns = 0, sync_ns = 0, wall_ns = 0;
     size_t relations = 0;
     double max_error = 0;
@@ -647,14 +596,21 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
       d2h_ns += now_ns() - t3;
     };
     for (int it = 0; it < (rep < 0 ? 1 : iters); ++it) {
+      kge::moe::PlanStats step;
       const auto start = now_ns();
-      auto plan = mode == "relation_exec"
-          ? kge::moe::plan_relations(w.req_lengths, w.route, w.E, w.chunk_size, row_limit)
-          : kge::moe::plan_grouped(w.route, w.E, row_limit);
+      auto plan = planner.build(w.req_lengths, w.route, limits, step);
       plan_ns += now_ns() - start;
       relations = plan.relations;
       auto output = kge::moe::execute(plan, w.input, w.K, compute, stats);
       wall_ns += now_ns() - start;
+      totals.reason = step.reason;
+      totals.tasks += step.tasks;
+      totals.workers = std::max(totals.workers, step.workers);
+      totals.local_ns += step.local_ns;
+      totals.prefix_ns += step.prefix_ns;
+      totals.fill_ns += step.fill_ns;
+      totals.mapping_ns += step.mapping_ns;
+      totals.members_ns += step.members_ns;
       auto vr = validate_tokens(w, output, tol);
       valid += vr.ok;
       max_error = std::max(max_error, vr.max_abs_err);
@@ -663,7 +619,15 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
     }
     if (rep < 0) continue;
     std::ostringstream row;
+    row.precision(12);  // Keep ns resolution when adding the emitted Host segments in ms.
     row << "{\"mode\":\"" << mode << "\",\"repeat\":" << rep << ",\"iters\":" << iters
+        << ",\"planner\":\"" << policy << "\",\"planner_reason\":\"" << totals.reason << "\""
+        << ",\"planner_min_tokens_override\":" << min_tokens
+        << ",\"planner_threads\":" << planner_threads << ",\"planner_workers_max\":" << totals.workers
+        << ",\"planner_tasks\":" << totals.tasks << ",\"local_ms\":" << totals.local_ns / 1e6
+        << ",\"prefix_ms\":" << totals.prefix_ns / 1e6 << ",\"fill_ms\":" << totals.fill_ns / 1e6
+        << ",\"mapping_ms\":" << totals.mapping_ns / 1e6 << ",\"members_ms\":" << totals.members_ns / 1e6
+        << ",\"host_span_ms\":" << (plan_ns + launch_ns) / 1e6
         << ",\"row_limit\":" << row_limit << ",\"relations\":" << relations
         << ",\"useful_tokens\":" << w.total << ",\"gather_rows\":" << stats.rows
         << ",\"group_submissions\":" << stats.submissions << ",\"peak_row_bytes\":" << stats.peak_row_bytes
@@ -713,7 +677,8 @@ void cleanup(ModeCtx& ctx) {
 int main(int argc, char** argv) {
   std::string mode = "relation", workload_dir = "/mnt/workspace/models/qwen_moe_workload", json_out;
   int repeat = 5, planner_threads = 8, iters = 1, experts = 4; bool force_parallel_plan=false;
-  i64 validate_rows = 0, row_limit = 0;
+  i64 validate_rows = 0, row_limit = 0, min_tokens = 0;
+  std::string policy = "serial";
   double tol = 0.05;
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
@@ -725,6 +690,16 @@ int main(int argc, char** argv) {
     else if (a == "--workload-dir") workload_dir = need("--workload-dir");
     else if (a == "--repeat") repeat = std::atoi(need("--repeat"));
     else if (a == "--planner-threads") planner_threads = std::atoi(need("--planner-threads"));
+    else if (a == "--planner") policy = need("--planner");
+    else if (a == "--planner-min-tokens") {
+      auto arg = need("--planner-min-tokens");
+      auto end = arg + std::strlen(arg);
+      auto parsed = std::from_chars(arg, end, min_tokens);
+      if (parsed.ec != std::errc{} || parsed.ptr != end || min_tokens <= 0) {
+        std::cerr << "--planner-min-tokens must be a positive integer\n";
+        return 2;
+      }
+    }
     else if (a == "--tol") tol = std::atof(need("--tol"));
     else if (a == "--iters") iters = std::atoi(need("--iters"));
     else if (a == "--experts") experts = std::atoi(need("--experts"));
@@ -740,6 +715,13 @@ int main(int argc, char** argv) {
     std::cerr << "invalid mode\n";
     return 2;
   }
+  if ((policy != "serial" && policy != "parallel" && policy != "auto") ||
+      (!online && policy != "serial") || planner_threads <= 0 ||
+      (min_tokens && policy != "auto")) {
+    std::cerr << "online --planner serial|parallel|auto; --planner-threads must be positive; "
+                 "--planner-min-tokens is for auto only\n";
+    return 2;
+  }
   if (experts <= 0 || iters <= 0 || repeat <= 0 || row_limit < 0 || !std::isfinite(tol) || tol < 0 ||
       (!online && row_limit) || (online && (validate_rows || force_parallel_plan))) {
     std::cerr << "invalid arguments: --row-limit is online only; online modes require full validation "
@@ -753,7 +735,7 @@ int main(int argc, char** argv) {
     ModeCtx ctx;
     init_ctx(w, ctx, padded, online, row_limit);
     if (online) {
-      int status = run_online(w, ctx, mode, row_limit, repeat, iters, tol, json_out);
+      int status = run_online(w, ctx, mode, row_limit, repeat, iters, tol, json_out, policy, planner_threads, min_tokens);
       cleanup(ctx);
       aclFinalize();
       return status;
