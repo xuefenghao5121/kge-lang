@@ -787,7 +787,7 @@ kge::moe::ExecutionPlan to_execution_plan(const kge::decision::DecisionPlan& dp,
 
 int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_label,
                  i64 row_limit, int repeat, int iters, double tol,
-                 const std::string& json_out, int planner_threads) {
+                 const std::string& json_out, int planner_threads, bool explain) {
   kge::decision::Options opt;
   opt.row_limit = static_cast<size_t>(row_limit);
   opt.workers = planner_threads;
@@ -804,12 +804,17 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
   }
   int failed = 0;
   bool verified = false;
+  bool explained = false;
   for (int rep = -1; rep < repeat; ++rep) {
     kge::moe::ExecutionStats stats;
     i64 plan_ns = 0, select_ns = 0, decide_ns = 0, group_plan_ns = 0;
     i64 h2d_ns = 0, d2h_ns = 0, launch_ns = 0, sync_ns = 0, wall_ns = 0;
     size_t relations = 0, groups = 0;
     size_t decision_workers = 0, decision_tasks = 0;
+    i64 decision_classify_ns = 0, decision_group_ns = 0;
+    size_t decision_merged = 0, decision_kv_shared = 0, decision_kv_direct = 0;
+    size_t decision_fb_small = 0, decision_fb_budget = 0, decision_fb_low_overlap = 0;
+    size_t decision_fb_non_assoc = 0, decision_fb_non_det = 0, decision_imbalance = 0;
     double max_error = 0;
     u64 checksum = 0;
     i64 valid = 0;
@@ -840,6 +845,10 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
         kge::decision::verify_plan(dw.relations, dplan, opt);
         verified = true;
       }
+      if (explain && !explained) {
+        std::cerr << kge::decision::explain_decision(dplan);
+        explained = true;
+      }
       auto plan = to_execution_plan(dplan, dw, w.E);
       const auto t_group = now_ns();
       select_ns += t_select - start;
@@ -850,6 +859,17 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
       groups = dplan.groups.size();
       decision_workers = std::max(decision_workers, dplan.stats.workers);
       decision_tasks += dplan.stats.tasks;
+      decision_classify_ns += dplan.stats.classify_ns;
+      decision_group_ns += dplan.stats.group_ns;
+      decision_merged += dplan.stats.merged_groups;
+      decision_kv_shared += dplan.stats.kv_shared_groups;
+      decision_kv_direct += dplan.stats.kv_direct_groups;
+      decision_fb_small += dplan.stats.fallback_small;
+      decision_fb_budget += dplan.stats.fallback_budget;
+      decision_fb_low_overlap += dplan.stats.fallback_low_overlap;
+      decision_fb_non_assoc += dplan.stats.fallback_non_associative;
+      decision_fb_non_det += dplan.stats.fallback_non_deterministic;
+      decision_imbalance = std::max(decision_imbalance, dplan.stats.load_imbalance);
       auto output = kge::moe::execute(plan, w.input, w.K, compute, stats);
       wall_ns += now_ns() - start;
       auto vr = validate_tokens(w, output, tol);
@@ -877,6 +897,17 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
         << ",\"plan_ms_total\":" << plan_ns / 1e6
         << ",\"select_ms\":" << select_ns / 1e6
         << ",\"decision_ms\":" << decide_ns / 1e6
+        << ",\"decision_classify_ms\":" << decision_classify_ns / 1e6
+        << ",\"decision_group_ms\":" << decision_group_ns / 1e6
+        << ",\"decision_merged_groups\":" << decision_merged
+        << ",\"decision_kv_shared_groups\":" << decision_kv_shared
+        << ",\"decision_kv_direct_groups\":" << decision_kv_direct
+        << ",\"decision_fallback_small\":" << decision_fb_small
+        << ",\"decision_fallback_budget\":" << decision_fb_budget
+        << ",\"decision_fallback_low_overlap\":" << decision_fb_low_overlap
+        << ",\"decision_fallback_non_associative\":" << decision_fb_non_assoc
+        << ",\"decision_fallback_non_deterministic\":" << decision_fb_non_det
+        << ",\"decision_load_imbalance\":" << decision_imbalance
         << ",\"group_plan_ms\":" << group_plan_ns / 1e6
         << ",\"host_pre_npu_ms\":" << (plan_ns + stats.pack_ns) / 1e6
         << ",\"pack_ms\":" << stats.pack_ns / 1e6
@@ -925,6 +956,7 @@ void cleanup(ModeCtx& ctx) {
 int main(int argc, char** argv) {
   std::string mode = "relation", workload_dir = "/mnt/workspace/models/qwen_moe_workload", json_out;
   int repeat = 5, planner_threads = 8, iters = 1, experts = 4; bool force_parallel_plan=false;
+  bool explain = false;
   i64 validate_rows = 0, row_limit = 0, min_tokens = 0;
   std::string policy = "serial";
   double tol = 0.05;
@@ -955,6 +987,7 @@ int main(int argc, char** argv) {
     else if (a == "--validate-rows") validate_rows = std::atoll(need("--validate-rows"));
     else if (a == "--row-limit") row_limit = std::atoll(need("--row-limit"));
     else if (a == "--json-out") json_out = need("--json-out");
+    else if (a == "--explain") explain = true;
     else { std::cerr << "unknown arg " << a << "\n"; return 2; }
   }
   bool padded = (mode == "bucketed_padded");
@@ -999,7 +1032,7 @@ int main(int argc, char** argv) {
     if (online) {
       int status = use_decision
                        ? run_decision(w, ctx, mode, row_limit, repeat, iters, tol, json_out,
-                                      planner_threads)
+                                      planner_threads, explain)
                        : run_online(w, ctx, mode, row_limit, repeat, iters, tol, json_out, policy,
                                     planner_threads, min_tokens);
       cleanup(ctx);

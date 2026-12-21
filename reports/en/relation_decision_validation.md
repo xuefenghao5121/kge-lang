@@ -180,6 +180,23 @@ NPU Host sweep (rows=4, row_limit=0, p50 us):
   relation adds about 0.30 ms of member/coverage/relation semantics cost on top of grouped,
   while parallel scanning still greatly accelerates overall Host pre-processing.
 
+### 5.4 Decision Explanation and Algebra Contract
+
+The runner supports `--explain`, reporting per-group merge/fallback reasons, pass timing, workers/tasks, load imbalance and KV fallback counters:
+
+```text
+decision relations=111 groups=4 dense_groups=4 workers=0 tasks=0 load_imbalance=0
+weights views=4 storages=4 reuses=107 merged_groups=4 kv_shared=0 kv_direct=0
+fallbacks small=0 budget=0 low_overlap=0 non_associative=0 non_deterministic=0
+timing classify_us=7.27 group_us=4.88 total_us=12.15
+group[0] kind=dense op=0 expert=0 rows=55 read_rows=55 members=23 reason=merged
+...
+```
+
+- KV reducer contracts now require `deterministic`; `associative=false` or `deterministic=false` explicitly falls back from shared union to direct and increments `fallback_non_associative/fallback_non_deterministic`;
+- `DecisionStats` reports `classify_ns/group_ns/merged_groups/fallback_*/load_imbalance`, and runner JSON emits corresponding `decision_classify_ms/decision_group_ms/decision_merged_groups/decision_kv_*_groups/decision_fallback_*/decision_load_imbalance`;
+- Dense parallel sharding partitions contiguous ranges by an estimated cost `1 + rows/8`, preserving relation order and determinism.
+
 ## 6. Regression and Tests
 
 - `test_relation_plan`: mapping, corruption, and CPU expert output checks pass;

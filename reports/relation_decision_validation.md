@@ -172,6 +172,23 @@ NPU Host 扫描（rows=4，row_limit=0，p50 us）：
 - 所有 worker 数 checksum 一致：`1896061428968061850`；
 - 公平基线 `grouped_exec --planner parallel`：W1 6.548ms→W8 2.123ms（3.08×）；W8 时 relation 比 grouped 多约 0.30ms 成员覆盖/关系语义成本，但整体仍由并行扫描显著加速。
 
+### 5.4 决策解释与代数契约
+
+runner 支持 `--explain`，按 group 输出合并/回退原因、pass 耗时、worker/tasks、load_imbalance 和 KV fallback 统计：
+
+```text
+decision relations=111 groups=4 dense_groups=4 workers=0 tasks=0 load_imbalance=0
+weights views=4 storages=4 reuses=107 merged_groups=4 kv_shared=0 kv_direct=0
+fallbacks small=0 budget=0 low_overlap=0 non_associative=0 non_deterministic=0
+timing classify_us=7.27 group_us=4.88 total_us=12.15
+group[0] kind=dense op=0 expert=0 rows=55 read_rows=55 members=23 reason=merged
+...
+```
+
+- KV reducer 契约新增 `deterministic` 要求；`associative=false` 或 `deterministic=false` 时共享 union 明确回退 direct，并计入 `fallback_non_associative/fallback_non_deterministic`；
+- `DecisionStats` 输出 `classify_ns/group_ns/merged_groups/fallback_*/load_imbalance`，runner JSON 对应输出 `decision_classify_ms/decision_group_ms/decision_merged_groups/decision_kv_*_groups/decision_fallback_*/decision_load_imbalance`；
+- Dense 并行分片按 `1 + rows/8` 估算代价做连续区间划分，保持原有关系顺序和 determinism。
+
 ## 6. 回归与测试
 
 - `test_relation_plan`：mapping、corruption、CPU expert outputs 通过；

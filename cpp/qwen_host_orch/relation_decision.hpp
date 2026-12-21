@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <sstream>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -52,12 +53,13 @@ struct KVKey {
   ReduceOp reducer = ReduceOp::Sum;
   bool associative = true;
   bool commutative = true;
+  bool deterministic = true;
 
   bool operator==(const KVKey& o) const {
     return storage == o.storage && rows == o.rows && width == o.width &&
            row_bytes == o.row_bytes && dtype == o.dtype && stride == o.stride &&
            reducer == o.reducer && associative == o.associative &&
-           commutative == o.commutative;
+           commutative == o.commutative && deterministic == o.deterministic;
   }
   bool operator<(const KVKey& o) const {
     if (storage != o.storage) return storage < o.storage;
@@ -68,7 +70,8 @@ struct KVKey {
     if (stride != o.stride) return stride < o.stride;
     if (reducer != o.reducer) return reducer < o.reducer;
     if (associative != o.associative) return associative < o.associative;
-    return commutative < o.commutative;
+    if (commutative != o.commutative) return commutative < o.commutative;
+    return deterministic < o.deterministic;
   }
 };
 
@@ -120,6 +123,37 @@ struct MemberDecision {
   size_t inverse_offset = 0;
 };
 
+enum class GroupReason {
+  Single = 0,
+  Merged = 1,
+  WeightShared = 2,
+  RowLimitSplit = 3,
+  KvSharedUnion = 4,
+  KvDirectSingle = 5,
+  KvFallbackSmall = 6,
+  KvFallbackBudget = 7,
+  KvFallbackLowOverlap = 8,
+  KvFallbackNonAssociative = 9,
+  KvFallbackNonDeterministic = 10
+};
+
+inline const char* group_reason_name(GroupReason r) {
+  switch (r) {
+    case GroupReason::Single: return "single";
+    case GroupReason::Merged: return "merged";
+    case GroupReason::WeightShared: return "weight_shared";
+    case GroupReason::RowLimitSplit: return "row_limit_split";
+    case GroupReason::KvSharedUnion: return "kv_shared_union";
+    case GroupReason::KvDirectSingle: return "kv_direct_single";
+    case GroupReason::KvFallbackSmall: return "kv_fallback_small";
+    case GroupReason::KvFallbackBudget: return "kv_fallback_budget";
+    case GroupReason::KvFallbackLowOverlap: return "kv_fallback_low_overlap";
+    case GroupReason::KvFallbackNonAssociative: return "kv_fallback_non_associative";
+    case GroupReason::KvFallbackNonDeterministic: return "kv_fallback_non_deterministic";
+  }
+  return "unknown";
+}
+
 struct GroupDecision {
   ExecutionKey key;
   std::vector<MemberDecision> members;
@@ -128,6 +162,7 @@ struct GroupDecision {
   bool kv_shared = false;
   std::vector<int32_t> kv_rows;
   std::vector<size_t> inverse;
+  GroupReason reason = GroupReason::Single;
 };
 
 struct WeightResource {
@@ -151,6 +186,15 @@ struct DecisionStats {
   size_t weight_reuses = 0;
   size_t workers = 0;
   size_t tasks = 0;
+  int64_t classify_ns = 0;
+  int64_t group_ns = 0;
+  size_t merged_groups = 0;
+  size_t fallback_small = 0;
+  size_t fallback_budget = 0;
+  size_t fallback_low_overlap = 0;
+  size_t fallback_non_associative = 0;
+  size_t fallback_non_deterministic = 0;
+  size_t load_imbalance = 0;
   int64_t plan_ns = 0;
 };
 
@@ -221,6 +265,7 @@ struct KVKeyHash {
     hash_mix(h, static_cast<size_t>(k.reducer));
     hash_mix(h, static_cast<size_t>(k.associative));
     hash_mix(h, static_cast<size_t>(k.commutative));
+    hash_mix(h, static_cast<size_t>(k.deterministic));
     return h;
   }
 };
@@ -435,11 +480,38 @@ inline DecisionPlan decide_dense_parallel(const std::vector<Relation>& relations
       static_cast<size_t>(std::max(1, options.workers)), std::max<size_t>(pool.size(), 1));
   const size_t workers = std::min(shard_count, n ? n : size_t{1});
   std::vector<ShardResult> shards(workers);
+  std::vector<size_t> cuts(workers + 1, 0);
+  if (workers > 1) {
+    std::vector<size_t> prefix(n + 1, 0);
+    for (size_t i = 0; i < n; ++i) {
+      const size_t rows = static_cast<size_t>(std::max<int64_t>(0, relations[i].rows));
+      const size_t cost = 1 + rows / 8;
+      prefix[i + 1] = prefix[i] + cost;
+    }
+    for (size_t w = 1; w < workers; ++w) {
+      const size_t target = prefix[n] * w / workers;
+      auto it = std::lower_bound(prefix.begin(), prefix.end(), target);
+      size_t cut = static_cast<size_t>(it - prefix.begin());
+      cut = std::min(n, std::max(cuts[w - 1], cut));
+      cuts[w] = cut;
+    }
+    cuts[workers] = n;
+    size_t min_cost = std::numeric_limits<size_t>::max();
+    size_t max_cost = 0;
+    for (size_t w = 0; w < workers; ++w) {
+      const size_t cost = prefix[cuts[w + 1]] - prefix[cuts[w]];
+      min_cost = std::min(min_cost, cost);
+      max_cost = std::max(max_cost, cost);
+    }
+    plan.stats.load_imbalance = max_cost - min_cost;
+  } else {
+    cuts[1] = n;
+  }
   pool.reset_usage();
   pool.run(workers, [&](size_t w) {
     auto& sh = shards[w];
-    sh.begin = w * n / workers;
-    sh.end = (w + 1) * n / workers;
+    sh.begin = cuts[w];
+    sh.end = cuts[w + 1];
     const size_t m = sh.end - sh.begin;
     sh.local_class.resize(m);
     sh.classes.reserve(std::min<size_t>(m, 32));
@@ -587,6 +659,7 @@ inline DecisionPlan decide_dense_parallel(const std::vector<Relation>& relations
     weights[w].key = weight_entries[w].key;
     weights[w].relation_ids.reserve(weight_entries[w].count);
   }
+  const int64_t classify_done = detail::clock_ns();
   const size_t dense_cap = options.row_limit ? options.row_limit
                                              : std::numeric_limits<size_t>::max();
   size_t total_groups = 0;
@@ -685,7 +758,18 @@ inline DecisionPlan decide_dense_parallel(const std::vector<Relation>& relations
       plan.stats.weight_reuses += w.relation_ids.size() - 1;
   plan.stats.weight_views = plan.weights.size();
   plan.stats.weight_storages = storages.size();
-  plan.stats.plan_ns = detail::clock_ns() - t0;
+  for (auto& g : plan.groups) {
+    if (g.members.size() > 1) {
+      g.reason = GroupReason::Merged;
+      ++plan.stats.merged_groups;
+    } else {
+      g.reason = GroupReason::Single;
+    }
+  }
+  const int64_t end_time = detail::clock_ns();
+  plan.stats.classify_ns = classify_done - t0;
+  plan.stats.group_ns = end_time - classify_done;
+  plan.stats.plan_ns = end_time - t0;
   return plan;
 }
 
@@ -788,6 +872,7 @@ inline DecisionPlan decide_dense_fast(const std::vector<Relation>& relations,
     dslot = static_cast<int32_t>(ci);
     rel_class[i] = static_cast<uint32_t>(ci);
   }
+  const int64_t classify_done = detail::clock_ns();
 
   std::stable_sort(dense_classes.begin(), dense_classes.end(),
                    [](const DenseClass& a, const DenseClass& b) {
@@ -886,7 +971,18 @@ inline DecisionPlan decide_dense_fast(const std::vector<Relation>& relations,
       plan.stats.weight_reuses += w.relation_ids.size() - 1;
   plan.stats.weight_views = plan.weights.size();
   plan.stats.weight_storages = storages.size();
-  plan.stats.plan_ns = detail::clock_ns() - t0;
+  for (auto& g : plan.groups) {
+    if (g.members.size() > 1) {
+      g.reason = GroupReason::Merged;
+      ++plan.stats.merged_groups;
+    } else {
+      g.reason = GroupReason::Single;
+    }
+  }
+  const int64_t end_time = detail::clock_ns();
+  plan.stats.classify_ns = classify_done - t0;
+  plan.stats.group_ns = end_time - classify_done;
+  plan.stats.plan_ns = end_time - t0;
   return plan;
 }
 
@@ -1001,6 +1097,7 @@ inline DecisionPlan decide(const std::vector<Relation>& relations, const Options
     }
   }
 
+  const int64_t classify_done = detail::clock_ns();
   const size_t dense_cap = options.row_limit ? options.row_limit
                                              : std::numeric_limits<size_t>::max();
   plan.groups.reserve(dense_classes.size() + kv_classes.size());
@@ -1196,17 +1293,30 @@ inline DecisionPlan decide(const std::vector<Relation>& relations, const Options
       std::sort(b.relation_indexes.begin(), b.relation_indexes.end());
       const size_t total_rows = b.total_rows;
       const size_t union_rows = b.union_rows.size();
-      const bool shared = b.relation_indexes.size() > 1 && key.kv.associative &&
-                          total_rows >= options.min_kv_rows &&
-                          static_cast<double>(total_rows - union_rows) /
-                                  static_cast<double>(total_rows) >=
-                              options.min_overlap &&
-                          detail::estimate_shared_bytes(b.union_rows, total_rows,
-                                                        b.max_relation_rows, key.kv) <=
-                              options.shared_budget;
+      GroupReason direct_reason = GroupReason::KvDirectSingle;
+      bool shared = false;
+      if (b.relation_indexes.size() <= 1) {
+        direct_reason = GroupReason::KvDirectSingle;
+      } else if (!key.kv.associative) {
+        direct_reason = GroupReason::KvFallbackNonAssociative;
+      } else if (!key.kv.deterministic) {
+        direct_reason = GroupReason::KvFallbackNonDeterministic;
+      } else if (total_rows < options.min_kv_rows) {
+        direct_reason = GroupReason::KvFallbackSmall;
+      } else if (static_cast<double>(total_rows - union_rows) /
+                     static_cast<double>(total_rows) < options.min_overlap) {
+        direct_reason = GroupReason::KvFallbackLowOverlap;
+      } else if (detail::estimate_shared_bytes(b.union_rows, total_rows,
+                                               b.max_relation_rows, key.kv) >
+                 options.shared_budget) {
+        direct_reason = GroupReason::KvFallbackBudget;
+      } else {
+        shared = true;
+      }
       if (shared) {
         GroupDecision g;
         g.key = key;
+        g.reason = GroupReason::KvSharedUnion;
         g.kv_shared = true;
         g.kv_rows = b.union_rows;
         g.rows = total_rows;
@@ -1240,11 +1350,20 @@ inline DecisionPlan decide(const std::vector<Relation>& relations, const Options
         plan.stats.kv_shared_rows += g.read_rows;
         plan.groups.push_back(std::move(g));
       } else {
+        switch (direct_reason) {
+          case GroupReason::KvFallbackSmall: ++plan.stats.fallback_small; break;
+          case GroupReason::KvFallbackBudget: ++plan.stats.fallback_budget; break;
+          case GroupReason::KvFallbackLowOverlap: ++plan.stats.fallback_low_overlap; break;
+          case GroupReason::KvFallbackNonAssociative: ++plan.stats.fallback_non_associative; break;
+          case GroupReason::KvFallbackNonDeterministic: ++plan.stats.fallback_non_deterministic; break;
+          default: break;
+        }
         for (size_t idx : b.relation_indexes) {
           const auto& r = relations[idx];
           const size_t len = detail::relation_rows(r);
           GroupDecision g;
           g.key = key;
+          g.reason = direct_reason;
           g.kv_shared = false;
           g.kv_rows = r.indices;
           g.rows = len;
@@ -1298,8 +1417,51 @@ inline DecisionPlan decide(const std::vector<Relation>& relations, const Options
       plan.stats.weight_reuses += w.relation_ids.size() - 1;
   plan.stats.weight_views = plan.weights.size();
   plan.stats.weight_storages = storages.size();
-  plan.stats.plan_ns = detail::clock_ns() - t0;
+  for (auto& g : plan.groups) {
+    if (g.key.kind == Kind::Dense) {
+      if (g.members.size() > 1) {
+        g.reason = GroupReason::Merged;
+        ++plan.stats.merged_groups;
+      } else {
+        g.reason = GroupReason::Single;
+      }
+    }
+  }
+  const int64_t end_time = detail::clock_ns();
+  plan.stats.classify_ns = classify_done - t0;
+  plan.stats.group_ns = end_time - classify_done;
+  plan.stats.plan_ns = end_time - t0;
   return plan;
+}
+
+inline std::string explain_decision(const DecisionPlan& plan) {
+  std::ostringstream os;
+  const auto& s = plan.stats;
+  os << "decision relations=" << s.relations << " groups=" << s.groups
+     << " dense_groups=" << s.dense_groups << " workers=" << s.workers
+     << " tasks=" << s.tasks << " load_imbalance=" << s.load_imbalance << "\n";
+  os << "weights views=" << s.weight_views << " storages=" << s.weight_storages
+     << " reuses=" << s.weight_reuses << " merged_groups=" << s.merged_groups
+     << " kv_shared=" << s.kv_shared_groups << " kv_direct=" << s.kv_direct_groups << "\n";
+  os << "fallbacks small=" << s.fallback_small << " budget=" << s.fallback_budget
+     << " low_overlap=" << s.fallback_low_overlap
+     << " non_associative=" << s.fallback_non_associative
+     << " non_deterministic=" << s.fallback_non_deterministic << "\n";
+  os << "timing classify_us=" << s.classify_ns / 1000.0
+     << " group_us=" << s.group_ns / 1000.0 << " total_us=" << s.plan_ns / 1000.0 << "\n";
+  const size_t limit = 64;
+  for (size_t i = 0; i < plan.groups.size() && i < limit; ++i) {
+    const auto& g = plan.groups[i];
+    os << "group[" << i << "] kind=" << (g.key.kind == Kind::Dense ? "dense" : "kv")
+       << " op=" << g.key.op;
+    if (g.key.kind == Kind::Dense)
+      os << " expert=" << (g.key.weight.storage > 0 ? g.key.weight.storage - 1 : 0);
+    os << " rows=" << g.rows << " read_rows=" << g.read_rows
+       << " members=" << g.members.size() << " reason=" << group_reason_name(g.reason) << "\n";
+  }
+  if (plan.groups.size() > limit)
+    os << "groups omitted=" << (plan.groups.size() - limit) << "\n";
+  return os.str();
 }
 
 inline void verify_plan(const std::vector<Relation>& relations, const DecisionPlan& plan,
@@ -1389,6 +1551,8 @@ inline void verify_plan(const std::vector<Relation>& relations, const DecisionPl
           throw std::invalid_argument("bad shared kv arrays");
         if (!g.key.kv.associative)
           throw std::invalid_argument("shared kv with non-associative reducer");
+        if (!g.key.kv.deterministic)
+          throw std::invalid_argument("shared kv with non-deterministic reducer");
         int32_t prev = -1;
         for (int32_t v : g.kv_rows) {
           if (v < 0 || v >= g.key.kv.rows || v <= prev)

@@ -204,6 +204,17 @@ static void kv_tests() {
   verify_plan(non_assoc, non_assoc_plan, opt);
   require(non_assoc_plan.stats.kv_shared_groups == 0);
   require(non_assoc_plan.stats.kv_direct_groups == 4);
+  require(non_assoc_plan.stats.fallback_non_associative > 0);
+  auto non_det = rels;
+  for (auto& r : non_det) r.kv.deterministic = false;
+  auto non_det_plan = decide(non_det, opt);
+  verify_plan(non_det, non_det_plan, opt);
+  require(non_det_plan.stats.kv_shared_groups == 0);
+  require(non_det_plan.stats.kv_direct_groups == 4);
+  require(non_det_plan.stats.fallback_non_deterministic > 0);
+  auto explain = explain_decision(plan);
+  require(explain.find("kv_shared") != std::string::npos &&
+          explain.find("timing") != std::string::npos);
 
   rels.clear();
   for (size_t i = 1; i <= 4; ++i) rels.push_back(kv_rel(i, k, range_indices(0, 512)));
