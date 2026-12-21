@@ -358,6 +358,35 @@ Real-NPU automatic strategy sweep (rows=4, row_limit=0, p50 us):
 - 16384 W4 is ~2.36× faster than W1; 65536 W8 is ~3.17× faster than W1;
 - Calibration check: 111 relations with `--decision-strategy auto --cost-parallel-fixed-us 0 --cost-parallel-serial-fraction 0` estimates `serial=3330ns > parallel=832.5ns` and selects `auto_parallel_cost`, with validation `1024/1024` and identical checksum.
 
+### 5.10 Multi-Entry LRU Plan Cache and Prepared/Regular Semantics
+
+`PlanCache` is extended from a single entry to a multi-entry LRU:
+
+- `--plan-cache-entries N` (entry cap) and `--plan-cache-bytes N` (byte cap);
+- Entries are maintained in LRU order; overflow evicts LRU entries and counts `evictions`;
+- An entry larger than the byte cap returns a valid transient reference without caching and counts `oversized`;
+- Reports `entries/bytes/evictions/oversized/max_entries/max_bytes`;
+- Snapshot version/fingerprint changes prune stale entries of the same snapshot identity and count `invalidations`;
+- Unit tests cover entry LRU eviction, byte-budget eviction, oversized entries, snapshot invalidation, and disabled semantics.
+
+Added `--prepared` (prepared/regular):
+
+- Prepared mode explicitly builds a plan cache entry plus `ExecutionWorkspace::prepare()` to preallocate output/packed/result; preparation time is reported separately as `prepare_ms`;
+- The measured loop performs only cache lookup + execution and excludes preparation;
+- Regular mode allocates on demand during execution; `--plan-cache` independently controls caching;
+- Output fields: `prepared_mode`, `prepare_ms`, `plan_cache_entries/bytes/max_entries/max_bytes`.
+
+Real-NPU results:
+
+| Mode | Workload | prepare_ms | plan_ms_total | host_span_ms | cache entries/bytes | Validation/checksum |
+|---|---|---:|---:|---:|---|---|
+| `relation_exec --plan-cache` | 1024 tokens | 0 | 0.0002 | 0.755 | 1 / 19,472 B | 5120/5120, identical |
+| `relation_exec --prepared` | 1024 tokens | 1.10 | 0.0001 | 0.774–0.788 | 1 / 19,472 B | 5120/5120, identical |
+| `relation_exec --planner decision --prepared` | 1024 tokens | 0.766 | 0.0045–0.0064 | 0.761–0.824 | 1 / 53,176 B | 5120/5120, identical |
+| `relation_exec --prepared` | 1M tokens | 221.70 | 0.0000 | 0.397 | 1 / 16,826,792 B | 1048576/1048576, `1896061428968061850` |
+
+For 1M prepared, `prepare_ms=221.7ms` covers plan construction and workspace preallocation of the large output/packed/result buffers; the measured loop no longer pays that cost, and `host_pre_npu_ms=312.54ms` is dominated by packing.
+
 ## 6. Regression and Tests
 
 - `test_relation_plan`: mapping, corruption, and CPU expert output checks pass;

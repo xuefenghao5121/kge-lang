@@ -72,6 +72,7 @@ Validated boundaries:
 - Runtime differential check: `--reference-check=off|sampled|full` compares optimized/cached plans against an independent serial reference planner over groups/members/offsets/reads/writes/weights/KV inverse; mismatch fails closed, reference cost is emitted separately as `reference_check_ms`.
 - Explicit pass diagnostics: `diagnose_decision()` exposes validate/canonicalize/classify/weight/kv/schedule/physical/verify passes; `--explain-json` emits per-pass timing/counters and per-group reasons while the hot path stays fused.
 - Cost model and auto strategy: `CostModel` estimates serial/parallel cost from relation work and selects a strategy with `strategy_reason/cost_*`; supports `--decision-strategy` and cost calibration flags; 4096 falls back serial, 16384 W4 234.6 us, 65536 W8 710 us.
+- Multi-entry LRU cache and prepared mode: `--plan-cache-entries/bytes` provide LRU eviction and byte budgets; `--prepared` prebuilds plans and preallocates workspace; 1M prepared `prepare_ms=221.7ms`, measured `host_span=0.397ms`, identical validation/checksum.
 - Hot-path diagnostics isolation: `collect_diagnostics` is off by default and enabled only by `--explain`/`--explain-json`.
 
 ## 5. Build & Run

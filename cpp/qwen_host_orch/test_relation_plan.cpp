@@ -52,6 +52,9 @@ static void mapping_tests() {
           std::copy_n(x, n, y);
         }, ws_stats, workspace);
     require(ws_out == input);
+    workspace.prepare(plan, 1);
+    require(workspace.output.size() == input.size());
+    require(workspace.packed.size() >= 2 && workspace.result.size() >= 2);
     const size_t cap = workspace.packed.capacity();
     const auto& ws_out2 = execute_with_workspace(plan, input, 1,
         [&](int e, size_t n, const int* x, int* y) {

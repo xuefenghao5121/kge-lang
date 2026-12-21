@@ -655,6 +655,15 @@ struct CachedOnlinePlan {
   kge::moe::PlanStats stats;
 };
 
+size_t cached_online_bytes(const CachedOnlinePlan& cp) {
+  size_t bytes = sizeof(cp) + cp.plan.groups.size() * sizeof(kge::moe::Group);
+  for (const auto& g : cp.plan.groups) {
+    bytes += g.members.size() * sizeof(kge::moe::Member);
+    bytes += (g.reads.size() + g.writes.size()) * sizeof(size_t);
+  }
+  return bytes;
+}
+
 kge::cache::PlanCacheKey make_online_cache_key(const WorkloadData& w, const std::string& mode,
                                                 i64 row_limit, int experts, i64 chunk) {
   kge::cache::PlanCacheKey key;
@@ -683,10 +692,14 @@ bool reference_check_online(const WorkloadData& w, const CachedOnlinePlan& cp,
 int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
                i64 row_limit, int repeat, int iters, double tol, const std::string& json_out,
                const std::string& policy, int planner_threads, size_t min_tokens,
-               bool plan_cache, ReferenceCheckMode ref_mode) {
+               bool plan_cache, ReferenceCheckMode ref_mode, bool prepared,
+               int cache_entries, size_t cache_bytes) {
   kge::moe::Planner planner(mode == "relation_exec", policy, planner_threads);
   const kge::moe::Limits limits{w.E, static_cast<size_t>(w.chunk_size), static_cast<size_t>(row_limit), min_tokens};
-  kge::cache::PlanCache<CachedOnlinePlan> cache(plan_cache);
+  const bool cache_enabled = plan_cache || prepared;
+  kge::cache::PlanCache<CachedOnlinePlan> cache(cache_enabled,
+                                                static_cast<size_t>(cache_entries),
+                                                cache_bytes);
   std::ofstream json;
   if (!json_out.empty()) {
     json.open(json_out);
@@ -696,6 +709,17 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
   int failed = 0;
   size_t ref_counter = 0;
   kge::moe::ExecutionWorkspace<uint16_t> workspace;
+  i64 prepare_ns = 0;
+  if (prepared) {
+    const auto pt0 = now_ns();
+    CachedOnlinePlan cp;
+    cp.plan = planner.build(w.req_lengths, w.route, limits, cp.stats);
+    const auto key = make_online_cache_key(w, mode, row_limit, w.E, w.chunk_size);
+    workspace.prepare(cp.plan, w.K);
+    const size_t bytes = cached_online_bytes(cp);
+    (void)cache.put(key, std::move(cp), bytes);
+    prepare_ns = now_ns() - pt0;
+  }
   for (int rep = -1; rep < repeat; ++rep) {
     kge::moe::ExecutionStats stats;
     kge::moe::PlanStats totals;
@@ -732,7 +756,7 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
       const auto cache_key = make_online_cache_key(w, mode, row_limit, w.E, w.chunk_size);
       kge::cache::PlanCache<CachedOnlinePlan>::Lookup lookup;
       const auto cache_t0 = now_ns();
-      if (plan_cache) lookup = cache.get(cache_key);
+      if (cache_enabled) lookup = cache.get(cache_key);
       const auto cache_t1 = now_ns();
       cache_lookup_ns += cache_t1 - cache_t0;
       bool built_here = false;
@@ -742,13 +766,14 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
         ++cache_hits;
       } else {
         built_here = true;
-        if (plan_cache) {
+        if (cache_enabled) {
           ++cache_misses;
           if (lookup.invalidated) ++cache_invalidations;
         }
         local_hold.plan = planner.build(w.req_lengths, w.route, limits, local_hold.stats);
-        if (plan_cache) {
-          cp = &cache.put(cache_key, std::move(local_hold));
+        if (cache_enabled) {
+          const size_t bytes = cached_online_bytes(local_hold);
+          cp = &cache.put(cache_key, std::move(local_hold), bytes);
         } else {
           cp = &local_hold;
         }
@@ -812,13 +837,21 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
         << ",\"sync_wait_ms\":" << sync_ns / 1e6 << ",\"d2h_ms\":" << d2h_ns / 1e6
         << ",\"scatter_ms\":" << stats.scatter_ns / 1e6 << ",\"e2e_ms\":" << wall_ns / 1e6
         << ",\"throughput_useful_tok_s\":" << stats.rows * 1e9 / wall_ns
-        << ",\"plan_cache_enabled\":" << (plan_cache ? 1 : 0)
+        << ",\"plan_cache_enabled\":" << (cache_enabled ? 1 : 0)
+        << ",\"prepared_mode\":" << (prepared ? 1 : 0)
+        << ",\"prepare_ms\":" << prepare_ns / 1e6
         << ",\"plan_cache_hits\":" << cache_hits
         << ",\"plan_cache_misses\":" << cache_misses
         << ",\"plan_cache_invalidations\":" << cache_invalidations
         << ",\"plan_cache_total_hits\":" << cache.stats().hits
         << ",\"plan_cache_total_misses\":" << cache.stats().misses
         << ",\"plan_cache_total_invalidations\":" << cache.stats().invalidations
+        << ",\"plan_cache_evictions\":" << cache.stats().evictions
+        << ",\"plan_cache_oversized\":" << cache.stats().oversized
+        << ",\"plan_cache_entries\":" << cache.stats().entries
+        << ",\"plan_cache_bytes\":" << cache.stats().bytes
+        << ",\"plan_cache_max_entries\":" << cache.max_entries()
+        << ",\"plan_cache_max_bytes\":" << cache.max_bytes()
         << ",\"plan_cache_lookup_ms\":" << cache_lookup_ns / 1e6
         << ",\"route_snapshot_version\":" << w.route_snapshot.token.version
         << ",\"weight_snapshot_version\":" << w.weight_snapshot.token.version
@@ -942,6 +975,25 @@ struct CachedDecisionPlan {
   kge::moe::ExecutionPlan execution;
 };
 
+size_t cached_decision_bytes(const CachedDecisionPlan& cp) {
+  size_t bytes = sizeof(cp);
+  bytes += cp.workload.relations.size() * sizeof(kge::decision::Relation);
+  bytes += (cp.workload.tokens.size() + cp.workload.token_offsets.size()) * sizeof(size_t);
+  for (const auto& g : cp.decision.groups) {
+    bytes += sizeof(kge::decision::GroupDecision);
+    bytes += g.members.size() * sizeof(kge::decision::MemberDecision);
+    bytes += g.kv_rows.size() * sizeof(int32_t) + g.inverse.size() * sizeof(size_t);
+  }
+  bytes += cp.decision.weights.size() * sizeof(kge::decision::WeightResource);
+  for (const auto& w : cp.decision.weights)
+    bytes += w.relation_ids.size() * sizeof(size_t);
+  bytes += cp.execution.groups.size() * sizeof(kge::moe::Group);
+  for (const auto& g : cp.execution.groups)
+    bytes += (g.reads.size() + g.writes.size()) * sizeof(size_t) +
+             g.members.size() * sizeof(kge::moe::Member);
+  return bytes;
+}
+
 kge::cache::PlanCacheKey make_decision_cache_key(const WorkloadData& w, i64 row_limit,
                                                   const kge::decision::Options& opt) {
   kge::cache::PlanCacheKey key;
@@ -981,7 +1033,8 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
                  bool plan_cache, ReferenceCheckMode ref_mode,
                  const std::string& explain_json_path,
                  kge::decision::Strategy decision_strategy,
-                 const kge::decision::CostModel& cost_model) {
+                 const kge::decision::CostModel& cost_model, bool prepared,
+                 int cache_entries, size_t cache_bytes) {
   kge::decision::Options opt;
   opt.row_limit = static_cast<size_t>(row_limit);
   opt.workers = planner_threads;
@@ -993,7 +1046,10 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
     planner_pool = std::make_unique<kge::moe::ThreadPool>(planner_threads);
     opt.pool = planner_pool.get();
   }
-  kge::cache::PlanCache<CachedDecisionPlan> cache(plan_cache);
+  const bool cache_enabled = plan_cache || prepared;
+  kge::cache::PlanCache<CachedDecisionPlan> cache(cache_enabled,
+                                                  static_cast<size_t>(cache_entries),
+                                                  cache_bytes);
   std::ofstream json;
   if (!json_out.empty()) {
     json.open(json_out);
@@ -1006,6 +1062,21 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
   bool diag_written = false;
   size_t ref_counter = 0;
   kge::moe::ExecutionWorkspace<uint16_t> workspace;
+  i64 prepare_ns = 0;
+  if (prepared) {
+    const auto pt0 = now_ns();
+    CachedDecisionPlan cp;
+    cp.workload = build_decision_workload(w);
+    cp.decision = kge::decision::decide(cp.workload.relations, opt);
+    kge::decision::verify_plan(cp.workload.relations, cp.decision, opt);
+    verified = true;
+    cp.execution = to_execution_plan(cp.decision, cp.workload, w.E);
+    const auto key = make_decision_cache_key(w, row_limit, opt);
+    workspace.prepare(cp.execution, w.K);
+    const size_t bytes = cached_decision_bytes(cp);
+    (void)cache.put(key, std::move(cp), bytes);
+    prepare_ns = now_ns() - pt0;
+  }
   for (int rep = -1; rep < repeat; ++rep) {
     kge::moe::ExecutionStats stats;
     i64 plan_ns = 0, select_ns = 0, decide_ns = 0, group_plan_ns = 0;
@@ -1047,7 +1118,7 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
       const auto cache_key = make_decision_cache_key(w, row_limit, opt);
       kge::cache::PlanCache<CachedDecisionPlan>::Lookup lookup;
       const auto cache_t0 = now_ns();
-      if (plan_cache) lookup = cache.get(cache_key);
+      if (cache_enabled) lookup = cache.get(cache_key);
       const auto cache_t1 = now_ns();
       cache_lookup_ns += cache_t1 - cache_t0;
       CachedDecisionPlan local_hold;
@@ -1058,7 +1129,7 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
         ++cache_hits;
       } else {
         built_here = true;
-        if (plan_cache) {
+        if (cache_enabled) {
           ++cache_misses;
           if (lookup.invalidated) ++cache_invalidations;
         }
@@ -1077,8 +1148,9 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
         select_ns += t_select - t_select0;
         decide_ns += t_decide - t_select;
         group_plan_ns += t_group - t_decide;
-        if (plan_cache) {
-          cp = &cache.put(cache_key, std::move(local_hold));
+        if (cache_enabled) {
+          const size_t bytes = cached_decision_bytes(local_hold);
+          cp = &cache.put(cache_key, std::move(local_hold), bytes);
         } else {
           cp = &local_hold;
         }
@@ -1171,13 +1243,21 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
         << ",\"decision_fallback_non_associative\":" << decision_fb_non_assoc
         << ",\"decision_fallback_non_deterministic\":" << decision_fb_non_det
         << ",\"decision_load_imbalance\":" << decision_imbalance
-        << ",\"plan_cache_enabled\":" << (plan_cache ? 1 : 0)
+        << ",\"plan_cache_enabled\":" << (cache_enabled ? 1 : 0)
+        << ",\"prepared_mode\":" << (prepared ? 1 : 0)
+        << ",\"prepare_ms\":" << prepare_ns / 1e6
         << ",\"plan_cache_hits\":" << cache_hits
         << ",\"plan_cache_misses\":" << cache_misses
         << ",\"plan_cache_invalidations\":" << cache_invalidations
         << ",\"plan_cache_total_hits\":" << cache.stats().hits
         << ",\"plan_cache_total_misses\":" << cache.stats().misses
         << ",\"plan_cache_total_invalidations\":" << cache.stats().invalidations
+        << ",\"plan_cache_evictions\":" << cache.stats().evictions
+        << ",\"plan_cache_oversized\":" << cache.stats().oversized
+        << ",\"plan_cache_entries\":" << cache.stats().entries
+        << ",\"plan_cache_bytes\":" << cache.stats().bytes
+        << ",\"plan_cache_max_entries\":" << cache.max_entries()
+        << ",\"plan_cache_max_bytes\":" << cache.max_bytes()
         << ",\"plan_cache_lookup_ms\":" << cache_lookup_ns / 1e6
         << ",\"decision_strategy_reason\":\"" << decision_strategy_reason << "\""
         << ",\"decision_estimated_work\":" << decision_work
@@ -1242,6 +1322,9 @@ int main(int argc, char** argv) {
   int repeat = 5, planner_threads = 8, iters = 1, experts = 4; bool force_parallel_plan=false;
   bool explain = false;
   bool plan_cache = false;
+  bool prepared = false;
+  int cache_entries = 8;
+  size_t cache_bytes = 0;
   std::string ref_mode_str = "off";
   std::string decision_strategy_str = "auto";
   std::string explain_json_path;
@@ -1278,6 +1361,9 @@ int main(int argc, char** argv) {
     else if (a == "--json-out") json_out = need("--json-out");
     else if (a == "--explain") explain = true;
     else if (a == "--plan-cache") plan_cache = true;
+    else if (a == "--prepared") prepared = true;
+    else if (a == "--plan-cache-entries") cache_entries = std::atoi(need("--plan-cache-entries"));
+    else if (a == "--plan-cache-bytes") cache_bytes = std::stoull(need("--plan-cache-bytes"));
     else if (a == "--reference-check") ref_mode_str = need("--reference-check");
     else if (a == "--explain-json") explain_json_path = need("--explain-json");
     else if (a == "--decision-strategy") decision_strategy_str = need("--decision-strategy");
@@ -1327,6 +1413,10 @@ int main(int argc, char** argv) {
                  "--planner-min-tokens is for auto only\n";
     return 2;
   }
+  if (cache_entries <= 0) {
+    std::cerr << "--plan-cache-entries must be positive\n";
+    return 2;
+  }
   if (!online && ref_mode != ReferenceCheckMode::Off) {
     std::cerr << "--reference-check is supported for online/decision modes only\n";
     return 2;
@@ -1354,9 +1444,11 @@ int main(int argc, char** argv) {
       int status = use_decision
                        ? run_decision(w, ctx, mode, row_limit, repeat, iters, tol, json_out,
                                       planner_threads, explain, plan_cache, ref_mode,
-                                      explain_json_path, decision_strategy, cost_model)
+                                      explain_json_path, decision_strategy, cost_model, prepared,
+                                      cache_entries, cache_bytes)
                        : run_online(w, ctx, mode, row_limit, repeat, iters, tol, json_out, policy,
-                                    planner_threads, min_tokens, plan_cache, ref_mode);
+                                    planner_threads, min_tokens, plan_cache, ref_mode, prepared,
+                                    cache_entries, cache_bytes);
       cleanup(ctx);
       aclFinalize();
       return status;

@@ -47,6 +47,7 @@
 | 显式 Pass 拆分 + `--explain-json` | 8 个 pass 诊断（validate→…→verify_coverage），输出 per-pass 耗时/计数与 per-group reason；热路径保持 fused 实现 |
 | 成本模型 + 自动策略/标定 | Dense 自动选择 serial/parallel：4096 串行回退；16384 W4 234.6us（2.36×）；65536 W8 710us（3.17×）；支持 `--decision-strategy` 与 cost 参数标定 |
 | 热路径诊断隔离 | `collect_diagnostics` 默认关闭；仅 `--explain`/`--explain-json` 开启 reason/fallback/load_imbalance，校验/checksum 不变 |
+| 多条目 LRU 缓存 + prepared/regular | `--plan-cache-entries/bytes` 支持 LRU 淘汰/bytes 预算/oversized；`--prepared` 预建计划并预分配 workspace，`prepare_ms` 单独输出；1M prepared prepare 221.7ms、测量 host_span 0.397ms |
 
 完整说明见 [reports/relation_decision_validation.md](reports/relation_decision_validation.md)（英文版见
 [reports/en/relation_decision_validation.md](reports/en/relation_decision_validation.md)）。

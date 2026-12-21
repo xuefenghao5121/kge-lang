@@ -2,6 +2,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <list>
+#include <stdexcept>
+#include <unordered_map>
 #include <utility>
 
 namespace kge::cache {
@@ -105,6 +108,27 @@ struct PlanCacheKeyHash {
   }
 };
 
+inline bool snapshot_supersedes(const PlanCacheKey& cached,
+                                const PlanCacheKey& requested) {
+  if (cached.route.token.id != requested.route.token.id ||
+      cached.weight.token.id != requested.weight.token.id ||
+      cached.kv.token.id != requested.kv.token.id)
+    return false;
+  if (cached.route.token.version != requested.route.token.version ||
+      cached.weight.token.version != requested.weight.token.version ||
+      cached.kv.token.version != requested.kv.token.version)
+    return true;
+  if (cached.route.fingerprint != requested.route.fingerprint ||
+      cached.weight.group_fingerprint != requested.weight.group_fingerprint)
+    return true;
+  if (cached.kv.storage != requested.kv.storage ||
+      cached.kv.rows != requested.kv.rows ||
+      cached.kv.dtype != requested.kv.dtype ||
+      cached.kv.stride != requested.kv.stride)
+    return true;
+  return false;
+}
+
 template <class Value>
 class PlanCache {
  public:
@@ -112,6 +136,10 @@ class PlanCache {
     size_t hits = 0;
     size_t misses = 0;
     size_t invalidations = 0;
+    size_t evictions = 0;
+    size_t oversized = 0;
+    size_t entries = 0;
+    size_t bytes = 0;
   };
 
   struct Lookup {
@@ -120,52 +148,115 @@ class PlanCache {
     bool invalidated = false;
   };
 
-  explicit PlanCache(bool enabled = true) : enabled_(enabled) {}
+  explicit PlanCache(bool enabled = true, size_t max_entries = 8,
+                     size_t max_bytes = 0)
+      : enabled_(enabled), max_entries_(max_entries), max_bytes_(max_bytes) {}
 
   bool enabled() const { return enabled_; }
   void set_enabled(bool enabled) { enabled_ = enabled; }
+  size_t max_entries() const { return max_entries_; }
+  size_t max_bytes() const { return max_bytes_; }
 
   Lookup get(const PlanCacheKey& key) {
     Lookup result;
     if (!enabled_) return result;
-    if (!has_) {
-      ++stats_.misses;
-      return result;
-    }
-    if (key_ == key) {
+    auto it = index_.find(key);
+    if (it != index_.end()) {
+      entries_.splice(entries_.begin(), entries_, it->second);
       ++stats_.hits;
-      result.value = &value_;
+      result.value = &entries_.front().value;
       result.hit = true;
       return result;
     }
-    ++stats_.invalidations;
+    bool invalidated = false;
+    for (auto eit = entries_.begin(); eit != entries_.end();) {
+      if (snapshot_supersedes(eit->key, key)) {
+        bytes_ -= eit->bytes;
+        index_.erase(eit->key);
+        eit = entries_.erase(eit);
+        ++stats_.invalidations;
+        invalidated = true;
+      } else {
+        ++eit;
+      }
+    }
     ++stats_.misses;
-    has_ = false;
-    result.invalidated = true;
+    result.invalidated = invalidated;
+    update_size_stats();
     return result;
   }
 
-  const Value& put(const PlanCacheKey& key, Value&& value) {
-    key_ = key;
-    value_ = std::move(value);
-    has_ = true;
-    return value_;
+  const Value& put(const PlanCacheKey& key, Value&& value, size_t bytes = 0) {
+    if (bytes == 0) bytes = sizeof(Value);
+    auto existing = index_.find(key);
+    if (existing != index_.end()) {
+      bytes_ -= existing->second->bytes;
+      entries_.erase(existing->second);
+      index_.erase(existing);
+    }
+    if (max_bytes_ > 0 && bytes > max_bytes_) {
+      ++stats_.oversized;
+      fallback_ = std::move(value);
+      last_key_ = key;
+      update_size_stats();
+      return fallback_;
+    }
+    while (!entries_.empty() &&
+           ((max_entries_ > 0 && entries_.size() >= max_entries_) ||
+            (max_bytes_ > 0 && bytes_ + bytes > max_bytes_))) {
+      auto last = std::prev(entries_.end());
+      bytes_ -= last->bytes;
+      index_.erase(last->key);
+      entries_.erase(last);
+      ++stats_.evictions;
+    }
+    entries_.push_front(Entry{key, std::move(value), bytes});
+    index_.emplace(key, entries_.begin());
+    bytes_ += bytes;
+    last_key_ = key;
+    update_size_stats();
+    return entries_.front().value;
   }
 
   void clear() {
-    has_ = false;
-    value_ = Value{};
+    entries_.clear();
+    index_.clear();
+    bytes_ = 0;
+    update_size_stats();
   }
 
   const Stats& stats() const { return stats_; }
-  void reset_stats() { stats_ = Stats{}; }
-  const PlanCacheKey& last_key() const { return key_; }
+  void reset_stats() {
+    const size_t entries = stats_.entries;
+    const size_t bytes = stats_.bytes;
+    stats_ = Stats{};
+    stats_.entries = entries;
+    stats_.bytes = bytes;
+  }
+  const PlanCacheKey& last_key() const { return last_key_; }
 
  private:
+  struct Entry {
+    PlanCacheKey key;
+    Value value;
+    size_t bytes = 0;
+  };
+
+  void update_size_stats() {
+    stats_.entries = entries_.size();
+    stats_.bytes = bytes_;
+  }
+
   bool enabled_ = true;
-  bool has_ = false;
-  PlanCacheKey key_;
-  Value value_;
+  size_t max_entries_ = 8;
+  size_t max_bytes_ = 0;
+  std::list<Entry> entries_;
+  std::unordered_map<PlanCacheKey, typename std::list<Entry>::iterator,
+                     PlanCacheKeyHash>
+      index_;
+  size_t bytes_ = 0;
+  PlanCacheKey last_key_;
+  Value fallback_;
   Stats stats_;
 };
 

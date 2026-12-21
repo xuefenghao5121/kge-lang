@@ -420,6 +420,38 @@ static void cache_tests() {
   require(!disabled.get(k1).hit);
   auto& unused = disabled.put(k1, int{1});
   require(unused == 1 && !disabled.get(k1).hit);
+
+  // Multi-entry LRU: entry capacity evicts least recently used.
+  PlanCache<int> lru(true, 2);
+  auto a = k1;
+  a.config_hash = 101;
+  auto b = k1;
+  b.config_hash = 102;
+  auto c = k1;
+  c.config_hash = 103;
+  lru.put(a, int{1});
+  lru.put(b, int{2});
+  require(lru.get(a).hit);  // a becomes MRU, b is LRU
+  lru.put(c, int{3});       // evicts b
+  require(lru.stats().evictions == 1);
+  require(lru.get(b).hit == false);
+  require(lru.get(a).hit && lru.get(c).hit);
+  require(lru.stats().entries == 2);
+
+  // Byte capacity evicts entries until the new entry fits.
+  PlanCache<int> byte_cache(true, 8, 24);
+  byte_cache.put(a, int{1}, 10);
+  byte_cache.put(b, int{2}, 10);
+  require(byte_cache.stats().bytes == 20);
+  byte_cache.put(c, int{3}, 10);  // evicts a
+  require(byte_cache.stats().bytes <= 24 && byte_cache.stats().evictions >= 1);
+  require(!byte_cache.get(a).hit);
+  require(byte_cache.get(b).hit && byte_cache.get(c).hit);
+
+  // Oversized entry is not cached but returns a valid fallback reference.
+  PlanCache<int> small(true, 8, 4);
+  const auto& over = small.put(a, int{99}, 8);
+  require(over == 99 && small.stats().oversized == 1 && !small.get(a).hit);
   const uint64_t h = fnv1a64("abc", 3);
   require(h != 0 && h == fnv1a64("abc", 3) && h != fnv1a64("abd", 3));
 }

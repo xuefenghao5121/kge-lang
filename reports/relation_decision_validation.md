@@ -341,6 +341,35 @@ sample_relations            = 64
 - 16384 W4 相对 W1 约 2.36×，65536 W8 相对 W1 约 3.17×；
 - 标定验证：111 关系通过 `--decision-strategy auto --cost-parallel-fixed-us 0 --cost-parallel-serial-fraction 0` 估算 `serial=3330ns > parallel=832.5ns`，自动选择 `auto_parallel_cost`，校验 `1024/1024`，checksum 与串行一致。
 
+### 5.10 多条目 LRU 计划缓存与 prepared/regular 语义
+
+`PlanCache` 从单条缓存扩展为多条目 LRU：
+
+- 支持 `--plan-cache-entries N`（条目上限）和 `--plan-cache-bytes N`（字节上限）；
+- 条目按最近使用顺序维护，超限时按 LRU 淘汰并统计 `evictions`；
+- 单个 entry 超过字节上限时返回有效临时引用但不缓存，统计 `oversized`；
+- 输出 `entries/bytes/evictions/oversized/max_entries/max_bytes`；
+- snapshot version/fingerprint 变化时清理同一 snapshot identity 的旧条目并计入 `invalidations`；
+- 单元测试覆盖：条目 LRU 淘汰、字节预算淘汰、超大 entry、snapshot 失效、disabled 语义。
+
+新增 `--prepared`（prepared/regular）：
+
+- prepared 模式显式构建 plan cache entry + `ExecutionWorkspace::prepare()` 预分配 output/packed/result，准备耗时单独输出 `prepare_ms`；
+- 测量循环只做 cache lookup + 执行，不包含准备阶段；
+- regular 模式不预分配，执行期按需分配；`--plan-cache` 单独控制缓存；
+- 输出字段：`prepared_mode`、`prepare_ms`、`plan_cache_entries/bytes/max_entries/max_bytes`。
+
+真实 NPU 结果：
+
+| 模式 | 场景 | prepare_ms | plan_ms_total | host_span_ms | cache entries/bytes | 校验/checksum |
+|---|---|---:|---:|---:|---|---|
+| `relation_exec --plan-cache` | 1024 token | 0 | 0.0002 | 0.755 | 1 / 19,472 B | 5120/5120，一致 |
+| `relation_exec --prepared` | 1024 token | 1.10 | 0.0001 | 0.774–0.788 | 1 / 19,472 B | 5120/5120，一致 |
+| `relation_exec --planner decision --prepared` | 1024 token | 0.766 | 0.0045–0.0064 | 0.761–0.824 | 1 / 53,176 B | 5120/5120，一致 |
+| `relation_exec --prepared` | 1M token | 221.70 | 0.0000 | 0.397 | 1 / 16,826,792 B | 1048576/1048576，`1896061428968061850` |
+
+1M prepared 的 `prepare_ms=221.7ms` 包含规划构建与 workspace 预分配（output/packed/result 大缓冲），测量循环中不再承担该开销；`host_pre_npu_ms` 312.54ms 由 pack 主导。
+
 ## 6. 回归与测试
 
 - `test_relation_plan`：mapping、corruption、CPU expert outputs 通过；

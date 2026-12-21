@@ -358,6 +358,15 @@ struct ExecutionWorkspace {
   std::vector<T> output;
   std::vector<T> packed;
   std::vector<T> result;
+
+  void prepare(const ExecutionPlan& plan, size_t width) {
+    if (!width) throw std::invalid_argument("zero width");
+    size_t max_rows = 0;
+    for (const auto& g : plan.groups) max_rows = std::max(max_rows, g.reads.size());
+    output.resize(plan.tokens * width);
+    packed.resize(max_rows * width);
+    result.resize(max_rows * width);
+  }
 };
 
 template<class T, class Compute>
