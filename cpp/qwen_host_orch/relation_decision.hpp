@@ -54,12 +54,15 @@ struct KVKey {
   bool associative = true;
   bool commutative = true;
   bool deterministic = true;
+  uint64_t snapshot_id = 0;
+  uint64_t snapshot_version = 0;
 
   bool operator==(const KVKey& o) const {
     return storage == o.storage && rows == o.rows && width == o.width &&
            row_bytes == o.row_bytes && dtype == o.dtype && stride == o.stride &&
            reducer == o.reducer && associative == o.associative &&
-           commutative == o.commutative && deterministic == o.deterministic;
+           commutative == o.commutative && deterministic == o.deterministic &&
+           snapshot_id == o.snapshot_id && snapshot_version == o.snapshot_version;
   }
   bool operator<(const KVKey& o) const {
     if (storage != o.storage) return storage < o.storage;
@@ -71,7 +74,9 @@ struct KVKey {
     if (reducer != o.reducer) return reducer < o.reducer;
     if (associative != o.associative) return associative < o.associative;
     if (commutative != o.commutative) return commutative < o.commutative;
-    return deterministic < o.deterministic;
+    if (deterministic != o.deterministic) return deterministic < o.deterministic;
+    if (snapshot_id != o.snapshot_id) return snapshot_id < o.snapshot_id;
+    return snapshot_version < o.snapshot_version;
   }
 };
 
@@ -266,6 +271,8 @@ struct KVKeyHash {
     hash_mix(h, static_cast<size_t>(k.associative));
     hash_mix(h, static_cast<size_t>(k.commutative));
     hash_mix(h, static_cast<size_t>(k.deterministic));
+    hash_mix(h, static_cast<size_t>(k.snapshot_id));
+    hash_mix(h, static_cast<size_t>(k.snapshot_version));
     return h;
   }
 };
@@ -1489,6 +1496,8 @@ inline std::string explain_decision(const DecisionPlan& plan) {
        << " op=" << g.key.op;
     if (g.key.kind == Kind::Dense)
       os << " expert=" << (g.key.weight.storage > 0 ? g.key.weight.storage - 1 : 0);
+    else
+      os << " kv_snapshot=" << g.key.kv.snapshot_id << ":" << g.key.kv.snapshot_version;
     os << " rows=" << g.rows << " read_rows=" << g.read_rows
        << " members=" << g.members.size() << " reason=" << group_reason_name(g.reason) << "\n";
   }

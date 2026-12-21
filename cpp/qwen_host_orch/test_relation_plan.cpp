@@ -37,6 +37,23 @@ static void mapping_tests() {
     std::copy_n(x, n, y);
   }, stats);
   require(input == result && trace == std::vector<int>{1, 3, 0, 2});
+  {
+    ExecutionStats ws_stats;
+    ExecutionWorkspace<int> workspace;
+    const auto& ws_out = execute_with_workspace(plan, input, 1,
+        [&](int e, size_t n, const int* x, int* y) {
+          (void)e;
+          std::copy_n(x, n, y);
+        }, ws_stats, workspace);
+    require(ws_out == input);
+    const size_t cap = workspace.packed.capacity();
+    const auto& ws_out2 = execute_with_workspace(plan, input, 1,
+        [&](int e, size_t n, const int* x, int* y) {
+          (void)e;
+          std::copy_n(x, n, y);
+        }, ws_stats, workspace);
+    require(ws_out2 == input && workspace.packed.capacity() >= cap);
+  }
   auto swapped = plan_relations({4}, {0, 1, 1, 0}, 3, 4);
   require(swapped.groups[0].reads == std::vector<size_t>{0, 3});
   rejects([&] { check_mapping(swapped, route, 3, 0); });

@@ -228,6 +228,40 @@ Real-NPU results (1024 tokens, accumulated/average over 5 iters × 2 reps):
 
 Snapshot invalidation semantics are covered by `test_relation_decision.cpp`: changing route/weight/kv version or metadata triggers `invalidated` and rebuild; `PlanCache` tracks hits/misses/invalidations.
 
+### 5.6 Online Planner Plan Cache, KV Snapshot, and Workspace Buffer Reuse
+
+- `--plan-cache` now covers `relation_exec/grouped_exec` online planner paths: it caches
+  `ExecutionPlan + PlanStats` keyed by route/weight/kv snapshots, mode, experts, chunk and row_limit;
+  a hit skips `Planner::build()`, and phase timings are accumulated only on rebuild;
+- `KVKey` now carries `snapshot_id/snapshot_version`; identical KV indices under different snapshot
+  versions are isolated into different union classes;
+- `relation_plan.hpp` adds `ExecutionWorkspace<T>` / `execute_with_workspace()` so `output/packed/result`
+  buffers are reused across iterations/repetitions; the old `execute()` API remains compatible.
+
+Real-NPU results (1024 tokens, 2 reps × 5 iters):
+
+| Mode | row_limit | no-cache plan (ms) | cached plan (ms) | no-cache host_pre_npu (ms) | cached host_pre_npu (ms) | Validation |
+|---|---:|---:|---:|---:|---:|---|
+| `relation_exec` | 0 | 0.0584 | **0.0002** | 1.2109 | **1.0913** | 5120/5120 |
+| `relation_exec` | 128 | 0.0656 | **0.0001** | 1.1672 | **1.0510** | 5120/5120 |
+| `grouped_exec` | 0 | 0.0501 | **0.0002** | 1.2401 | **1.1116** | 5120/5120 |
+| `grouped_exec` | 128 | 0.0521 | **0.0001** | 1.1450 | 1.1432 | 5120/5120 |
+| `relation_exec --planner decision` | 0 | 0.0805 | **0.0017** | 1.4915 | **1.1679** | 5120/5120 |
+
+(Cache runs report total `hits=10, misses=1`, with the miss from warmup; checksums match no-cache runs.)
+
+1M long workload `relation_exec` (single sample):
+
+| Metric | No cache | `--plan-cache` |
+|---|---:|---:|
+| plan_ms_total | 7.1121 | **0.0000** |
+| pack_ms | 315.47 | 318.01 |
+| host_pre_npu_ms | 322.58 | **318.01** |
+| host_span_ms | 7.548 | **0.383** |
+| Validation / checksum | 1048576/1048576, `1896061428968061850` | identical |
+
+With workspace buffer reuse, long-workload packing no longer reallocates large `packed/result` buffers per group; current `pack_ms` is about 315–318 ms, so after a plan-cache hit `host_pre_npu_ms` is dominated by data movement.
+
 ## 6. Regression and Tests
 
 - `test_relation_plan`: mapping, corruption, and CPU expert output checks pass;

@@ -216,6 +216,21 @@ static void kv_tests() {
   auto explain = explain_decision(plan);
   require(explain.find("kv_shared") != std::string::npos &&
           explain.find("timing") != std::string::npos);
+  auto snap_a = rels;
+  auto snap_b = rels;
+  for (auto& r : snap_a) r.kv.snapshot_version = 1;
+  for (auto& r : snap_b) r.kv.snapshot_version = 2;
+  snap_a.insert(snap_a.end(), snap_b.begin(), snap_b.end());
+  for (size_t i = 0; i < snap_a.size(); ++i) {
+    snap_a[i].id = i + 1;
+    snap_a[i].output_id = 2000 + i;
+  }
+  auto snap_plan = decide(snap_a, opt);
+  verify_plan(snap_a, snap_plan, opt);
+  require(snap_plan.stats.kv_shared_groups == 2);
+  require(snap_plan.groups.size() == 2);
+  require(snap_plan.groups[0].key.kv.snapshot_version !=
+          snap_plan.groups[1].key.kv.snapshot_version);
 
   rels.clear();
   for (size_t i = 1; i <= 4; ++i) rels.push_back(kv_rel(i, k, range_indices(0, 512)));

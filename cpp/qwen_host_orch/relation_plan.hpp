@@ -326,33 +326,55 @@ struct ExecutionStats {
 };
 
 // The callback must finish all reads/writes before returning (including async device work).
+template <class T>
+struct ExecutionWorkspace {
+  std::vector<T> output;
+  std::vector<T> packed;
+  std::vector<T> result;
+};
+
 template<class T, class Compute>
-std::vector<T> execute(const ExecutionPlan& plan, const std::vector<T>& input,
-                       size_t width, Compute compute, ExecutionStats& stats) {
+const std::vector<T>& execute_with_workspace(const ExecutionPlan& plan,
+                                             const std::vector<T>& input,
+                                             size_t width, Compute compute,
+                                             ExecutionStats& stats,
+                                             ExecutionWorkspace<T>& workspace) {
   if (!width || input.size() % width || input.size() / width != plan.tokens)
     throw std::invalid_argument("bad input buffer");
-  std::vector<T> output(input.size());
+  workspace.output.resize(input.size());
   for (const auto& g : plan.groups) {
     auto t = clock_ns();
     const size_t n = g.reads.size();
-    if (!n || n > plan.tokens || n != g.writes.size()) throw std::invalid_argument("bad group size");
-    std::vector<T> packed(n * width), result(n * width);
+    if (!n || n > plan.tokens || n != g.writes.size())
+      throw std::invalid_argument("bad group size");
+    workspace.packed.resize(n * width);
+    workspace.result.resize(n * width);
     for (size_t i = 0; i < n; ++i) {
       if (g.reads[i] >= plan.tokens || g.writes[i] >= plan.tokens)
         throw std::invalid_argument("out of range token");
-      std::copy_n(input.data() + g.reads[i] * width, width, packed.data() + i * width);
+      std::copy_n(input.data() + g.reads[i] * width, width,
+                  workspace.packed.data() + i * width);
     }
     stats.pack_ns += clock_ns() - t;
     stats.peak_row_bytes = std::max(stats.peak_row_bytes, 2 * n * width * sizeof(T));
     stats.rows += n;
     ++stats.submissions;
-    compute(g.expert, n, packed.data(), result.data());
+    compute(g.expert, n, workspace.packed.data(), workspace.result.data());
     t = clock_ns();
     for (size_t i = 0; i < n; ++i)
-      std::copy_n(result.data() + i * width, width, output.data() + g.writes[i] * width);
+      std::copy_n(workspace.result.data() + i * width, width,
+                  workspace.output.data() + g.writes[i] * width);
     stats.scatter_ns += clock_ns() - t;
   }
-  return output;
+  return workspace.output;
+}
+
+template<class T, class Compute>
+std::vector<T> execute(const ExecutionPlan& plan, const std::vector<T>& input,
+                       size_t width, Compute compute, ExecutionStats& stats) {
+  ExecutionWorkspace<T> workspace;
+  (void)execute_with_workspace(plan, input, width, compute, stats, workspace);
+  return std::move(workspace.output);
 }
 
 }  // namespace kge::moe

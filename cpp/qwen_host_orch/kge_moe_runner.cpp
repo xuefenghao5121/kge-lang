@@ -625,11 +625,34 @@ ValResult validate_tokens(const WorkloadData& w, const std::vector<uint16_t>& ou
   return vr;
 }
 
+struct CachedOnlinePlan {
+  kge::moe::ExecutionPlan plan;
+  kge::moe::PlanStats stats;
+};
+
+kge::cache::PlanCacheKey make_online_cache_key(const WorkloadData& w, const std::string& mode,
+                                                i64 row_limit, int experts, i64 chunk) {
+  kge::cache::PlanCacheKey key;
+  key.route = w.route_snapshot;
+  key.weight = w.weight_snapshot;
+  key.kv = w.kv_snapshot;
+  key.row_limit = static_cast<size_t>(row_limit);
+  uint64_t h = 1469598103934665603ULL;
+  kge::cache::hash_mix(h, mode == "relation_exec" ? 1 : 0);
+  kge::cache::hash_mix(h, static_cast<uint64_t>(experts));
+  kge::cache::hash_mix(h, static_cast<uint64_t>(chunk));
+  kge::cache::hash_mix(h, static_cast<uint64_t>(row_limit));
+  key.config_hash = h;
+  return key;
+}
+
 int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
                i64 row_limit, int repeat, int iters, double tol, const std::string& json_out,
-               const std::string& policy, int planner_threads, size_t min_tokens) {
+               const std::string& policy, int planner_threads, size_t min_tokens,
+               bool plan_cache) {
   kge::moe::Planner planner(mode == "relation_exec", policy, planner_threads);
   const kge::moe::Limits limits{w.E, static_cast<size_t>(w.chunk_size), static_cast<size_t>(row_limit), min_tokens};
+  kge::cache::PlanCache<CachedOnlinePlan> cache(plan_cache);
   std::ofstream json;
   if (!json_out.empty()) {
     json.open(json_out);
@@ -637,10 +660,13 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
     json << "[\n";
   }
   int failed = 0;
+  kge::moe::ExecutionWorkspace<uint16_t> workspace;
   for (int rep = -1; rep < repeat; ++rep) {
     kge::moe::ExecutionStats stats;
     kge::moe::PlanStats totals;
     i64 plan_ns = 0, h2d_ns = 0, d2h_ns = 0, launch_ns = 0, sync_ns = 0, wall_ns = 0;
+    i64 cache_lookup_ns = 0;
+    size_t cache_hits = 0, cache_misses = 0, cache_invalidations = 0;
     size_t relations = 0;
     double max_error = 0;
     u64 checksum = 0;
@@ -664,20 +690,47 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
     };
     for (int it = 0; it < (rep < 0 ? 1 : iters); ++it) {
       kge::moe::PlanStats step;
+      CachedOnlinePlan local_hold;
+      const CachedOnlinePlan* cp = nullptr;
+      const auto cache_key = make_online_cache_key(w, mode, row_limit, w.E, w.chunk_size);
+      kge::cache::PlanCache<CachedOnlinePlan>::Lookup lookup;
+      const auto cache_t0 = now_ns();
+      if (plan_cache) lookup = cache.get(cache_key);
+      const auto cache_t1 = now_ns();
+      cache_lookup_ns += cache_t1 - cache_t0;
+      bool built_here = false;
       const auto start = now_ns();
-      auto plan = planner.build(w.req_lengths, w.route, limits, step);
+      if (lookup.hit) {
+        cp = lookup.value;
+        ++cache_hits;
+      } else {
+        built_here = true;
+        if (plan_cache) {
+          ++cache_misses;
+          if (lookup.invalidated) ++cache_invalidations;
+        }
+        local_hold.plan = planner.build(w.req_lengths, w.route, limits, local_hold.stats);
+        if (plan_cache) {
+          cp = &cache.put(cache_key, std::move(local_hold));
+        } else {
+          cp = &local_hold;
+        }
+      }
       plan_ns += now_ns() - start;
-      relations = plan.relations;
-      auto output = kge::moe::execute(plan, w.input, w.K, compute, stats);
+      relations = cp->plan.relations;
+      const auto& output =
+          kge::moe::execute_with_workspace(cp->plan, w.input, w.K, compute, stats, workspace);
       wall_ns += now_ns() - start;
-      totals.reason = step.reason;
-      totals.tasks += step.tasks;
-      totals.workers = std::max(totals.workers, step.workers);
-      totals.local_ns += step.local_ns;
-      totals.prefix_ns += step.prefix_ns;
-      totals.fill_ns += step.fill_ns;
-      totals.mapping_ns += step.mapping_ns;
-      totals.members_ns += step.members_ns;
+      totals.reason = cp->stats.reason;
+      totals.workers = std::max(totals.workers, cp->stats.workers);
+      if (built_here) {
+        totals.tasks += cp->stats.tasks;
+        totals.local_ns += cp->stats.local_ns;
+        totals.prefix_ns += cp->stats.prefix_ns;
+        totals.fill_ns += cp->stats.fill_ns;
+        totals.mapping_ns += cp->stats.mapping_ns;
+        totals.members_ns += cp->stats.members_ns;
+      }
       auto vr = validate_tokens(w, output, tol);
       valid += vr.ok;
       max_error = std::max(max_error, vr.max_abs_err);
@@ -707,6 +760,17 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
         << ",\"sync_wait_ms\":" << sync_ns / 1e6 << ",\"d2h_ms\":" << d2h_ns / 1e6
         << ",\"scatter_ms\":" << stats.scatter_ns / 1e6 << ",\"e2e_ms\":" << wall_ns / 1e6
         << ",\"throughput_useful_tok_s\":" << stats.rows * 1e9 / wall_ns
+        << ",\"plan_cache_enabled\":" << (plan_cache ? 1 : 0)
+        << ",\"plan_cache_hits\":" << cache_hits
+        << ",\"plan_cache_misses\":" << cache_misses
+        << ",\"plan_cache_invalidations\":" << cache_invalidations
+        << ",\"plan_cache_total_hits\":" << cache.stats().hits
+        << ",\"plan_cache_total_misses\":" << cache.stats().misses
+        << ",\"plan_cache_total_invalidations\":" << cache.stats().invalidations
+        << ",\"plan_cache_lookup_ms\":" << cache_lookup_ns / 1e6
+        << ",\"route_snapshot_version\":" << w.route_snapshot.token.version
+        << ",\"weight_snapshot_version\":" << w.weight_snapshot.token.version
+        << ",\"kv_snapshot_version\":" << w.kv_snapshot.token.version
         << ",\"validation_total\":" << w.total * iters << ",\"validation_ok\":" << valid
         << ",\"max_abs_err\":" << max_error << ",\"checksum\":\"" << checksum << "\"}";
     std::cout << row.str() << std::endl;
@@ -861,6 +925,7 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
   int failed = 0;
   bool verified = false;
   bool explained = false;
+  kge::moe::ExecutionWorkspace<uint16_t> workspace;
   for (int rep = -1; rep < repeat; ++rep) {
     kge::moe::ExecutionStats stats;
     i64 plan_ns = 0, select_ns = 0, decide_ns = 0, group_plan_ns = 0;
@@ -957,7 +1022,8 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
       decision_fb_non_assoc += dplan.stats.fallback_non_associative;
       decision_fb_non_det += dplan.stats.fallback_non_deterministic;
       decision_imbalance = std::max(decision_imbalance, dplan.stats.load_imbalance);
-      auto output = kge::moe::execute(cp->execution, w.input, w.K, compute, stats);
+      const auto& output =
+          kge::moe::execute_with_workspace(cp->execution, w.input, w.K, compute, stats, workspace);
       wall_ns += now_ns() - start;
       auto vr = validate_tokens(w, output, tol);
       valid += vr.ok;
@@ -1134,7 +1200,7 @@ int main(int argc, char** argv) {
                        ? run_decision(w, ctx, mode, row_limit, repeat, iters, tol, json_out,
                                       planner_threads, explain, plan_cache)
                        : run_online(w, ctx, mode, row_limit, repeat, iters, tol, json_out, policy,
-                                    planner_threads, min_tokens);
+                                    planner_threads, min_tokens, plan_cache);
       cleanup(ctx);
       aclFinalize();
       return status;

@@ -214,6 +214,36 @@ group[0] kind=dense op=0 expert=0 rows=55 read_rows=55 members=23 reason=merged
 
 快照失效语义由 `test_relation_decision.cpp` 覆盖：route/weight/kv 任一 version/元数据变化都会触发 `invalidated` 并重建；`PlanCache` 统计 hits/misses/invalidations。
 
+### 5.6 在线 planner 计划缓存、KV snapshot 与 workspace buffer 复用
+
+- `--plan-cache` 已扩展到 `relation_exec/grouped_exec` 在线 planner 路径：缓存 `ExecutionPlan + PlanStats`，key 包含 route/weight/kv snapshot、mode、experts、chunk、row_limit；命中时跳过 `Planner::build()`，阶段耗时只在重建时累计；
+- `KVKey` 增加 `snapshot_id/snapshot_version`，同一 KV 索引但不同快照版本不会被合并到同一 union class；
+- `relation_plan.hpp` 新增 `ExecutionWorkspace<T>` / `execute_with_workspace()`：`output/packed/result` 缓冲跨迭代/重复复用，旧 `execute()` API 保持兼容。
+
+真实 NPU 结果（1024 token，2 reps × 5 iters）：
+
+| 模式 | row_limit | 无缓存 plan (ms) | 缓存 plan (ms) | 无缓存 host_pre_npu (ms) | 缓存 host_pre_npu (ms) | 校验 |
+|---|---:|---:|---:|---:|---:|---|
+| `relation_exec` | 0 | 0.0584 | **0.0002** | 1.2109 | **1.0913** | 5120/5120 |
+| `relation_exec` | 128 | 0.0656 | **0.0001** | 1.1672 | **1.0510** | 5120/5120 |
+| `grouped_exec` | 0 | 0.0501 | **0.0002** | 1.2401 | **1.1116** | 5120/5120 |
+| `grouped_exec` | 128 | 0.0521 | **0.0001** | 1.1450 | 1.1432 | 5120/5120 |
+| `relation_exec --planner decision` | 0 | 0.0805 | **0.0017** | 1.4915 | **1.1679** | 5120/5120 |
+
+（缓存列总计 `hits=10, misses=1`，miss 来自 warmup；checksum 均与无缓存一致。）
+
+1M 长负载 `relation_exec`（单次）：
+
+| 指标 | 无缓存 | `--plan-cache` |
+|---|---:|---:|
+| plan_ms_total | 7.1121 | **0.0000** |
+| pack_ms | 315.47 | 318.01 |
+| host_pre_npu_ms | 322.58 | **318.01** |
+| host_span_ms | 7.548 | **0.383** |
+| 校验 / checksum | 1048576/1048576, `1896061428968061850` | 一致 |
+
+workspace buffer 复用后长负载 pack 阶段不再每个 group 重新分配大 `packed/result` 缓冲；当前长负载 `pack_ms` 约 315–318ms，规划缓存命中后 `host_pre_npu_ms` 主要由数据搬运主导。
+
 ## 6. 回归与测试
 
 - `test_relation_plan`：mapping、corruption、CPU expert outputs 通过；
