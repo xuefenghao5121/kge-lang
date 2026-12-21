@@ -191,6 +191,29 @@ group[0] kind=dense op=0 expert=0 rows=55 read_rows=55 members=23 reason=merged
 - `DecisionStats` 输出 `classify_ns/group_ns/merged_groups/fallback_*/load_imbalance`，runner JSON 对应输出 `decision_classify_ms/decision_group_ms/decision_merged_groups/decision_kv_*_groups/decision_fallback_*/decision_load_imbalance`；
 - Dense 并行分片按 `1 + rows/8` 估算代价做连续区间划分，保持原有关系顺序和 determinism。
 
+### 5.5 快照令牌与计划缓存复用
+
+新增 `plan_cache.hpp` 与 runner `--plan-cache`：
+
+- 生成 `RouteSnapshot/WeightSnapshot/KvSnapshot`（id/version + 路由、形状、权重组分指纹）；
+- `PlanCacheKey = (route/weight/kv snapshot, row_limit, config_hash)`；
+- 缓存内容为 `DecisionWorkload + DecisionPlan + ExecutionPlan`，命中时跳过 select/decide/group_plan；
+- 快照版本/边界/指纹变化时显式失效并重建，命中/未命中/失效分别统计；
+- 输出字段：`plan_cache_enabled/hits/misses/invalidations/total_*/lookup_ms`，以及 snapshot version。
+
+真实 NPU 结果（1024 token，5 iters × 2 reps 累计/平均口径）：
+
+| row_limit | 模式 | plan p50 (ms) | host_span (ms) | cache hits/misses(total) | 校验 |
+|---:|---|---:|---:|---|---|
+| 0 | 无缓存 | 0.084–0.095 | 0.862–0.885 | - | 5120/5120 |
+| 0 | `--plan-cache` | **0.0024–0.0030** | **0.779** | 5/1（总计 10/1） | 5120/5120 |
+| 128 | 无缓存 | 0.102–0.104 | 2.076–2.320 | - | 5120/5120 |
+| 128 | `--plan-cache` | **0.0025–0.0031** | **1.908–1.918** | 5/1（总计 10/1） | 5120/5120 |
+
+1M 长负载（单次采样）：无缓存 plan **4.943 ms**，缓存命中 plan **0.0006 ms**；host_span **5.344→0.409 ms**；`host_pre_npu_ms` 从 526.88→524.78 ms（pack 占主导）；校验 `1048576/1048576`，checksum 一致 `1896061428968061850`。
+
+快照失效语义由 `test_relation_decision.cpp` 覆盖：route/weight/kv 任一 version/元数据变化都会触发 `invalidated` 并重建；`PlanCache` 统计 hits/misses/invalidations。
+
 ## 6. 回归与测试
 
 - `test_relation_plan`：mapping、corruption、CPU expert outputs 通过；

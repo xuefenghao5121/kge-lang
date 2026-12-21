@@ -1,4 +1,5 @@
 #include "relation_decision.hpp"
+#include "plan_cache.hpp"
 
 #include <chrono>
 #include <iostream>
@@ -354,6 +355,53 @@ static void require_same_plan(const DecisionPlan& a, const DecisionPlan& b) {
           a.stats.weight_reuses == b.stats.weight_reuses);
 }
 
+static kge::cache::PlanCacheKey make_cache_key(uint64_t rv, uint64_t wv,
+                                               uint64_t kv) {
+  kge::cache::PlanCacheKey k;
+  k.row_limit = 0;
+  k.config_hash = 7;
+  k.route.token = {1, rv};
+  k.route.tokens = 1024;
+  k.route.requests = 32;
+  k.route.chunk = 2048;
+  k.route.fingerprint = 0x1111;
+  k.weight.token = {1, wv};
+  k.weight.experts = 4;
+  k.weight.K = 1536;
+  k.weight.N = 2240;
+  k.weight.group_fingerprint = 0x2222;
+  k.kv.token = {0, kv};
+  return k;
+}
+
+static void cache_tests() {
+  using namespace kge::cache;
+  PlanCache<int> cache(true);
+  auto k1 = make_cache_key(1, 1, 0);
+  require(!cache.get(k1).hit);
+  auto& stored = cache.put(k1, int{42});
+  require(stored == 42);
+  auto hit = cache.get(k1);
+  require(hit.hit && hit.value && *hit.value == 42);
+  auto k2 = make_cache_key(2, 1, 0);
+  auto invalid = cache.get(k2);
+  require(!invalid.hit && invalid.invalidated);
+  require(cache.stats().hits == 1 && cache.stats().misses == 2 &&
+          cache.stats().invalidations == 1);
+  cache.put(k2, int{7});
+  auto weight_changed = make_cache_key(2, 9, 0);
+  require(!cache.get(weight_changed).hit);
+  cache.put(weight_changed, int{8});
+  auto kv_changed = make_cache_key(2, 9, 3);
+  require(!cache.get(kv_changed).hit);
+  PlanCache<int> disabled(false);
+  require(!disabled.get(k1).hit);
+  auto& unused = disabled.put(k1, int{1});
+  require(unused == 1 && !disabled.get(k1).hit);
+  const uint64_t h = fnv1a64("abc", 3);
+  require(h != 0 && h == fnv1a64("abc", 3) && h != fnv1a64("abd", 3));
+}
+
 static void parallel_tests() {
   Options serial;
   for (size_t rl : {size_t{0}, size_t{128}}) {
@@ -473,7 +521,8 @@ int main() try {
   dependency_tests();
   fault_tests();
   parallel_tests();
-  std::cout << "PASS: relation merge, weight sharing, kv union, scheduling, coverage, parallel\n";
+  cache_tests();
+  std::cout << "PASS: relation merge, weight sharing, kv union, scheduling, coverage, parallel, plan cache\n";
   bench();
   return 0;
 } catch (const std::exception& e) {

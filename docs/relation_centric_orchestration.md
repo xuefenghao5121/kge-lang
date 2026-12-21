@@ -73,6 +73,7 @@
 - `relation_exec` Host 路径优化后：1M 长负载 plan 8.293ms vs grouped 8.309ms；共享权重 4 专家经 `relation_exec --planner decision` 合并为 1 组，Host span 0.858–0.918→0.329–0.350ms（约 2.6×）。
 - `relation_exec --planner parallel`（1M 长负载）：W1→W8 plan 6.053→2.420ms（2.50×）、host_span 6.453→2.821ms；统一输出 `select_ms/decision_ms/group_plan_ms/host_pre_npu_ms`，checksum 一致。
 - 关系级并行决策（TIGA 回退修复后）：16384 关系 W1→W4 399.3→253.8us（1.57×）；65536 关系 W1→W8 2294.1→627.8us（3.65×）；`--explain` 输出组原因/fallback/pass 耗时。
+- 快照令牌 + 计划缓存：`--plan-cache` 基于 route/weight/kv 快照与配置哈希复用 `DecisionWorkload/DecisionPlan/ExecutionPlan`；1M 长负载 plan 4.943→0.0006ms、host_span 5.344→0.409ms，快照变化显式失效重建。
 
 注：同构 dense decode 已标记为回退 batching 场景（OneRec 上两级方案 286.9 vs batching 283.4 tok/s），
 不作为关系编排优势证据。

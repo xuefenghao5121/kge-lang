@@ -40,6 +40,7 @@
 | KV 决策（NPU Host） | 512 条完全相同关系读取行 131072→256，plan 0.63ms；不相交回退 direct，plan 1.19ms |
 | 关系并行 `relation_exec`（1M token） | W1→W8：plan 6.053→2.420ms（2.50×），host_span 6.453→2.821ms；checksum 一致；grouped parallel W8 2.123ms |
 | 关系级并行决策（16384/65536 关系） | 16384 关系 W1 399.3→W4 253.8us（1.57×）；65536 关系 W1 2294.1→W8 627.8us（3.65×） |
+| 快照令牌 + 计划缓存（`--plan-cache`） | 1024 token plan 0.084–0.104→0.0024–0.0031ms；1M plan 4.943→0.0006ms，host_span 5.344→0.409ms；校验/checksum 一致 |
 
 完整说明见 [reports/relation_decision_validation.md](reports/relation_decision_validation.md)（英文版见
 [reports/en/relation_decision_validation.md](reports/en/relation_decision_validation.md)）。

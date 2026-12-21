@@ -205,6 +205,29 @@ group[0] kind=dense op=0 expert=0 rows=55 read_rows=55 members=23 reason=merged
 - `DecisionStats` reports `classify_ns/group_ns/merged_groups/fallback_*/load_imbalance`, and runner JSON emits corresponding `decision_classify_ms/decision_group_ms/decision_merged_groups/decision_kv_*_groups/decision_fallback_*/decision_load_imbalance`;
 - Dense parallel sharding partitions contiguous ranges by an estimated cost `1 + rows/8`, preserving relation order and determinism.
 
+### 5.5 Snapshot Tokens and Plan Cache Reuse
+
+Added `plan_cache.hpp` and runner `--plan-cache`:
+
+- Build `RouteSnapshot/WeightSnapshot/KvSnapshot` (id/version plus route/shape/weight-group fingerprints);
+- `PlanCacheKey = (route/weight/kv snapshots, row_limit, config_hash)`;
+- Cache value is `DecisionWorkload + DecisionPlan + ExecutionPlan`; a hit skips select/decide/group_plan;
+- Snapshot version/metadata/fingerprint changes explicitly invalidate and rebuild; hits/misses/invalidations are reported separately;
+- Output fields: `plan_cache_enabled/hits/misses/invalidations/total_*/lookup_ms` and snapshot versions.
+
+Real-NPU results (1024 tokens, accumulated/average over 5 iters × 2 reps):
+
+| row_limit | Mode | plan p50 (ms) | host_span (ms) | cache hits/misses (total) | Validation |
+|---:|---|---:|---:|---|---|
+| 0 | no cache | 0.084–0.095 | 0.862–0.885 | - | 5120/5120 |
+| 0 | `--plan-cache` | **0.0024–0.0030** | **0.779** | 5/1 (total 10/1) | 5120/5120 |
+| 128 | no cache | 0.102–0.104 | 2.076–2.320 | - | 5120/5120 |
+| 128 | `--plan-cache` | **0.0025–0.0031** | **1.908–1.918** | 5/1 (total 10/1) | 5120/5120 |
+
+1M long workload (single sample): no-cache plan **4.943 ms**, cache-hit plan **0.0006 ms**; host_span **5.344→0.409 ms**; `host_pre_npu_ms` 526.88→524.78 ms (pack dominates); validation `1048576/1048576`, identical checksum `1896061428968061850`.
+
+Snapshot invalidation semantics are covered by `test_relation_decision.cpp`: changing route/weight/kv version or metadata triggers `invalidated` and rebuild; `PlanCache` tracks hits/misses/invalidations.
+
 ## 6. Regression and Tests
 
 - `test_relation_plan`: mapping, corruption, and CPU expert output checks pass;

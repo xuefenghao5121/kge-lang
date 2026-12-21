@@ -5,6 +5,7 @@
 #include "aclnn_mul.h"
 #include "parallel_plan.hpp"
 #include "relation_decision.hpp"
+#include "plan_cache.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -94,6 +95,9 @@ struct WorkloadData {
   int64_t chunk_size = (i64(1) << 30);
   std::vector<int32_t> desc;  // [num_relations, desc_topk]
   std::vector<int> weight_group;  // leader expert id per expert
+  kge::cache::RouteSnapshot route_snapshot;
+  kge::cache::WeightSnapshot weight_snapshot;
+  kge::cache::KvSnapshot kv_snapshot;
 };
 
 WorkloadData load_workload(const std::string& dir, int E, i64 K, i64 NE, bool online) {
@@ -160,6 +164,32 @@ WorkloadData load_workload(const std::string& dir, int E, i64 K, i64 NE, bool on
           throw std::runtime_error("weight group leader must reference itself");
       }
     }
+  }
+  {
+    uint64_t route_version = 1, weight_version = 1, kv_version = 0;
+    std::ifstream sv(dir + "/snapshot_version.txt");
+    if (sv) {
+      if (!(sv >> route_version >> weight_version >> kv_version))
+        throw std::runtime_error("bad snapshot_version.txt");
+    }
+    uint64_t route_fp = kge::cache::fnv1a64(
+        d.req_lengths.data(), d.req_lengths.size() * sizeof(i64));
+    route_fp = kge::cache::fnv1a64(
+        d.route.data(), d.route.size() * sizeof(int32_t), route_fp);
+    route_fp = kge::cache::fnv1a64(&d.chunk_size, sizeof(d.chunk_size), route_fp);
+    route_fp = kge::cache::fnv1a64(&E, sizeof(E), route_fp);
+    uint64_t weight_fp = kge::cache::fnv1a64(
+        d.weight_group.data(), d.weight_group.size() * sizeof(int));
+    weight_fp = kge::cache::fnv1a64(&K, sizeof(K), weight_fp);
+    weight_fp = kge::cache::fnv1a64(&NE, sizeof(NE), weight_fp);
+    weight_fp = kge::cache::fnv1a64(&E, sizeof(E), weight_fp);
+    d.route_snapshot = kge::cache::RouteSnapshot{
+        kge::cache::SnapshotToken{1, route_version}, static_cast<size_t>(d.total),
+        d.req_lengths.size(), static_cast<size_t>(d.chunk_size), route_fp};
+    d.weight_snapshot = kge::cache::WeightSnapshot{
+        kge::cache::SnapshotToken{1, weight_version}, E, K, NE, weight_fp};
+    d.kv_snapshot = kge::cache::KvSnapshot{
+        kge::cache::SnapshotToken{0, kv_version}, 0, 0, 0, 0};
   }
 
   if (!online) {
@@ -785,9 +815,34 @@ kge::moe::ExecutionPlan to_execution_plan(const kge::decision::DecisionPlan& dp,
   return ep;
 }
 
+struct CachedDecisionPlan {
+  DecisionWorkload workload;
+  kge::decision::DecisionPlan decision;
+  kge::moe::ExecutionPlan execution;
+};
+
+kge::cache::PlanCacheKey make_decision_cache_key(const WorkloadData& w, i64 row_limit,
+                                                  const kge::decision::Options& opt) {
+  kge::cache::PlanCacheKey key;
+  key.route = w.route_snapshot;
+  key.weight = w.weight_snapshot;
+  key.kv = w.kv_snapshot;
+  key.row_limit = static_cast<size_t>(row_limit);
+  uint64_t h = 1469598103934665603ULL;
+  kge::cache::hash_mix(h, static_cast<uint64_t>(row_limit));
+  kge::cache::hash_mix(h, static_cast<uint64_t>(opt.min_kv_rows));
+  kge::cache::hash_mix(h, static_cast<uint64_t>(opt.shared_budget));
+  uint64_t overlap_bits = 0;
+  std::memcpy(&overlap_bits, &opt.min_overlap, sizeof(overlap_bits));
+  kge::cache::hash_mix(h, overlap_bits);
+  key.config_hash = h;
+  return key;
+}
+
 int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_label,
                  i64 row_limit, int repeat, int iters, double tol,
-                 const std::string& json_out, int planner_threads, bool explain) {
+                 const std::string& json_out, int planner_threads, bool explain,
+                 bool plan_cache) {
   kge::decision::Options opt;
   opt.row_limit = static_cast<size_t>(row_limit);
   opt.workers = planner_threads;
@@ -796,6 +851,7 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
     planner_pool = std::make_unique<kge::moe::ThreadPool>(planner_threads);
     opt.pool = planner_pool.get();
   }
+  kge::cache::PlanCache<CachedDecisionPlan> cache(plan_cache);
   std::ofstream json;
   if (!json_out.empty()) {
     json.open(json_out);
@@ -815,6 +871,8 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
     size_t decision_merged = 0, decision_kv_shared = 0, decision_kv_direct = 0;
     size_t decision_fb_small = 0, decision_fb_budget = 0, decision_fb_low_overlap = 0;
     size_t decision_fb_non_assoc = 0, decision_fb_non_det = 0, decision_imbalance = 0;
+    size_t cache_hits = 0, cache_misses = 0, cache_invalidations = 0;
+    i64 cache_lookup_ns = 0;
     double max_error = 0;
     u64 checksum = 0;
     i64 valid = 0;
@@ -837,30 +895,59 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
     };
     for (int it = 0; it < (rep < 0 ? 1 : iters); ++it) {
       const auto start = now_ns();
-      DecisionWorkload dw = build_decision_workload(w);
-      const auto t_select = now_ns();
-      auto dplan = kge::decision::decide(dw.relations, opt);
-      const auto t_decide = now_ns();
-      if (!verified) {
-        kge::decision::verify_plan(dw.relations, dplan, opt);
-        verified = true;
+      const auto cache_key = make_decision_cache_key(w, row_limit, opt);
+      kge::cache::PlanCache<CachedDecisionPlan>::Lookup lookup;
+      const auto cache_t0 = now_ns();
+      if (plan_cache) lookup = cache.get(cache_key);
+      const auto cache_t1 = now_ns();
+      cache_lookup_ns += cache_t1 - cache_t0;
+      CachedDecisionPlan local_hold;
+      const CachedDecisionPlan* cp = nullptr;
+      bool built_here = false;
+      if (lookup.hit) {
+        cp = lookup.value;
+        ++cache_hits;
+      } else {
+        built_here = true;
+        if (plan_cache) {
+          ++cache_misses;
+          if (lookup.invalidated) ++cache_invalidations;
+        }
+        const auto t_select0 = now_ns();
+        local_hold.workload = build_decision_workload(w);
+        const auto t_select = now_ns();
+        local_hold.decision = kge::decision::decide(local_hold.workload.relations, opt);
+        const auto t_decide = now_ns();
+        if (!verified || plan_cache) {
+          kge::decision::verify_plan(local_hold.workload.relations, local_hold.decision, opt);
+          verified = true;
+        }
+        local_hold.execution =
+            to_execution_plan(local_hold.decision, local_hold.workload, w.E);
+        const auto t_group = now_ns();
+        select_ns += t_select - t_select0;
+        decide_ns += t_decide - t_select;
+        group_plan_ns += t_group - t_decide;
+        if (plan_cache) {
+          cp = &cache.put(cache_key, std::move(local_hold));
+        } else {
+          cp = &local_hold;
+        }
       }
+      const auto& dplan = cp->decision;
       if (explain && !explained) {
         std::cerr << kge::decision::explain_decision(dplan);
         explained = true;
       }
-      auto plan = to_execution_plan(dplan, dw, w.E);
-      const auto t_group = now_ns();
-      select_ns += t_select - start;
-      decide_ns += t_decide - t_select;
-      group_plan_ns += t_group - t_decide;
-      plan_ns += t_group - start;
+      plan_ns += now_ns() - start;
       relations = dplan.stats.relations;
       groups = dplan.groups.size();
       decision_workers = std::max(decision_workers, dplan.stats.workers);
       decision_tasks += dplan.stats.tasks;
-      decision_classify_ns += dplan.stats.classify_ns;
-      decision_group_ns += dplan.stats.group_ns;
+      if (built_here) {
+        decision_classify_ns += dplan.stats.classify_ns;
+        decision_group_ns += dplan.stats.group_ns;
+      }
       decision_merged += dplan.stats.merged_groups;
       decision_kv_shared += dplan.stats.kv_shared_groups;
       decision_kv_direct += dplan.stats.kv_direct_groups;
@@ -870,7 +957,7 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
       decision_fb_non_assoc += dplan.stats.fallback_non_associative;
       decision_fb_non_det += dplan.stats.fallback_non_deterministic;
       decision_imbalance = std::max(decision_imbalance, dplan.stats.load_imbalance);
-      auto output = kge::moe::execute(plan, w.input, w.K, compute, stats);
+      auto output = kge::moe::execute(cp->execution, w.input, w.K, compute, stats);
       wall_ns += now_ns() - start;
       auto vr = validate_tokens(w, output, tol);
       valid += vr.ok;
@@ -908,6 +995,17 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
         << ",\"decision_fallback_non_associative\":" << decision_fb_non_assoc
         << ",\"decision_fallback_non_deterministic\":" << decision_fb_non_det
         << ",\"decision_load_imbalance\":" << decision_imbalance
+        << ",\"plan_cache_enabled\":" << (plan_cache ? 1 : 0)
+        << ",\"plan_cache_hits\":" << cache_hits
+        << ",\"plan_cache_misses\":" << cache_misses
+        << ",\"plan_cache_invalidations\":" << cache_invalidations
+        << ",\"plan_cache_total_hits\":" << cache.stats().hits
+        << ",\"plan_cache_total_misses\":" << cache.stats().misses
+        << ",\"plan_cache_total_invalidations\":" << cache.stats().invalidations
+        << ",\"plan_cache_lookup_ms\":" << cache_lookup_ns / 1e6
+        << ",\"route_snapshot_version\":" << w.route_snapshot.token.version
+        << ",\"weight_snapshot_version\":" << w.weight_snapshot.token.version
+        << ",\"kv_snapshot_version\":" << w.kv_snapshot.token.version
         << ",\"group_plan_ms\":" << group_plan_ns / 1e6
         << ",\"host_pre_npu_ms\":" << (plan_ns + stats.pack_ns) / 1e6
         << ",\"pack_ms\":" << stats.pack_ns / 1e6
@@ -957,6 +1055,7 @@ int main(int argc, char** argv) {
   std::string mode = "relation", workload_dir = "/mnt/workspace/models/qwen_moe_workload", json_out;
   int repeat = 5, planner_threads = 8, iters = 1, experts = 4; bool force_parallel_plan=false;
   bool explain = false;
+  bool plan_cache = false;
   i64 validate_rows = 0, row_limit = 0, min_tokens = 0;
   std::string policy = "serial";
   double tol = 0.05;
@@ -988,6 +1087,7 @@ int main(int argc, char** argv) {
     else if (a == "--row-limit") row_limit = std::atoll(need("--row-limit"));
     else if (a == "--json-out") json_out = need("--json-out");
     else if (a == "--explain") explain = true;
+    else if (a == "--plan-cache") plan_cache = true;
     else { std::cerr << "unknown arg " << a << "\n"; return 2; }
   }
   bool padded = (mode == "bucketed_padded");
@@ -1032,7 +1132,7 @@ int main(int argc, char** argv) {
     if (online) {
       int status = use_decision
                        ? run_decision(w, ctx, mode, row_limit, repeat, iters, tol, json_out,
-                                      planner_threads, explain)
+                                      planner_threads, explain, plan_cache)
                        : run_online(w, ctx, mode, row_limit, repeat, iters, tol, json_out, policy,
                                     planner_threads, min_tokens);
       cleanup(ctx);
