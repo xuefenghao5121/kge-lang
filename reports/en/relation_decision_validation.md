@@ -319,6 +319,45 @@ verify_coverage
   - `verify_coverage verified=true`;
   - `plan_equivalent=1`, validation `1024/1024`, checksum `2282858104718064917`.
 
+### 5.9 Cost Model, Automatic Strategy Selection, and Hot-Path Stats Isolation
+
+Added `Strategy(Auto/Serial/Parallel)` and `CostModel`:
+
+```text
+serial_ns_per_relation      = 30 ns   (default)
+parallel_fixed_ns           = 100 us  (default)
+parallel_serial_fraction    = 0.20
+parallel_gain_margin        = 0.95
+sample_relations            = 64
+```
+
+- On Dense relations, `decide()` samples work units from relation count and `row_limit` splits:
+  - `serial_ns = work_units * serial_ns_per_relation`;
+  - `parallel_ns = fixed + serial_ns * (1/workers + serial_fraction)`;
+  - chooses parallel when `parallel_ns <= serial_ns * margin`, otherwise serial;
+- Strategy reason and estimates are exposed in `DecisionStats` / JSON / `--explain`:
+  - `strategy_reason`: `single_worker/auto_serial_cost/auto_parallel_cost/forced_serial/forced_parallel/serial_general`;
+  - `estimated_work_units`, `cost_serial_ns`, `cost_parallel_ns`;
+- Runner CLI:
+  - `--decision-strategy auto|serial|parallel`;
+  - `--cost-serial-ns`, `--cost-parallel-fixed-us`, `--cost-parallel-serial-fraction`, `--cost-parallel-gain-margin`;
+- Hot-path stats isolation: `Options.collect_diagnostics` defaults to false and is enabled only by `--explain`/`--explain-json`; when false, merged/fallback/load_imbalance/reason accounting is skipped (`decision_diagnostics_enabled=0`, `decision_merged_groups=0`) while validation/checksum stay identical.
+
+Real-NPU automatic strategy sweep (rows=4, row_limit=0, p50 us):
+
+| Relations | workers | strategy reason | cost_serial | cost_parallel | decide p50 |
+|---:|---:|---|---:|---:|---:|
+| 4096 | 2/4/8 | auto_serial_cost | 122.9 | 139.9–186.0 | 113.0–114.4 |
+| 16384 | 2 | auto_parallel_cost | 491.5 | 444.1 | 280.1 |
+| 16384 | 4 | auto_parallel_cost | 491.5 | 321.2 | **234.6** |
+| 16384 | 8 | auto_parallel_cost | 491.5 | 259.7 | 251.1 |
+| 65536 | 4 | auto_parallel_cost | 1966.1 | 984.7 | 799.4 |
+| 65536 | 8 | auto_parallel_cost | 1966.1 | 739.0 | **710.0** |
+
+- 4096-relation tasks automatically fall back to serial, eliminating the earlier forced-W8 parallel regression;
+- 16384 W4 is ~2.36× faster than W1; 65536 W8 is ~3.17× faster than W1;
+- Calibration check: 111 relations with `--decision-strategy auto --cost-parallel-fixed-us 0 --cost-parallel-serial-fraction 0` estimates `serial=3330ns > parallel=832.5ns` and selects `auto_parallel_cost`, with validation `1024/1024` and identical checksum.
+
 ## 6. Regression and Tests
 
 - `test_relation_plan`: mapping, corruption, and CPU expert output checks pass;

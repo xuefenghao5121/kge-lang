@@ -301,6 +301,46 @@ verify_coverage
   - `verify_coverage verified=true`；
   - `plan_equivalent=1`，校验 `1024/1024`，checksum `2282858104718064917`。
 
+### 5.9 成本模型、自动策略选择与热路径统计隔离
+
+新增 `Strategy(Auto/Serial/Parallel)` 与 `CostModel`：
+
+```text
+serial_ns_per_relation      = 30 ns   （默认）
+parallel_fixed_ns           = 100 us  （默认）
+parallel_serial_fraction    = 0.20
+parallel_gain_margin        = 0.95
+sample_relations            = 64
+```
+
+- `decide()` 在 Dense 关系上按采样工作量估算：
+  - `work_units` 基于关系数 + `row_limit` 拆分代价；
+  - `serial_ns = work_units * serial_ns_per_relation`；
+  - `parallel_ns = fixed + serial_ns * (1/workers + serial_fraction)`；
+  - 当 `parallel_ns <= serial_ns * margin` 选择并行，否则串行；
+- 策略原因与估算写入 `DecisionStats` / JSON / `--explain`：
+  - `strategy_reason`：`single_worker/auto_serial_cost/auto_parallel_cost/forced_serial/forced_parallel/serial_general`；
+  - `estimated_work_units`、`cost_serial_ns`、`cost_parallel_ns`；
+- runner 支持：
+  - `--decision-strategy auto|serial|parallel`；
+  - `--cost-serial-ns`、`--cost-parallel-fixed-us`、`--cost-parallel-serial-fraction`、`--cost-parallel-gain-margin`；
+- 热路径统计隔离：`Options.collect_diagnostics` 默认 false；仅 `--explain`/`--explain-json` 开启；未开启时不累计 merged/fallback/load_imbalance/reason，JSON 中 `decision_diagnostics_enabled=0`、`decision_merged_groups=0`（校验/checksum 不变）。
+
+真实 NPU 自动策略扫描（rows=4，row_limit=0，p50 us）：
+
+| 关系数 | workers | 策略原因 | cost_serial | cost_parallel | decide p50 |
+|---:|---:|---|---:|---:|---:|
+| 4096 | 2/4/8 | auto_serial_cost | 122.9 | 139.9–186.0 | 113.0–114.4 |
+| 16384 | 2 | auto_parallel_cost | 491.5 | 444.1 | 280.1 |
+| 16384 | 4 | auto_parallel_cost | 491.5 | 321.2 | **234.6** |
+| 16384 | 8 | auto_parallel_cost | 491.5 | 259.7 | 251.1 |
+| 65536 | 4 | auto_parallel_cost | 1966.1 | 984.7 | 799.4 |
+| 65536 | 8 | auto_parallel_cost | 1966.1 | 739.0 | **710.0** |
+
+- 4096 关系自动回退串行，相比强制 W8 并行消除了之前的性能回退；
+- 16384 W4 相对 W1 约 2.36×，65536 W8 相对 W1 约 3.17×；
+- 标定验证：111 关系通过 `--decision-strategy auto --cost-parallel-fixed-us 0 --cost-parallel-serial-fraction 0` 估算 `serial=3330ns > parallel=832.5ns`，自动选择 `auto_parallel_cost`，校验 `1024/1024`，checksum 与串行一致。
+
 ## 6. 回归与测试
 
 - `test_relation_plan`：mapping、corruption、CPU expert outputs 通过；

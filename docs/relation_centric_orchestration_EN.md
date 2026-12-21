@@ -71,6 +71,8 @@ Validated boundaries:
 - Online planner cache and workspace reuse: `relation_exec/grouped_exec --plan-cache` reuses `ExecutionPlan + PlanStats`, 1M plan 7.112→0.0000 ms, host_span 7.548→0.383 ms; `ExecutionWorkspace` reuses output/packed/result across iterations; `KVKey` carries snapshot id/version to isolate KV snapshots.
 - Runtime differential check: `--reference-check=off|sampled|full` compares optimized/cached plans against an independent serial reference planner over groups/members/offsets/reads/writes/weights/KV inverse; mismatch fails closed, reference cost is emitted separately as `reference_check_ms`.
 - Explicit pass diagnostics: `diagnose_decision()` exposes validate/canonicalize/classify/weight/kv/schedule/physical/verify passes; `--explain-json` emits per-pass timing/counters and per-group reasons while the hot path stays fused.
+- Cost model and auto strategy: `CostModel` estimates serial/parallel cost from relation work and selects a strategy with `strategy_reason/cost_*`; supports `--decision-strategy` and cost calibration flags; 4096 falls back serial, 16384 W4 234.6 us, 65536 W8 710 us.
+- Hot-path diagnostics isolation: `collect_diagnostics` is off by default and enabled only by `--explain`/`--explain-json`.
 
 ## 5. Build & Run
 

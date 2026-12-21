@@ -45,6 +45,8 @@
 | Host workspace buffer 复用 | `ExecutionWorkspace` 跨迭代复用 output/packed/result；长负载 pack 约 315–318ms，warmup 后无重复大缓冲分配 |
 | 运行时差分验证（`--reference-check`） | `off/sampled/full` 串行参考计划比对；成功 `plan_equivalent=1`，失败 fail-closed；参考耗时单独计 `reference_check_ms`，不污染 `plan_ms_total`/`host_span_ms` |
 | 显式 Pass 拆分 + `--explain-json` | 8 个 pass 诊断（validate→…→verify_coverage），输出 per-pass 耗时/计数与 per-group reason；热路径保持 fused 实现 |
+| 成本模型 + 自动策略/标定 | Dense 自动选择 serial/parallel：4096 串行回退；16384 W4 234.6us（2.36×）；65536 W8 710us（3.17×）；支持 `--decision-strategy` 与 cost 参数标定 |
+| 热路径诊断隔离 | `collect_diagnostics` 默认关闭；仅 `--explain`/`--explain-json` 开启 reason/fallback/load_imbalance，校验/checksum 不变 |
 
 完整说明见 [reports/relation_decision_validation.md](reports/relation_decision_validation.md)（英文版见
 [reports/en/relation_decision_validation.md](reports/en/relation_decision_validation.md)）。

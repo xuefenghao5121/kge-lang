@@ -150,6 +150,7 @@ static void kv_tests() {
   opt.min_kv_rows = 256;
   opt.min_overlap = 0.25;
   opt.shared_budget = 1u << 20;
+  opt.collect_diagnostics = true;
   const auto k = kvkey(1, 8192, 8);
 
   std::vector<Relation> rels;
@@ -423,8 +424,57 @@ static void cache_tests() {
   require(h != 0 && h == fnv1a64("abc", 3) && h != fnv1a64("abd", 3));
 }
 
+static void strategy_tests() {
+  kge::moe::ThreadPool pool(4);
+  Options auto_opt;
+  auto_opt.workers = 4;
+  auto_opt.pool = &pool;
+  std::vector<Relation> small;
+  for (size_t i = 0; i < 256; ++i)
+    small.push_back(dense_rel(i + 1, weight(static_cast<uint64_t>(i % 4 + 1), 16, 32), 4,
+                              static_cast<int>(i % 3)));
+  auto ps = decide(small, auto_opt);
+  verify_plan(small, ps, auto_opt);
+  require(std::string(ps.stats.strategy_reason) == "auto_serial_cost");
+  require(ps.stats.workers == 0);
+  require(ps.stats.cost_serial_ns > 0.0 && ps.stats.cost_parallel_ns > 0.0);
+
+  std::vector<Relation> big;
+  big.reserve(16384);
+  for (size_t i = 0; i < 16384; ++i)
+    big.push_back(dense_rel(i + 1, weight(static_cast<uint64_t>(i % 4 + 1), 16, 32), 4,
+                            static_cast<int>(i % 3)));
+  auto pb = decide(big, auto_opt);
+  verify_plan(big, pb, auto_opt);
+  require(std::string(pb.stats.strategy_reason) == "auto_parallel_cost");
+  require(pb.stats.workers > 0);
+
+  Options forced_serial = auto_opt;
+  forced_serial.strategy = Strategy::Serial;
+  auto psf = decide(big, forced_serial);
+  require(std::string(psf.stats.strategy_reason) == "forced_serial");
+  require(psf.stats.workers == 0);
+
+  Options forced_parallel = auto_opt;
+  forced_parallel.strategy = Strategy::Parallel;
+  auto psp = decide(small, forced_parallel);
+  verify_plan(small, psp, forced_parallel);
+  require(std::string(psp.stats.strategy_reason) == "forced_parallel");
+  require(psp.stats.workers > 0);
+
+  Options calibrated;
+  calibrated.workers = 2;
+  calibrated.pool = &pool;
+  calibrated.cost_model.parallel_fixed_ns = 0.0;
+  auto pc = decide(small, calibrated);
+  verify_plan(small, pc, calibrated);
+  require(std::string(pc.stats.strategy_reason) == "auto_parallel_cost");
+  require(pc.stats.workers > 0);
+}
+
 static void diagnostics_tests() {
   Options opt;
+  opt.collect_diagnostics = true;
   std::vector<Relation> rels;
   for (size_t i = 0; i < 64; ++i)
     rels.push_back(dense_rel(i + 1, weight(static_cast<uint64_t>(i % 4 + 1), 16, 32),
@@ -452,6 +502,7 @@ static void diagnostics_tests() {
   auto kv2 = kv_rel(2, kvkey(7, 8192, 8), range_indices(0, 512));
   std::vector<Relation> kv_rels{kv, kv2};
   Options kv_opt;
+  kv_opt.collect_diagnostics = true;
   auto kv_plan = decide(kv_rels, kv_opt);
   auto kv_diag = diagnose_decision(kv_rels, kv_opt, kv_plan);
   require(kv_diag.passes[4].kv_shared_groups == 1);
@@ -477,6 +528,7 @@ static void parallel_tests() {
       Options opt = serial;
       opt.workers = workers;
       opt.pool = &pool;
+      opt.strategy = Strategy::Parallel;
       auto got = decide(rels, opt);
       verify_plan(rels, got, opt);
       require_same_plan(ref, got);
@@ -488,6 +540,7 @@ static void parallel_tests() {
     Options opt = serial;
     opt.workers = 4;
     opt.pool = &pool;
+    opt.strategy = Strategy::Parallel;
     rejects([&] { decide(bad, opt); });
   }
   std::vector<Relation> kv;
@@ -580,6 +633,7 @@ int main() try {
   parallel_tests();
   cache_tests();
   diagnostics_tests();
+  strategy_tests();
   std::cout << "PASS: relation merge, weight sharing, kv union, scheduling, coverage, parallel, plan cache\n";
   bench();
   return 0;

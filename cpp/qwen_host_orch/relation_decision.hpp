@@ -112,6 +112,16 @@ struct Relation {
   std::vector<size_t> deps;
 };
 
+enum class Strategy { Auto = 0, Serial = 1, Parallel = 2 };
+
+struct CostModel {
+  double serial_ns_per_relation = 30.0;
+  double parallel_fixed_ns = 100000.0;
+  double parallel_serial_fraction = 0.20;
+  double parallel_gain_margin = 0.95;
+  size_t sample_relations = 64;
+};
+
 struct Options {
   size_t row_limit = 0;
   size_t min_kv_rows = 256;
@@ -119,6 +129,9 @@ struct Options {
   size_t shared_budget = 8u << 20;
   int workers = 1;
   kge::moe::ThreadPool* pool = nullptr;
+  Strategy strategy = Strategy::Auto;
+  CostModel cost_model;
+  bool collect_diagnostics = false;
 };
 
 struct MemberDecision {
@@ -201,6 +214,11 @@ struct DecisionStats {
   size_t fallback_non_associative = 0;
   size_t fallback_non_deterministic = 0;
   size_t load_imbalance = 0;
+  const char* strategy_reason = "serial";
+  double estimated_work_units = 0.0;
+  double cost_serial_ns = 0.0;
+  double cost_parallel_ns = 0.0;
+  bool collect_diagnostics = false;
   int64_t plan_ns = 0;
 };
 
@@ -276,6 +294,11 @@ struct DecisionDiagnostics {
        << ",\"load_imbalance\":" << stats.load_imbalance
        << ",\"classify_ns\":" << stats.classify_ns
        << ",\"group_ns\":" << stats.group_ns
+       << ",\"strategy_reason\":\"" << stats.strategy_reason << "\""
+       << ",\"estimated_work_units\":" << stats.estimated_work_units
+       << ",\"cost_serial_ns\":" << stats.cost_serial_ns
+       << ",\"cost_parallel_ns\":" << stats.cost_parallel_ns
+       << ",\"collect_diagnostics\":" << (stats.collect_diagnostics ? 1 : 0)
        << ",\"plan_ns\":" << stats.plan_ns << "},\n  \"passes\":[\n";
     for (size_t i = 0; i < passes.size(); ++i) {
       const auto& p = passes[i];
@@ -524,6 +547,66 @@ inline size_t estimate_shared_bytes(const std::vector<int32_t>& union_rows,
          total_rows * sizeof(size_t);
 }
 
+inline double estimate_dense_work(const std::vector<Relation>& relations,
+                                  const Options& options) {
+  const size_t n = relations.size();
+  if (!n) return 0.0;
+  const size_t take = std::min(n, std::max<size_t>(options.cost_model.sample_relations, 1));
+  double sum = 0.0;
+  for (size_t i = 0; i < take; ++i) {
+    const size_t idx = take > 1 ? (i * (n - 1)) / (take - 1) : 0;
+    const auto& r = relations[idx];
+    double cost = 1.0;
+    if (options.row_limit) {
+      const double rows = static_cast<double>(relation_rows(r));
+      cost += rows / static_cast<double>(options.row_limit);
+    }
+    sum += cost;
+  }
+  return (sum / static_cast<double>(take)) * static_cast<double>(n);
+}
+
+struct StrategyChoice {
+  bool parallel = false;
+  const char* reason = "single_worker";
+  double work_units = 0.0;
+  double serial_ns = 0.0;
+  double parallel_ns = 0.0;
+};
+
+inline StrategyChoice choose_dense_strategy(const std::vector<Relation>& relations,
+                                            const Options& options) {
+  StrategyChoice choice;
+  if (relations.empty()) {
+    choice.reason = "empty";
+    return choice;
+  }
+  if (options.workers <= 1) {
+    choice.reason = "single_worker";
+    return choice;
+  }
+  if (options.strategy == Strategy::Serial) {
+    choice.reason = "forced_serial";
+    return choice;
+  }
+  if (options.strategy == Strategy::Parallel) {
+    choice.parallel = true;
+    choice.reason = "forced_parallel";
+    return choice;
+  }
+  choice.work_units = estimate_dense_work(relations, options);
+  choice.serial_ns = choice.work_units * options.cost_model.serial_ns_per_relation;
+  choice.parallel_ns = options.cost_model.parallel_fixed_ns +
+                       choice.serial_ns *
+                           (1.0 / static_cast<double>(options.workers) +
+                            options.cost_model.parallel_serial_fraction);
+  if (!options.pool) choice.parallel_ns += options.cost_model.parallel_fixed_ns;
+  choice.parallel =
+      choice.parallel_ns <= choice.serial_ns * options.cost_model.parallel_gain_margin;
+  choice.reason = choice.parallel ? "auto_parallel_cost" : "auto_serial_cost";
+  return choice;
+}
+
 struct KVState {
   std::vector<size_t> relation_indexes;
   std::vector<int32_t> union_rows;
@@ -621,7 +704,8 @@ inline DecisionPlan decide_dense_parallel(const std::vector<Relation>& relations
       const size_t i = sh.begin + k;
       const auto& r = relations[i];
       detail::validate_relation(r);
-      sh.work_cost += 1 + static_cast<size_t>(std::max<int64_t>(0, r.rows)) / 8;
+      if (options.collect_diagnostics)
+        sh.work_cost += 1 + static_cast<size_t>(std::max<int64_t>(0, r.rows)) / 8;
       const size_t wh = detail::WeightKeyHash{}(r.weight);
       size_t dh = wh;
       detail::hash_mix(dh, static_cast<size_t>(r.op));
@@ -657,7 +741,7 @@ inline DecisionPlan decide_dense_parallel(const std::vector<Relation>& relations
       sh.local_class[k] = static_cast<uint32_t>(ci);
     }
   });
-  if (workers > 1) {
+  if (workers > 1 && options.collect_diagnostics) {
     size_t min_cost = std::numeric_limits<size_t>::max();
     size_t max_cost = 0;
     for (const auto& sh : shards) {
@@ -912,12 +996,15 @@ inline DecisionPlan decide_dense_parallel(const std::vector<Relation>& relations
       plan.stats.weight_reuses += w.relation_ids.size() - 1;
   plan.stats.weight_views = plan.weights.size();
   plan.stats.weight_storages = storages.size();
-  for (auto& g : plan.groups) {
-    if (g.members.size() > 1) {
-      g.reason = GroupReason::Merged;
-      ++plan.stats.merged_groups;
-    } else {
-      g.reason = GroupReason::Single;
+  plan.stats.collect_diagnostics = options.collect_diagnostics;
+  if (options.collect_diagnostics) {
+    for (auto& g : plan.groups) {
+      if (g.members.size() > 1) {
+        g.reason = GroupReason::Merged;
+        ++plan.stats.merged_groups;
+      } else {
+        g.reason = GroupReason::Single;
+      }
     }
   }
   const int64_t end_time = detail::clock_ns();
@@ -1125,12 +1212,15 @@ inline DecisionPlan decide_dense_fast(const std::vector<Relation>& relations,
       plan.stats.weight_reuses += w.relation_ids.size() - 1;
   plan.stats.weight_views = plan.weights.size();
   plan.stats.weight_storages = storages.size();
-  for (auto& g : plan.groups) {
-    if (g.members.size() > 1) {
-      g.reason = GroupReason::Merged;
-      ++plan.stats.merged_groups;
-    } else {
-      g.reason = GroupReason::Single;
+  plan.stats.collect_diagnostics = options.collect_diagnostics;
+  if (options.collect_diagnostics) {
+    for (auto& g : plan.groups) {
+      if (g.members.size() > 1) {
+        g.reason = GroupReason::Merged;
+        ++plan.stats.merged_groups;
+      } else {
+        g.reason = GroupReason::Single;
+      }
     }
   }
   const int64_t end_time = detail::clock_ns();
@@ -1150,12 +1240,22 @@ inline DecisionPlan decide(const std::vector<Relation>& relations, const Options
     if (!r.deps.empty()) any_deps = true;
   }
   if (all_dense && !any_deps) {
-    if (options.workers > 1 && relations.size() >= 8192) {
-      if (options.pool) return decide_dense_parallel(relations, options, *options.pool);
-      kge::moe::ThreadPool local_pool(options.workers);
-      return decide_dense_parallel(relations, options, local_pool);
+    const auto choice = detail::choose_dense_strategy(relations, options);
+    DecisionPlan out;
+    if (choice.parallel) {
+      if (options.pool) out = decide_dense_parallel(relations, options, *options.pool);
+      else {
+        kge::moe::ThreadPool local_pool(options.workers);
+        out = decide_dense_parallel(relations, options, local_pool);
+      }
+    } else {
+      out = decide_dense_fast(relations, options);
     }
-    return decide_dense_fast(relations, options);
+    out.stats.strategy_reason = choice.reason;
+    out.stats.estimated_work_units = choice.work_units;
+    out.stats.cost_serial_ns = choice.serial_ns;
+    out.stats.cost_parallel_ns = choice.parallel_ns;
+    return out;
   }
   DecisionPlan plan;
   plan.stats.relations = n;
@@ -1470,7 +1570,7 @@ inline DecisionPlan decide(const std::vector<Relation>& relations, const Options
       if (shared) {
         GroupDecision g;
         g.key = key;
-        g.reason = GroupReason::KvSharedUnion;
+        if (options.collect_diagnostics) g.reason = GroupReason::KvSharedUnion;
         g.kv_shared = true;
         g.kv_rows = b.union_rows;
         g.rows = total_rows;
@@ -1504,20 +1604,22 @@ inline DecisionPlan decide(const std::vector<Relation>& relations, const Options
         plan.stats.kv_shared_rows += g.read_rows;
         plan.groups.push_back(std::move(g));
       } else {
-        switch (direct_reason) {
-          case GroupReason::KvFallbackSmall: ++plan.stats.fallback_small; break;
-          case GroupReason::KvFallbackBudget: ++plan.stats.fallback_budget; break;
-          case GroupReason::KvFallbackLowOverlap: ++plan.stats.fallback_low_overlap; break;
-          case GroupReason::KvFallbackNonAssociative: ++plan.stats.fallback_non_associative; break;
-          case GroupReason::KvFallbackNonDeterministic: ++plan.stats.fallback_non_deterministic; break;
-          default: break;
+        if (options.collect_diagnostics) {
+          switch (direct_reason) {
+            case GroupReason::KvFallbackSmall: ++plan.stats.fallback_small; break;
+            case GroupReason::KvFallbackBudget: ++plan.stats.fallback_budget; break;
+            case GroupReason::KvFallbackLowOverlap: ++plan.stats.fallback_low_overlap; break;
+            case GroupReason::KvFallbackNonAssociative: ++plan.stats.fallback_non_associative; break;
+            case GroupReason::KvFallbackNonDeterministic: ++plan.stats.fallback_non_deterministic; break;
+            default: break;
+          }
         }
         for (size_t idx : b.relation_indexes) {
           const auto& r = relations[idx];
           const size_t len = detail::relation_rows(r);
           GroupDecision g;
           g.key = key;
-          g.reason = direct_reason;
+          if (options.collect_diagnostics) g.reason = direct_reason;
           g.kv_shared = false;
           g.kv_rows = r.indices;
           g.rows = len;
@@ -1571,13 +1673,17 @@ inline DecisionPlan decide(const std::vector<Relation>& relations, const Options
       plan.stats.weight_reuses += w.relation_ids.size() - 1;
   plan.stats.weight_views = plan.weights.size();
   plan.stats.weight_storages = storages.size();
-  for (auto& g : plan.groups) {
-    if (g.key.kind == Kind::Dense) {
-      if (g.members.size() > 1) {
-        g.reason = GroupReason::Merged;
-        ++plan.stats.merged_groups;
-      } else {
-        g.reason = GroupReason::Single;
+  plan.stats.strategy_reason = "serial_general";
+  plan.stats.collect_diagnostics = options.collect_diagnostics;
+  if (options.collect_diagnostics) {
+    for (auto& g : plan.groups) {
+      if (g.key.kind == Kind::Dense) {
+        if (g.members.size() > 1) {
+          g.reason = GroupReason::Merged;
+          ++plan.stats.merged_groups;
+        } else {
+          g.reason = GroupReason::Single;
+        }
       }
     }
   }
@@ -1601,6 +1707,10 @@ inline std::string explain_decision(const DecisionPlan& plan) {
      << " low_overlap=" << s.fallback_low_overlap
      << " non_associative=" << s.fallback_non_associative
      << " non_deterministic=" << s.fallback_non_deterministic << "\n";
+  os << "strategy reason=" << s.strategy_reason
+     << " estimated_work=" << s.estimated_work_units
+     << " cost_serial_us=" << s.cost_serial_ns / 1000.0
+     << " cost_parallel_us=" << s.cost_parallel_ns / 1000.0 << "\n";
   os << "timing classify_us=" << s.classify_ns / 1000.0
      << " group_us=" << s.group_ns / 1000.0 << " total_us=" << s.plan_ns / 1000.0 << "\n";
   const size_t limit = 64;

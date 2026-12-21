@@ -650,6 +650,8 @@ void run_plan_sweep(const OptionsArgs& args) {
           std::vector<double> decide_us, grouped_us, full_us, verify_us;
           const int reps = 7;
           size_t stats_workers = 0, stats_tasks = 0;
+          const char* strategy_reason = "serial";
+          double cost_serial_ns = 0.0, cost_parallel_ns = 0.0;
           for (int rep = -1; rep < reps; ++rep) {
             auto t0 = std::chrono::steady_clock::now();
             auto plan = decide(rels, wopt);
@@ -664,6 +666,9 @@ void run_plan_sweep(const OptionsArgs& args) {
             if (rep < 0) continue;
             stats_workers = plan.stats.workers;
             stats_tasks = plan.stats.tasks;
+            strategy_reason = plan.stats.strategy_reason;
+            cost_serial_ns = plan.stats.cost_serial_ns;
+            cost_parallel_ns = plan.stats.cost_parallel_ns;
             decide_us.push_back(std::chrono::duration<double, std::micro>(t1 - t0).count());
             verify_us.push_back(std::chrono::duration<double, std::micro>(t2 - t1).count());
             grouped_us.push_back(std::chrono::duration<double, std::micro>(t3 - t2).count());
@@ -675,6 +680,9 @@ void run_plan_sweep(const OptionsArgs& args) {
                     << ",\"stats_workers\":" << stats_workers
                     << ",\"stats_tasks\":" << stats_tasks
                     << ",\"groups\":" << decision.groups.size()
+                    << ",\"strategy_reason\":\"" << strategy_reason << "\""
+                    << ",\"cost_serial_us\":" << cost_serial_ns / 1000.0
+                    << ",\"cost_parallel_us\":" << cost_parallel_ns / 1000.0
                     << ",\"decide_p50_us\":" << median(decide_us)
                     << ",\"verify_p50_us\":" << median(verify_us)
                     << ",\"grouped_p50_us\":" << median(grouped_us)

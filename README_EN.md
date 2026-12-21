@@ -51,6 +51,8 @@ See [reports/en/consolidated_results.md](reports/en/consolidated_results.md) and
 | Host workspace buffer reuse | `ExecutionWorkspace` reuses output/packed/result across iterations; long-workload pack ~315–318 ms, no repeated large buffer allocation after warmup |
 | Runtime differential check (`--reference-check`) | `off/sampled/full` serial reference plan comparison; success `plan_equivalent=1`, mismatch fails closed; reference time tracked separately as `reference_check_ms` without polluting `plan_ms_total`/`host_span_ms` |
 | Explicit pass split + `--explain-json` | 8 diagnostic passes (validate→…→verify_coverage) reporting per-pass timing/counters and per-group reason; hot path stays fused |
+| Cost model + auto strategy/calibration | Dense auto selection serial/parallel: 4096 falls back serial; 16384 W4 234.6 us (2.36×); 65536 W8 710 us (3.17×); `--decision-strategy` and cost calibration flags |
+| Hot-path diagnostics isolation | `collect_diagnostics` off by default; reason/fallback/load_imbalance only with `--explain`/`--explain-json`; validation/checksum unchanged |
 
 Full details: [reports/en/relation_decision_validation.md](reports/en/relation_decision_validation.md)
 (Chinese version: [reports/relation_decision_validation.md](reports/relation_decision_validation.md)).

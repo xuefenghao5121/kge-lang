@@ -636,6 +636,13 @@ inline const char* reference_mode_name(ReferenceCheckMode m) {
   return "off";
 }
 
+inline kge::decision::Strategy parse_decision_strategy(const std::string& s) {
+  if (s == "auto") return kge::decision::Strategy::Auto;
+  if (s == "serial") return kge::decision::Strategy::Serial;
+  if (s == "parallel") return kge::decision::Strategy::Parallel;
+  throw std::invalid_argument("--decision-strategy must be auto|serial|parallel");
+}
+
 inline ReferenceCheckMode parse_reference_mode(const std::string& s) {
   if (s == "off") return ReferenceCheckMode::Off;
   if (s == "sampled") return ReferenceCheckMode::Sampled;
@@ -972,10 +979,15 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
                  i64 row_limit, int repeat, int iters, double tol,
                  const std::string& json_out, int planner_threads, bool explain,
                  bool plan_cache, ReferenceCheckMode ref_mode,
-                 const std::string& explain_json_path) {
+                 const std::string& explain_json_path,
+                 kge::decision::Strategy decision_strategy,
+                 const kge::decision::CostModel& cost_model) {
   kge::decision::Options opt;
   opt.row_limit = static_cast<size_t>(row_limit);
   opt.workers = planner_threads;
+  opt.strategy = decision_strategy;
+  opt.cost_model = cost_model;
+  opt.collect_diagnostics = explain || !explain_json_path.empty();
   std::unique_ptr<kge::moe::ThreadPool> planner_pool;
   if (planner_threads > 1) {
     planner_pool = std::make_unique<kge::moe::ThreadPool>(planner_threads);
@@ -1008,6 +1020,8 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
     i64 cache_lookup_ns = 0;
     size_t ref_checks = 0;
     i64 ref_ns = 0;
+    const char* decision_strategy_reason = "serial";
+    double decision_work = 0.0, decision_cost_serial = 0.0, decision_cost_parallel = 0.0;
     double max_error = 0;
     u64 checksum = 0;
     i64 valid = 0;
@@ -1070,6 +1084,10 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
         }
       }
       const auto& dplan = cp->decision;
+      decision_strategy_reason = dplan.stats.strategy_reason;
+      decision_work = dplan.stats.estimated_work_units;
+      decision_cost_serial = dplan.stats.cost_serial_ns;
+      decision_cost_parallel = dplan.stats.cost_parallel_ns;
       if (!explain_json_path.empty() && !diag_written) {
         auto diag = kge::decision::diagnose_decision(cp->workload.relations, opt, dplan);
         std::ofstream df(explain_json_path);
@@ -1161,6 +1179,11 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
         << ",\"plan_cache_total_misses\":" << cache.stats().misses
         << ",\"plan_cache_total_invalidations\":" << cache.stats().invalidations
         << ",\"plan_cache_lookup_ms\":" << cache_lookup_ns / 1e6
+        << ",\"decision_strategy_reason\":\"" << decision_strategy_reason << "\""
+        << ",\"decision_estimated_work\":" << decision_work
+        << ",\"decision_cost_serial_ms\":" << decision_cost_serial / 1e6
+        << ",\"decision_cost_parallel_ms\":" << decision_cost_parallel / 1e6
+        << ",\"decision_diagnostics_enabled\":" << (opt.collect_diagnostics ? 1 : 0)
         << ",\"route_snapshot_version\":" << w.route_snapshot.token.version
         << ",\"weight_snapshot_version\":" << w.weight_snapshot.token.version
         << ",\"kv_snapshot_version\":" << w.kv_snapshot.token.version
@@ -1220,7 +1243,9 @@ int main(int argc, char** argv) {
   bool explain = false;
   bool plan_cache = false;
   std::string ref_mode_str = "off";
+  std::string decision_strategy_str = "auto";
   std::string explain_json_path;
+  kge::decision::CostModel cost_model;
   i64 validate_rows = 0, row_limit = 0, min_tokens = 0;
   std::string policy = "serial";
   double tol = 0.05;
@@ -1255,13 +1280,25 @@ int main(int argc, char** argv) {
     else if (a == "--plan-cache") plan_cache = true;
     else if (a == "--reference-check") ref_mode_str = need("--reference-check");
     else if (a == "--explain-json") explain_json_path = need("--explain-json");
+    else if (a == "--decision-strategy") decision_strategy_str = need("--decision-strategy");
+    else if (a == "--cost-serial-ns") cost_model.serial_ns_per_relation = std::atof(need("--cost-serial-ns"));
+    else if (a == "--cost-parallel-fixed-us") cost_model.parallel_fixed_ns = std::atof(need("--cost-parallel-fixed-us")) * 1000.0;
+    else if (a == "--cost-parallel-serial-fraction") cost_model.parallel_serial_fraction = std::atof(need("--cost-parallel-serial-fraction"));
+    else if (a == "--cost-parallel-gain-margin") cost_model.parallel_gain_margin = std::atof(need("--cost-parallel-gain-margin"));
     else { std::cerr << "unknown arg " << a << "\n"; return 2; }
   }
   ReferenceCheckMode ref_mode = ReferenceCheckMode::Off;
+  kge::decision::Strategy decision_strategy = kge::decision::Strategy::Auto;
   try {
     ref_mode = parse_reference_mode(ref_mode_str);
+    decision_strategy = parse_decision_strategy(decision_strategy_str);
   } catch (const std::exception& e) {
     std::cerr << e.what() << "\n";
+    return 2;
+  }
+  if (cost_model.serial_ns_per_relation < 0 || cost_model.parallel_fixed_ns < 0 ||
+      cost_model.parallel_serial_fraction < 0 || cost_model.parallel_gain_margin <= 0) {
+    std::cerr << "invalid decision cost model parameters\n";
     return 2;
   }
   bool padded = (mode == "bucketed_padded");
@@ -1317,7 +1354,7 @@ int main(int argc, char** argv) {
       int status = use_decision
                        ? run_decision(w, ctx, mode, row_limit, repeat, iters, tol, json_out,
                                       planner_threads, explain, plan_cache, ref_mode,
-                                      explain_json_path)
+                                      explain_json_path, decision_strategy, cost_model)
                        : run_online(w, ctx, mode, row_limit, repeat, iters, tol, json_out, policy,
                                     planner_threads, min_tokens, plan_cache, ref_mode);
       cleanup(ctx);
