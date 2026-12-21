@@ -149,13 +149,15 @@ host_span_ms       // plan_ms_total + launch_ms_total
 
 `relation_decision` 新增 Dense 关系并行路径：按连续关系分片，worker 并行校验/分类，协调线程按原顺序归并，class 级并行生成成员；并行计划与串行参考逐项一致（`test_relation_decision` 覆盖 8192 关系、W=2/4、row_limit=0/128）。关系数 `<8192` 时回退串行，避免线程池唤醒成本。
 
-NPU Host 扫描（rows=4，row_limit=0，p50 us）：
+NPU Host 扫描（rows=4，row_limit=0，p50 us，回退修复后）：
 
 | 关系数 | workers=1 | workers=2 | workers=4 | workers=8 | 最速加速 |
 |---:|---:|---:|---:|---:|---:|
-| 4096 | 111.2 | 109.9 | 110.2 | 112.4 | 串行回退 |
-| 16384 | 394.9 | 372.9 | **325.2** | 356.1 | 1.21× |
-| 65536 | 2312.9 | 2097.1 | 1667.0 | **1653.5** | 1.40× |
+| 4096 | 85.6 | 84.8 | 85.1 | 84.7 | 串行回退 |
+| 16384 | 399.3 | 289.3 | **253.8** | 272.2 | 1.57× |
+| 65536 | 2294.1 | 1009.0 | 764.7 | **627.8** | 3.65× |
+
+> 首轮 TIGA 落地中 coordinator 新增 O(n) cost-prefix 分片计算，导致 16384/65536 并行决策出现回退（如 65536 W4 1667→1839us）。修复方式：恢复 O(1) 均匀分片，把 work_cost 统计移入并行 worker，并将 `rel_class/class_relations/weight relation_ids/member` 构造合并为并行 pass（`row_limit=0`），消除多个串行 O(n) 协调遍历。修复后相比 TIGA 前进一步提速：16384 W4 325.2→253.8us，65536 W4 1667.0→764.7us，W8 1653.5→627.8us。
 
 ### 5.3 `relation_exec` 关系并行 Host 预处理（1M 长负载）
 

@@ -66,6 +66,7 @@ Validated boundaries:
 - CANN GE async Host submit (111-relation MoE): median 0.430ms (static precompiled graph, no dynamic relation planning; graph load ~10.4s).
 - Optimized `relation_exec` Host path: 1M long workload plan 8.293ms vs grouped 8.309ms; shared-weight 4 experts merged to 1 group via `relation_exec --planner decision`, reducing Host span 0.858–0.918→0.329–0.350ms (~2.6×).
 - `relation_exec --planner parallel` (1M long workload): W1→W8 plan 6.053→2.420ms (2.50×), host_span 6.453→2.821ms; unified `select_ms/decision_ms/group_plan_ms/host_pre_npu_ms` output, identical checksum.
+- Relation-parallel decision (after TIGA regression fix): 16384 relations W1→W4 399.3→253.8 us (1.57×); 65536 relations W1→W8 2294.1→627.8 us (3.65×); `--explain` reports group reasons/fallbacks/pass timings.
 
 ## 5. Build & Run
 

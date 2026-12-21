@@ -154,13 +154,21 @@ generation. Parallel plans match the serial reference item-by-item (`test_relati
 covers 8192 relations, W=2/4, row_limit=0/128). Relation counts below 8192 fall back to serial
 to avoid thread-pool wake-up overhead.
 
-NPU Host sweep (rows=4, row_limit=0, p50 us):
+NPU Host sweep (rows=4, row_limit=0, p50 us, after regression fix):
 
 | Relations | workers=1 | workers=2 | workers=4 | workers=8 | Best speedup |
 |---:|---:|---:|---:|---:|---:|
-| 4096 | 111.2 | 109.9 | 110.2 | 112.4 | serial fallback |
-| 16384 | 394.9 | 372.9 | **325.2** | 356.1 | 1.21× |
-| 65536 | 2312.9 | 2097.1 | 1667.0 | **1653.5** | 1.40× |
+| 4096 | 85.6 | 84.8 | 85.1 | 84.7 | serial fallback |
+| 16384 | 399.3 | 289.3 | **253.8** | 272.2 | 1.57× |
+| 65536 | 2294.1 | 1009.0 | 764.7 | **627.8** | 3.65× |
+
+> The first TIGA-inspired landing added an O(n) coordinator cost-prefix pass for
+> load-balanced sharding, which caused parallel-decision regressions at 16384/65536
+> relations (e.g. 65536 W4 1667→1839 us). Fix: restore O(1) equal sharding, move
+> work_cost accounting into parallel workers, and fold
+> `rel_class/class_relations/weight relation_ids/member` construction into a parallel pass
+> (`row_limit=0`), removing multiple serial O(n) coordinator traversals. After the fix:
+> 16384 W4 325.2→253.8 us, 65536 W4 1667.0→764.7 us, and 65536 W8 1653.5→627.8 us.
 
 ### 5.3 `relation_exec` Relation-Parallel Host Pre-Processing (1M Long Workload)
 

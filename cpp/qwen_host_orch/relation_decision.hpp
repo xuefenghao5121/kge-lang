@@ -473,45 +473,23 @@ inline DecisionPlan decide_dense_parallel(const std::vector<Relation>& relations
   };
   struct ShardResult {
     size_t begin = 0, end = 0;
+    size_t work_cost = 0;
     std::vector<LocalClass> classes;
     std::vector<uint32_t> local_class;
+    std::vector<uint32_t> local_global;
+    std::vector<size_t> local_member_start;
+    std::vector<size_t> local_row_start;
+    std::vector<size_t> weight_cursor;
   };
   const size_t shard_count = std::min<size_t>(
       static_cast<size_t>(std::max(1, options.workers)), std::max<size_t>(pool.size(), 1));
   const size_t workers = std::min(shard_count, n ? n : size_t{1});
   std::vector<ShardResult> shards(workers);
-  std::vector<size_t> cuts(workers + 1, 0);
-  if (workers > 1) {
-    std::vector<size_t> prefix(n + 1, 0);
-    for (size_t i = 0; i < n; ++i) {
-      const size_t rows = static_cast<size_t>(std::max<int64_t>(0, relations[i].rows));
-      const size_t cost = 1 + rows / 8;
-      prefix[i + 1] = prefix[i] + cost;
-    }
-    for (size_t w = 1; w < workers; ++w) {
-      const size_t target = prefix[n] * w / workers;
-      auto it = std::lower_bound(prefix.begin(), prefix.end(), target);
-      size_t cut = static_cast<size_t>(it - prefix.begin());
-      cut = std::min(n, std::max(cuts[w - 1], cut));
-      cuts[w] = cut;
-    }
-    cuts[workers] = n;
-    size_t min_cost = std::numeric_limits<size_t>::max();
-    size_t max_cost = 0;
-    for (size_t w = 0; w < workers; ++w) {
-      const size_t cost = prefix[cuts[w + 1]] - prefix[cuts[w]];
-      min_cost = std::min(min_cost, cost);
-      max_cost = std::max(max_cost, cost);
-    }
-    plan.stats.load_imbalance = max_cost - min_cost;
-  } else {
-    cuts[1] = n;
-  }
   pool.reset_usage();
   pool.run(workers, [&](size_t w) {
     auto& sh = shards[w];
-    sh.begin = cuts[w];
-    sh.end = cuts[w + 1];
+    sh.begin = w * n / workers;
+    sh.end = (w + 1) * n / workers;
     const size_t m = sh.end - sh.begin;
     sh.local_class.resize(m);
     sh.classes.reserve(std::min<size_t>(m, 32));
@@ -522,6 +500,7 @@ inline DecisionPlan decide_dense_parallel(const std::vector<Relation>& relations
       const size_t i = sh.begin + k;
       const auto& r = relations[i];
       detail::validate_relation(r);
+      sh.work_cost += 1 + static_cast<size_t>(std::max<int64_t>(0, r.rows)) / 8;
       const size_t wh = detail::WeightKeyHash{}(r.weight);
       size_t dh = wh;
       detail::hash_mix(dh, static_cast<size_t>(r.op));
@@ -557,6 +536,15 @@ inline DecisionPlan decide_dense_parallel(const std::vector<Relation>& relations
       sh.local_class[k] = static_cast<uint32_t>(ci);
     }
   });
+  if (workers > 1) {
+    size_t min_cost = std::numeric_limits<size_t>::max();
+    size_t max_cost = 0;
+    for (const auto& sh : shards) {
+      min_cost = std::min(min_cost, sh.work_cost);
+      max_cost = std::max(max_cost, sh.work_cost);
+    }
+    plan.stats.load_imbalance = max_cost - min_cost;
+  }
 
   struct DenseClass {
     detail::DenseClassKey key;
@@ -565,16 +553,14 @@ inline DecisionPlan decide_dense_parallel(const std::vector<Relation>& relations
     size_t first_relation_id = 0;
     size_t weight_index = 0;
     size_t group_index = 0;
-    size_t original_index = 0;
   };
   std::unordered_map<detail::DenseClassKey, size_t, detail::DenseClassKeyHash> global_index;
   global_index.reserve(64);
   std::vector<DenseClass> dense_classes;
   dense_classes.reserve(16);
   std::vector<int32_t> global_cache(64, -1);
-  std::vector<uint32_t> rel_class(n, 0);
   for (auto& sh : shards) {
-    std::vector<uint32_t> local_to_global(sh.classes.size(), 0);
+    sh.local_global.resize(sh.classes.size(), 0);
     for (size_t lc = 0; lc < sh.classes.size(); ++lc) {
       const auto& src = sh.classes[lc];
       const size_t wh = detail::WeightKeyHash{}(src.key.weight);
@@ -597,7 +583,6 @@ inline DecisionPlan decide_dense_parallel(const std::vector<Relation>& relations
           dc.count = src.count;
           dc.total_rows = src.total_rows;
           dc.first_relation_id = src.first_relation_id;
-          dc.original_index = gi;
           dense_classes.push_back(dc);
         } else {
           gi = it->second;
@@ -609,10 +594,8 @@ inline DecisionPlan decide_dense_parallel(const std::vector<Relation>& relations
         dense_classes[gi].total_rows += src.total_rows;
       }
       slot = static_cast<int32_t>(gi);
-      local_to_global[lc] = static_cast<uint32_t>(gi);
+      sh.local_global[lc] = static_cast<uint32_t>(gi);
     }
-    for (size_t k = 0; k < sh.local_class.size(); ++k)
-      rel_class[sh.begin + k] = local_to_global[sh.local_class[k]];
   }
 
   struct WeightEntry {
@@ -642,37 +625,33 @@ inline DecisionPlan decide_dense_parallel(const std::vector<Relation>& relations
     }
   }
 
-  std::stable_sort(dense_classes.begin(), dense_classes.end(),
-                   [](const DenseClass& a, const DenseClass& b) {
-                     if (a.key.op != b.key.op) return a.key.op < b.key.op;
-                     if (!(a.key.weight == b.key.weight)) return a.key.weight < b.key.weight;
-                     return a.first_relation_id < b.first_relation_id;
-                   });
-  std::vector<uint32_t> old_to_new(dense_classes.size(), 0);
-  for (size_t j = 0; j < dense_classes.size(); ++j)
-    old_to_new[dense_classes[j].original_index] = static_cast<uint32_t>(j);
-  for (size_t i = 0; i < n; ++i)
-    rel_class[i] = old_to_new[rel_class[i]];
+  const size_t class_count = dense_classes.size();
+  std::vector<size_t> order(class_count);
+  for (size_t i = 0; i < class_count; ++i) order[i] = i;
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+    const auto& ca = dense_classes[a].key;
+    const auto& cb = dense_classes[b].key;
+    if (ca.op != cb.op) return ca.op < cb.op;
+    if (!(ca.weight == cb.weight)) return ca.weight < cb.weight;
+    return dense_classes[a].first_relation_id < dense_classes[b].first_relation_id;
+  });
+  const int64_t classify_done = detail::clock_ns();
 
   std::vector<WeightResource> weights(weight_entries.size());
-  for (size_t w = 0; w < weight_entries.size(); ++w) {
-    weights[w].key = weight_entries[w].key;
-    weights[w].relation_ids.reserve(weight_entries[w].count);
-  }
-  const int64_t classify_done = detail::clock_ns();
+  for (size_t w = 0; w < weight_entries.size(); ++w) weights[w].key = weight_entries[w].key;
   const size_t dense_cap = options.row_limit ? options.row_limit
                                              : std::numeric_limits<size_t>::max();
   size_t total_groups = 0;
   if (dense_cap == std::numeric_limits<size_t>::max()) {
-    total_groups = dense_classes.size();
+    total_groups = class_count;
   } else {
     for (const auto& c : dense_classes)
       total_groups += (c.total_rows + dense_cap - 1) / dense_cap;
   }
   plan.groups.resize(total_groups);
   size_t group_cursor = 0;
-  for (size_t j = 0; j < dense_classes.size(); ++j) {
-    auto& c = dense_classes[j];
+  for (size_t ci : order) {
+    auto& c = dense_classes[ci];
     c.group_index = group_cursor;
     const size_t groups = dense_cap == std::numeric_limits<size_t>::max()
                               ? size_t{1}
@@ -692,66 +671,120 @@ inline DecisionPlan decide_dense_parallel(const std::vector<Relation>& relations
   }
   plan.stats.dense_groups = total_groups;
 
-  std::vector<size_t> class_offsets(dense_classes.size() + 1, 0);
-  for (size_t c = 0; c < dense_classes.size(); ++c)
-    class_offsets[c + 1] = class_offsets[c] + dense_classes[c].count;
-  std::vector<size_t> class_relations(n);
-  std::vector<size_t> class_cursor = class_offsets;
-  for (size_t i = 0; i < n; ++i) {
-    const size_t ci = rel_class[i];
-    class_relations[class_cursor[ci]++] = i;
-    weights[dense_classes[ci].weight_index].relation_ids.push_back(relations[i].id);
-  }
-  pool.run(dense_classes.size(), [&](size_t ci) {
-    const auto& c = dense_classes[ci];
-    const size_t begin = class_offsets[ci];
-    const size_t stop = class_offsets[ci + 1];
-    if (dense_cap == std::numeric_limits<size_t>::max()) {
-      const size_t gi = c.group_index;
-      auto& g = plan.groups[gi];
-      size_t offset = 0;
+  if (dense_cap == std::numeric_limits<size_t>::max()) {
+    for (size_t w = 0; w < weight_entries.size(); ++w)
+      weights[w].relation_ids.resize(weight_entries[w].count);
+    for (size_t ci : order) {
+      auto& c = dense_classes[ci];
+      auto& g = plan.groups[c.group_index];
+      g.members.resize(c.count);
+      g.rows = c.total_rows;
+      g.read_rows = c.total_rows;
+    }
+    std::vector<size_t> class_member_cursor(class_count, 0);
+    std::vector<size_t> class_row_cursor(class_count, 0);
+    std::vector<size_t> weight_cursor_global(weights.size(), 0);
+    for (auto& sh : shards) {
+      const size_t lc_count = sh.classes.size();
+      sh.local_member_start.resize(lc_count);
+      sh.local_row_start.resize(lc_count);
+      for (size_t lc = 0; lc < lc_count; ++lc) {
+        const size_t gi = sh.local_global[lc];
+        sh.local_member_start[lc] = class_member_cursor[gi];
+        class_member_cursor[gi] += sh.classes[lc].count;
+        sh.local_row_start[lc] = class_row_cursor[gi];
+        class_row_cursor[gi] += sh.classes[lc].total_rows;
+      }
+      std::vector<size_t> wcount(weights.size(), 0);
+      for (size_t lc = 0; lc < lc_count; ++lc) {
+        const size_t wi = dense_classes[sh.local_global[lc]].weight_index;
+        wcount[wi] += sh.classes[lc].count;
+      }
+      sh.weight_cursor.assign(weights.size(), 0);
+      for (size_t wi = 0; wi < weights.size(); ++wi) {
+        if (!wcount[wi]) continue;
+        sh.weight_cursor[wi] = weight_cursor_global[wi];
+        weight_cursor_global[wi] += wcount[wi];
+      }
+    }
+    pool.reset_usage();
+    pool.run(workers, [&](size_t w) {
+      auto& sh = shards[w];
+      auto member_cursor = sh.local_member_start;
+      auto row_cursor = sh.local_row_start;
+      auto wcur = sh.weight_cursor;
+      for (size_t k = 0; k < sh.local_class.size(); ++k) {
+        const size_t i = sh.begin + k;
+        const size_t lc = sh.local_class[k];
+        const size_t gi = sh.local_global[lc];
+        const auto& r = relations[i];
+        const size_t rows = detail::relation_rows(r);
+        const size_t wi = dense_classes[gi].weight_index;
+        weights[wi].relation_ids[wcur[wi]++] = r.id;
+        const size_t group_index = dense_classes[gi].group_index;
+        auto& g = plan.groups[group_index];
+        const size_t mi = member_cursor[lc]++;
+        g.members[mi] = MemberDecision{r.id, 0, rows, row_cursor[lc], 0};
+        row_cursor[lc] += rows;
+        plan.relation_first_group[i] = group_index;
+        plan.relation_last_group[i] = group_index;
+      }
+    });
+    plan.stats.tasks = workers * 2;
+  } else {
+    for (size_t w = 0; w < weight_entries.size(); ++w) {
+      weights[w].relation_ids.reserve(weight_entries[w].count);
+    }
+    std::vector<size_t> class_offsets(class_count + 1, 0);
+    for (size_t c = 0; c < class_count; ++c)
+      class_offsets[c + 1] = class_offsets[c] + dense_classes[c].count;
+    std::vector<size_t> class_relations(n);
+    std::vector<size_t> class_cursor = class_offsets;
+    for (const auto& sh : shards) {
+      for (size_t k = 0; k < sh.local_class.size(); ++k) {
+        const size_t i = sh.begin + k;
+        const size_t gi = sh.local_global[sh.local_class[k]];
+        class_relations[class_cursor[gi]++] = i;
+        weights[dense_classes[gi].weight_index].relation_ids.push_back(relations[i].id);
+      }
+    }
+    pool.reset_usage();
+    pool.run(class_count, [&](size_t pos) {
+      const size_t ci = order[pos];
+      const auto& c = dense_classes[ci];
+      const size_t begin = class_offsets[ci];
+      const size_t stop = class_offsets[ci + 1];
+      size_t gi = c.group_index;
+      size_t rows_current = 0;
       for (size_t k = begin; k < stop; ++k) {
         const size_t idx = class_relations[k];
         const auto& r = relations[idx];
-        const size_t rows = detail::relation_rows(r);
-        g.members.push_back(MemberDecision{r.id, 0, rows, offset, 0});
-        offset += rows;
-        plan.relation_first_group[idx] = gi;
-        plan.relation_last_group[idx] = gi;
-      }
-      g.rows = offset;
-      g.read_rows = offset;
-      return;
-    }
-    size_t gi = c.group_index;
-    size_t rows_current = 0;
-    for (size_t k = begin; k < stop; ++k) {
-      const size_t idx = class_relations[k];
-      const auto& r = relations[idx];
-      size_t remaining = detail::relation_rows(r);
-      size_t start = 0;
-      while (remaining > 0) {
-        if (rows_current == dense_cap) {
-          ++gi;
-          rows_current = 0;
+        size_t remaining = detail::relation_rows(r);
+        size_t start = 0;
+        while (remaining > 0) {
+          if (rows_current == dense_cap) {
+            ++gi;
+            rows_current = 0;
+          }
+          auto& g = plan.groups[gi];
+          const size_t take = std::min(remaining, dense_cap - rows_current);
+          g.members.push_back(MemberDecision{r.id, start, take, rows_current, 0});
+          g.rows += take;
+          g.read_rows = g.rows;
+          rows_current += take;
+          if (plan.relation_first_group[idx] == std::numeric_limits<size_t>::max())
+            plan.relation_first_group[idx] = gi;
+          plan.relation_last_group[idx] = gi;
+          remaining -= take;
+          start += take;
         }
-        auto& g = plan.groups[gi];
-        const size_t take = std::min(remaining, dense_cap - rows_current);
-        g.members.push_back(MemberDecision{r.id, start, take, rows_current, 0});
-        g.rows += take;
-        g.read_rows = g.rows;
-        rows_current += take;
-        if (plan.relation_first_group[idx] == std::numeric_limits<size_t>::max())
-          plan.relation_first_group[idx] = gi;
-        plan.relation_last_group[idx] = gi;
-        remaining -= take;
-        start += take;
       }
-    }
-  });
+    });
+    plan.stats.tasks = workers + class_count;
+  }
+
   plan.stats.groups = plan.groups.size();
   plan.stats.workers = pool.workers_used();
-  plan.stats.tasks = workers + dense_classes.size();
   plan.weights = std::move(weights);
   for (const auto& w : plan.weights)
     if (w.relation_ids.size() > 1)
