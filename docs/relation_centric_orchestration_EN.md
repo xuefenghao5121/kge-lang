@@ -29,7 +29,9 @@ Validated boundaries:
 | Path | Role |
 |---|---|
 | `cpp/qwen_host_orch/kge_planner_agg_runner.cpp` | Two-level prototype: parallel relation planning + grouped packed execution + preallocated buffers; 15 dynamic scenarios / heterogeneous groups |
-| `cpp/qwen_host_orch/kge_moe_runner.cpp` | Real MoE expert MLP component: real router/weights/ACLNN `gate→up→SiLU-mul→down`; 1M long sequence, TopK descriptor planning, double-buffered async pipeline |
+| `cpp/qwen_host_orch/kge_moe_runner.cpp` | Real MoE expert MLP component: real router/weights/ACLNN `gate→up→SiLU-mul→down`; online `relation_exec/grouped_exec`, `--planner decision`, 1M long sequence, TopK descriptor planning, double-buffered async pipeline |
+| `cpp/qwen_host_orch/relation_plan.hpp`, `parallel_plan.hpp` | Relation execution plan, serial/parallel planning, flat token mapping, member coverage checks |
+| `cpp/qwen_host_orch/relation_decision.hpp`, `kge_decision_bench.cpp` | Relation decision prototype: relation merge, weight sharing, KV union/dedup, dependency scheduling, coverage checks, and real-NPU benchmark |
 | `cpp/qwen_host_orch/kge_beam_runner.cpp` | Constrained Beam component: real OneRec SID Trie planning + ACLNN lm_head aggregate scoring + async pipeline |
 | `cpp/qwen_host_orch/kge_qwen_runner.cpp` | Qwen single-layer gate_proj validation: serial/relation parallel/pooled MemPlan/double buffer |
 | `cpp/onerec_kge/onerec_kge.cpp`, `test_ext.cpp` | OneRec-1.7B C++ Host offload: GIL-free, shared weights, Qwen3 forward + batched execution |
@@ -51,6 +53,8 @@ Validated boundaries:
 | `constrained_beam_relation_validation.md` | Constrained Beam integrated into relation planner + async pipeline |
 | `ge_baseline_validation.md` | CANN GE graph baseline and async Host-submit metric |
 | `final_supplement_validation.md` | Fair baseline, ablation, heterogeneous trace, async server pressure test |
+| `relation_execution_npu_validation.md` | Online `relation_exec/grouped_exec` packing, execution and scatter validation |
+| `relation_decision_validation.md` | Relation decision integration, `relation_exec` Host optimization, and shared-weight real-NPU validation |
 
 ## 4. Key Real-NPU Host Results
 
@@ -60,6 +64,7 @@ Validated boundaries:
 - Multi-tower 1M×4-batch (6144 relations): Host span 84.6ms vs 1123.5/1122.7ms (13.3×); e2e 526.7 vs 1250.5/1295.5ms.
 - Constrained Beam (256 branches, real OneRec SID Trie, 4-batch async): Host span 53.6ms vs 790.4ms (14.7×); e2e 58.7 vs 794.5ms; logits max_abs_err=0.
 - CANN GE async Host submit (111-relation MoE): median 0.430ms (static precompiled graph, no dynamic relation planning; graph load ~10.4s).
+- Optimized `relation_exec` Host path: 1M long workload plan 8.293ms vs grouped 8.309ms; shared-weight 4 experts merged to 1 group via `relation_exec --planner decision`, reducing Host span 0.858–0.918→0.329–0.350ms (~2.6×).
 
 ## 5. Build & Run
 
@@ -67,6 +72,11 @@ Validated boundaries:
 source /home/developer/Ascend/cann-9.2.0/set_env.sh
 bash cpp/qwen_host_orch/build_planner_agg.sh
 bash cpp/qwen_host_orch/build_moe.sh
+# Shared-weight MoE and relation-decision validation
+python3 scripts/prepare_shared_weight_workload.py
+./cpp/qwen_host_orch/kge_moe_runner --workload-dir /mnt/workspace/models/qwen_moe_shared_workload \
+  --mode relation_exec --planner decision --row-limit 0 --repeat 2 --iters 5
+
 # Beam runner
 g++ -std=c++17 -O2 -pthread -Icpp/qwen_host_orch \
   -I/home/developer/Ascend/cann-9.2.0/include \

@@ -1,0 +1,149 @@
+# 关系级决策接入与 `relation_exec` Host 路径优化验证
+
+日期：2026-12-21  
+环境：Ascend910_9362，CANN 9.2.0  
+代码版本：`62e094f` 之后的工作树
+
+## 1. 范围
+
+本次验证包含三部分：
+
+1. 关系级决策原型：`relation_decision.hpp`、`kge_decision_bench.cpp`；
+2. 主路径 `relation_exec` 的 Host 规划优化：`relation_plan.hpp`；
+3. 关系级权重共享/合并决策接入 `relation_exec --planner decision`，并在共享权重 MoE 负载上验证真实 NPU 收益。
+
+优化目标仍为 Host 侧编排性能，不以 E2E 或设备算子时间作为验收指标。
+
+## 2. 关系级决策原型
+
+### 2.1 决策能力
+
+- Dense 关系按 `(kind, stage, op, weight/view/shape/dtype/layout)` 合并；
+- 精确 `WeightKey` 复用 `WeightResource`，同 storage 不同 view 只共享存储、不错误合并；
+- KV 关系按 `KVKey` 分组，按重叠率、总行数、预算和 reducer 结合性选择共享并集或直接读取；
+- 依赖 DAG 按 stage 调度，覆盖校验检查关系成员、输出唯一性、依赖顺序和 weight 资源一致性；
+- 生产热路径仅执行 `decide()`，`verify_plan()` 作为测试/采样审计路径。
+
+### 2.2 Host 规划结果（rows=4，p50 us）
+
+| 关系数 | row_limit | relation_decision | grouped_full_plan | grouped_by_weight（仅分类） | verify（诊断） |
+|---:|---:|---:|---:|---:|---:|
+| 64 | 0 | **2.32** | 2.51 | 0.95 | 2.73 |
+| 256 | 0 | 6.49 | 6.29 | 2.40 | 10.45 |
+| 1024 | 0 | 21.76 | 19.10 | 8.57 | 44.80 |
+| 4096 | 0 | 111.53 | 95.38 | 32.66 | 284.61 |
+| 64 | 128 | **2.51** | 2.92 | 0.93 | 2.73 |
+| 256 | 128 | **7.33** | 7.99 | 2.38 | 10.45 |
+| 1024 | 128 | **25.27** | 28.25 | 8.05 | 44.80 |
+| 4096 | 128 | **101.02** | 110.58 | 30.90 | 284.61 |
+
+- `row_limit=128` 通过预计算每 class 总行数与组数、一次性预分配组和成员容量、单遍填充 member/offset/关系索引，4096 关系从优化前 126.47 us 降到 101.02 us；
+- 与完整 grouped 计划基线基本持平或更优；“仅分类”基线不构造完整执行计划与成员映射，不是同口径基线。
+
+### 2.3 KV 决策（NPU Host）
+
+| 场景 | 关系数 | 组数 | 读取行 | 输出行 | plan p50 |
+|---|---:|---:|---:|---:|---:|
+| 完全相同索引 | 512 | 1 | **256** | 131072 | 0.63 ms |
+| 不相交索引 | 512 | 512 | 131072 | 131072 | 1.19 ms |
+
+- 优化前 `kv_identical` / `kv_disjoint` plan 分别约 2.97 ms / 9.60 ms；
+- 当前仅验证 Host 决策与行数收益，尚未接入真实 NPU KV gather/reduce 内核。
+
+## 3. 主路径 `relation_exec` 优化
+
+### 3.1 改动
+
+- `select()` / `plan_relations()` 改为扁平关系 token 存储：chunk 内计数、前缀偏移、单数组填充，移除逐关系 token vector 小分配；
+- 组构造预计算每专家总行数与组数，精确预留 groups、reads、members；
+- `check_members` 支持扁平关系结构并保留完整覆盖校验；
+- 保持 `select()` / `check_members(plan, vector<Relation>)` 对外 API 兼容。
+
+### 3.2 1024 token 短负载（serial，p50 ms）
+
+`row_limit=0`：
+
+| 模式 | plan | host_span |
+|---|---:|---:|
+| `relation_exec` 优化后 | **0.056–0.064**（优化前 0.10–0.19） | **0.832–0.855** |
+| `grouped_exec` | 0.050–0.056 | 0.865–0.902 |
+
+`row_limit=128`：
+
+| 模式 | plan | host_span |
+|---|---:|---:|
+| `relation_exec` 优化后 | **0.058–0.071**（优化前 0.10–0.21） | **2.116–2.174** |
+| `grouped_exec` | 0.052–0.058 | 2.046–2.079 |
+
+### 3.3 1M token 长负载
+
+| 模式 | plan (ms) | local (ms) | fill (ms) | members (ms) | host_span (ms) |
+|---|---:|---:|---:|---:|---:|
+| `relation_exec` 优化后 | **8.293**（优化前 10.102） | 3.327 | 2.634 | 0.810 | **8.701** |
+| `grouped_exec` | 8.309 | 3.575 | 3.209 | 0 | 8.729 |
+
+- 全量校验 `1048576/1048576`，checksum 一致：`1896061428968061850`；
+- 短负载 checksum 与 grouped/relation 一致，数值校验通过。
+
+## 4. 关系级合并/共享接入 `relation_exec`
+
+### 4.1 接入方式
+
+- 新增可选规划器：`--mode relation_exec --planner decision`；
+- workload 可提供 `weight_groups.txt`，声明逻辑专家共享的 leader 权重；
+- `build_decision_workload()` 使用 leader 权重组生成 `WeightKey`；
+- 共享同一权重键的关系自动合并为同一物理组；
+- `init_ctx()` 按权重组总 token 数分配 leader 专家 buffer 容量；
+- 执行仍使用真实 ACLNN `gate/up/SiLU-mul/down`，输出按原 token 顺序回填并全量校验。
+
+### 4.2 共享权重 4 专家负载
+
+使用 `scripts/prepare_shared_weight_workload.py` 在 NPU 上生成 `qwen_moe_shared_workload`：4 个逻辑专家共享 expert_0 的真实权重，并重新计算每个专家的 `ref.bin`（expert_0 `maxerr=0.001953125`）。
+
+`row_limit=0`：
+
+| 模式 | 单 iter 组数 | plan p50 (ms) | launch p50 (ms) | host_span p50 (ms) | 校验 |
+|---|---:|---:|---:|---:|---|
+| `grouped_exec serial` | 4 | 0.050–0.056 | 0.808–0.862 | 0.858–0.918 | 5120/5120，maxerr=0 |
+| `relation_exec serial` | 4 | 0.057–0.068 | 0.801–0.804 | 0.858–0.872 | 5120/5120，maxerr=0 |
+| `relation_exec decision` | **1** | 0.065–0.076 | **0.264–0.274** | **0.329–0.350** | 5120/5120，maxerr=0.00195 |
+
+- 关系共享/合并将提交组数 **4→1**；
+- Host launch 降低约 **3.0×**，Host span 降低约 **2.6×**；
+- 合并后 Matmul batch 形状变化带来 BF16 舍入差异（maxerr=0.00195），校验通过；`grouped_exec` 与 `relation_exec serial` checksum 一致，`decision` checksum 因舍入不同而不同。
+
+`row_limit=512`：
+
+| 模式 | 组数 | launch p50 (ms) | host_span p50 (ms) |
+|---|---:|---:|---:|
+| `grouped_exec serial` | 4 | 0.856–0.934 | 0.910–0.994 |
+| `relation_exec decision` | **2** | 0.469–0.476 | 0.536–0.558 |
+
+- 关系共享/合并将组数 **4→2**，Host span 约降低 **1.7×**。
+
+## 5. 回归与测试
+
+- `test_relation_plan`：mapping、corruption、CPU expert outputs 通过；
+- `test_relation_decision`：合并、权重共享、KV union、依赖调度、故障注入通过；
+- ASan/UBSan 通过；
+- 真实 NPU 短负载/长负载/共享权重负载全量 token 校验通过。
+
+## 6. 复现命令
+
+```bash
+source /home/developer/Ascend/cann-9.2.0/set_env.sh
+g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror \
+  cpp/qwen_host_orch/test_relation_plan.cpp -o /tmp/kge-test-plan && /tmp/kge-test-plan
+g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror \
+  cpp/qwen_host_orch/test_relation_decision.cpp -o /tmp/kge-test-decision && /tmp/kge-test-decision
+bash cpp/qwen_host_orch/build_moe.sh
+python3 scripts/prepare_shared_weight_workload.py
+
+for spec in "grouped_exec serial 0" "relation_exec serial 0" "relation_exec decision 0" \
+            "grouped_exec serial 512" "relation_exec decision 512"; do
+  set -- $spec
+  ./cpp/qwen_host_orch/kge_moe_runner \
+    --workload-dir /mnt/workspace/models/qwen_moe_shared_workload \
+    --mode "$1" --planner "$2" --row-limit "$3" --repeat 2 --iters 5
+done
+```

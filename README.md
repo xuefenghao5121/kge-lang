@@ -10,6 +10,8 @@
    不调用设备接口/不做设备分配；
 2. **聚合执行层**：按 op/weight/group 分组无 padding 打包、预分配/复用 buffer、每组一次聚合 ACLNN
    Launch，多 batch 双缓冲异步提交与 device 执行重叠；对同构 dense decode 由 cost model 回退 batching。
+3. **关系级决策层**：按 `(kind, stage, op, weight/view/shape)` 合并关系、识别权重共享、对稀疏 KV 做并集/去重，
+   按依赖 DAG 调度并做关系/成员覆盖校验；通过 `relation_exec --planner decision` 接入主路径。
 
 ## 真机验证结果（Ascend910_9362，CANN 9.2.0）
 
@@ -26,12 +28,28 @@
 完整汇总与边界见 [reports/consolidated_results.md](reports/consolidated_results.md) 与
 [reports/final_supplement_validation.md](reports/final_supplement_validation.md)。
 
+## 最新关系级决策与 `relation_exec` Host 优化结果
+
+| 场景 | 关键 Host 侧结果 |
+|---|---|
+| `relation_exec` Host 规划优化（1024 token） | `row_limit=0` plan 0.056–0.064ms vs grouped 0.050–0.056ms；`row_limit=128` plan 0.058–0.071ms vs 0.052–0.058ms |
+| `relation_exec` 1M 长负载 | plan 8.293ms vs grouped 8.309ms；Host span 8.701ms vs 8.729ms |
+| 共享权重 4 专家（`relation_exec --planner decision`，`row_limit=0`） | 物理组 4→1；launch 0.808–0.862→0.264–0.274ms；Host span 0.858–0.918→0.329–0.350ms（约 2.6×） |
+| 共享权重 4 专家（`row_limit=512`） | 物理组 4→2；Host span 0.910–0.994→0.536–0.558ms（约 1.7×） |
+| 关系级决策器（rows=4，p50） | 64 关系 `row_limit=0` decide 2.32us vs 完整 grouped 计划 2.51us；4096 关系 `row_limit=128` decide 101.02us vs 110.58us |
+| KV 决策（NPU Host） | 512 条完全相同关系读取行 131072→256，plan 0.63ms；不相交回退 direct，plan 1.19ms |
+
+完整说明见 [reports/relation_decision_validation.md](reports/relation_decision_validation.md)（英文版见
+[reports/en/relation_decision_validation.md](reports/en/relation_decision_validation.md)）。
+
 ## 设计与文档
 
 - [关系驱动执行：CPU 复现、在线 MoE 基线与真机验收](docs/relation_execution.md)。新模式按计划实际读取和回填数据；上表历史测量不代表新模式的端到端性能。
 - 设计总览与代码/报告索引：[docs/relation_centric_orchestration.md](docs/relation_centric_orchestration.md)
 - 汇总结果：[reports/consolidated_results.md](reports/consolidated_results.md)
-- 详细真机报告：
+- 详细真机报告（英文版统一位于 `reports/en/`）：
+  - [reports/relation_decision_validation.md](reports/relation_decision_validation.md)
+  - [reports/relation_execution_npu_validation.md](reports/relation_execution_npu_validation.md)
   - [reports/planner_agg_validation.md](reports/planner_agg_validation.md)
   - [reports/moe_hetero_component_validation.md](reports/moe_hetero_component_validation.md)
   - [reports/moe_long_sequence_1m_validation.md](reports/moe_long_sequence_1m_validation.md)
@@ -45,7 +63,7 @@
 
 | 路径 | 内容 |
 |---|---|
-| `cpp/qwen_host_orch/` | 两级结构、MoE/多塔/约束 Beam C++ 真机 runner 及构建脚本 |
+| `cpp/qwen_host_orch/` | 两级结构、MoE/多塔/约束 Beam C++ 真机 runner、关系级决策层与构建脚本 |
 | `cpp/onerec_kge/` | OneRec-1.7B C++ Host 下沉（共享权重、无 GIL、真实 ACLNN） |
 | `cpp/cann_backend/`、`cpp/minimal_npu_op/` | CANN ACLNN 参考后端与最小自定义算子验证 |
 | `scripts/` | 真实权重/路由/Trie/描述符负载构造与真机验证脚本 |
@@ -60,6 +78,19 @@
 source /home/developer/Ascend/cann-9.2.0/set_env.sh
 bash cpp/qwen_host_orch/build_planner_agg.sh
 bash cpp/qwen_host_orch/build_moe.sh
+bash cpp/qwen_host_orch/build_decision_bench.sh
+
+# 关系级决策单测
+g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror \
+  cpp/qwen_host_orch/test_relation_plan.cpp -o /tmp/kge-test-plan && /tmp/kge-test-plan
+g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror \
+  cpp/qwen_host_orch/test_relation_decision.cpp -o /tmp/kge-test-decision && /tmp/kge-test-decision
+
+# 共享权重 MoE 验证
+python3 scripts/prepare_shared_weight_workload.py
+./cpp/qwen_host_orch/kge_moe_runner \
+  --workload-dir /mnt/workspace/models/qwen_moe_shared_workload \
+  --mode relation_exec --planner decision --row-limit 0 --repeat 2 --iters 5
 ```
 
 更完整的构建/运行命令与脚本说明见 `docs/relation_centric_orchestration.md`。

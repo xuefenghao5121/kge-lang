@@ -1,0 +1,148 @@
+# Relation-Level Decisions and `relation_exec` Host Path Validation
+
+Date: 2026-12-21  
+Environment: Ascend910_9362, CANN 9.2.0  
+Code version: working tree after `62e094f`
+
+## 1. Scope
+
+1. Relation-level decision prototype: `relation_decision.hpp`, `kge_decision_bench.cpp`;
+2. Main `relation_exec` Host planning optimization: `relation_plan.hpp`;
+3. Relation-level weight sharing/merging integrated into `relation_exec --planner decision`,
+   validated on a real-NPU shared-weight MoE workload.
+
+The optimization target remains Host orchestration overhead; E2E and device operator time are not acceptance metrics.
+
+## 2. Relation-Level Decision Prototype
+
+### 2.1 Decision Capabilities
+
+- Dense relations merge by `(kind, stage, op, weight/view/shape/dtype/layout)`;
+- Exact `WeightKey` views share `WeightResource`; the same storage with different views shares storage only and is not merged incorrectly;
+- KV relations group by `KVKey`; overlap ratio, total rows, budget and reducer associativity decide shared-union vs direct reads;
+- Dependency DAG is scheduled by stage; coverage verification checks relation members, output uniqueness, dependency order and weight-resource consistency;
+- Production hot path runs only `decide()`; `verify_plan()` is kept for tests/sampling audits.
+
+### 2.2 Host Planning Results (rows=4, p50 us)
+
+| Relations | row_limit | relation_decision | grouped_full_plan | grouped_by_weight (classification only) | verify (diagnostic) |
+|---:|---:|---:|---:|---:|---:|
+| 64 | 0 | **2.32** | 2.51 | 0.95 | 2.73 |
+| 256 | 0 | 6.49 | 6.29 | 2.40 | 10.45 |
+| 1024 | 0 | 21.76 | 19.10 | 8.57 | 44.80 |
+| 4096 | 0 | 111.53 | 95.38 | 32.66 | 284.61 |
+| 64 | 128 | **2.51** | 2.92 | 0.93 | 2.73 |
+| 256 | 128 | **7.33** | 7.99 | 2.38 | 10.45 |
+| 1024 | 128 | **25.27** | 28.25 | 8.05 | 44.80 |
+| 4096 | 128 | **101.02** | 110.58 | 30.90 | 284.61 |
+
+- For `row_limit=128`, precomputing per-class total rows and group count, preallocating group/member capacities once, and filling members/offsets/relation indices in one pass reduced 4096 relations from 126.47 us to 101.02 us;
+- Results are roughly on par with or faster than the full grouped-plan baseline. The classification-only baseline does not build a complete execution plan or member mapping and is not an apples-to-apples baseline.
+
+### 2.3 KV Decision (NPU Host)
+
+| Scenario | Relations | Groups | Read rows | Output rows | plan p50 |
+|---|---:|---:|---:|---:|---:|
+| Identical indices | 512 | 1 | **256** | 131072 | 0.63 ms |
+| Disjoint indices | 512 | 512 | 131072 | 131072 | 1.19 ms |
+
+- Before optimization, `kv_identical` / `kv_disjoint` plans were about 2.97 ms / 9.60 ms;
+- This validates Host decision and row-count reduction only; a real NPU KV gather/reduce kernel is not integrated yet.
+
+## 3. Main `relation_exec` Optimization
+
+### 3.1 Changes
+
+- `select()` / `plan_relations()` use flat relation-token storage: per-chunk counting, prefix offsets, single-array fill, removing per-relation token-vector allocations;
+- Group construction precomputes per-expert total rows and group counts, and reserves groups/reads/members exactly;
+- `check_members` supports the flat relation structure while keeping full coverage checks;
+- Public API compatibility for `select()` / `check_members(plan, vector<Relation>)` is preserved.
+
+### 3.2 1024-token Short Workload (serial, p50 ms)
+
+`row_limit=0`:
+
+| Mode | plan | host_span |
+|---|---:|---:|
+| `relation_exec` optimized | **0.056–0.064** (before: 0.10–0.19) | **0.832–0.855** |
+| `grouped_exec` | 0.050–0.056 | 0.865–0.902 |
+
+`row_limit=128`:
+
+| Mode | plan | host_span |
+|---|---:|---:|
+| `relation_exec` optimized | **0.058–0.071** (before: 0.10–0.21) | **2.116–2.174** |
+| `grouped_exec` | 0.052–0.058 | 2.046–2.079 |
+
+### 3.3 1M-token Long Workload
+
+| Mode | plan (ms) | local (ms) | fill (ms) | members (ms) | host_span (ms) |
+|---|---:|---:|---:|---:|---:|
+| `relation_exec` optimized | **8.293** (before: 10.102) | 3.327 | 2.634 | 0.810 | **8.701** |
+| `grouped_exec` | 8.309 | 3.575 | 3.209 | 0 | 8.729 |
+
+- Full validation `1048576/1048576`; checksum matches: `1896061428968061850`;
+- Short-workload checksum matches grouped/relation, and numerical validation passes.
+
+## 4. Relation-Level Merge/Sharing in `relation_exec`
+
+### 4.1 Integration
+
+- New optional planner: `--mode relation_exec --planner decision`;
+- A workload may provide `weight_groups.txt` to declare a leader weight per logical expert;
+- `build_decision_workload()` generates `WeightKey` using the leader weight group;
+- Relations sharing the same weight key merge into one physical group;
+- `init_ctx()` allocates leader-expert buffer capacity from the total token count of the weight group;
+- Execution still runs real ACLNN `gate/up/SiLU-mul/down`, scatters outputs in original token order, and validates all tokens.
+
+### 4.2 Shared-Weight 4-Expert Workload
+
+`scripts/prepare_shared_weight_workload.py` generates `qwen_moe_shared_workload` on NPU: all four logical experts share expert_0's real weights, and per-expert `ref.bin` files are regenerated (expert_0 `maxerr=0.001953125`).
+
+`row_limit=0`:
+
+| Mode | Groups per iter | plan p50 (ms) | launch p50 (ms) | host_span p50 (ms) | Validation |
+|---|---:|---:|---:|---:|---|
+| `grouped_exec serial` | 4 | 0.050–0.056 | 0.808–0.862 | 0.858–0.918 | 5120/5120, maxerr=0 |
+| `relation_exec serial` | 4 | 0.057–0.068 | 0.801–0.804 | 0.858–0.872 | 5120/5120, maxerr=0 |
+| `relation_exec decision` | **1** | 0.065–0.076 | **0.264–0.274** | **0.329–0.350** | 5120/5120, maxerr=0.00195 |
+
+- Relation sharing/merging reduces submission groups **4→1**;
+- Host launch improves about **3.0×** and Host span about **2.6×**;
+- Merged Matmul batch shapes introduce BF16 rounding differences (maxerr=0.00195), validation passes; `grouped_exec` and `relation_exec serial` share the same checksum, while `decision` differs due to rounding.
+
+`row_limit=512`:
+
+| Mode | Groups | launch p50 (ms) | host_span p50 (ms) |
+|---|---:|---:|---:|
+| `grouped_exec serial` | 4 | 0.856–0.934 | 0.910–0.994 |
+| `relation_exec decision` | **2** | 0.469–0.476 | 0.536–0.558 |
+
+- Relation sharing/merging reduces groups **4→2** and Host span by about **1.7×**.
+
+## 5. Regression and Tests
+
+- `test_relation_plan`: mapping, corruption, and CPU expert output checks pass;
+- `test_relation_decision`: merge, weight sharing, KV union, dependency scheduling, and fault injection pass;
+- ASan/UBSan pass;
+- Full token validation passes on real NPU short, long, and shared-weight workloads.
+
+## 6. Reproduction Commands
+
+```bash
+source /home/developer/Ascend/cann-9.2.0/set_env.sh
+g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror \
+  cpp/qwen_host_orch/test_relation_plan.cpp -o /tmp/kge-test-plan && /tmp/kge-test-plan
+g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror \
+  cpp/qwen_host_orch/test_relation_decision.cpp -o /tmp/kge-test-decision && /tmp/kge-test-decision
+bash cpp/qwen_host_orch/build_moe.sh
+python3 scripts/prepare_shared_weight_workload.py
+
+for spec in "grouped_exec serial 0" "relation_exec serial 0" "relation_exec decision 0" \
+            "grouped_exec serial 512" "relation_exec decision 512"; do
+  set -- $spec
+  ./cpp/qwen_host_orch/kge_moe_runner \
+    --workload-dir /mnt/workspace/models/qwen_moe_shared_workload \
+    --mode "$1" --planner "$2" --row-limit "$3" --repeat 2 --iters 5
+done
+```

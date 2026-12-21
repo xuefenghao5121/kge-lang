@@ -9,3 +9,5 @@
 - [constrained_beam_relation_validation.md](constrained_beam_relation_validation.md) — constrained beam + relation planner + async
 - [ge_baseline_validation.md](ge_baseline_validation.md) — CANN GE graph baseline
 - [final_supplement_validation.md](final_supplement_validation.md) — fair baseline, ablation, trace, async server pressure
+- [relation_execution_npu_validation.md](relation_execution_npu_validation.md) — online relation_exec/grouped_exec packing, execution and scatter validation
+- [relation_decision_validation.md](relation_decision_validation.md) — relation-level decisions, relation_exec Host optimization and shared-weight validation

@@ -29,7 +29,9 @@
 | 路径 | 作用 |
 |---|---|
 | `cpp/qwen_host_orch/kge_planner_agg_runner.cpp` | 两级结构原型：并行关系规划 + 分组打包聚合执行 + 预分配 buffer + 15 类动态场景/异构权重组验证 |
-| `cpp/qwen_host_orch/kge_moe_runner.cpp` | 真实 MoE 专家 MLP 组件：真实 router/权重/ACLNN `gate→up→SiLU-mul→down`，支持 1M 长序列、TopK 描述符规划、双缓冲异步流水 |
+| `cpp/qwen_host_orch/kge_moe_runner.cpp` | 真实 MoE 专家 MLP 组件：真实 router/权重/ACLNN `gate→up→SiLU-mul→down`，支持在线 `relation_exec/grouped_exec`、`--planner decision`、1M 长序列、TopK 描述符规划、双缓冲异步流水 |
+| `cpp/qwen_host_orch/relation_plan.hpp`、`parallel_plan.hpp` | 关系执行计划、并行/串行规划与扁平 token 映射、成员覆盖校验 |
+| `cpp/qwen_host_orch/relation_decision.hpp`、`kge_decision_bench.cpp` | 关系级决策层原型：关系合并、权重共享、KV 并集/去重、依赖调度、覆盖检查与真实 NPU 基准 |
 | `cpp/qwen_host_orch/kge_beam_runner.cpp` | 约束 Beam 组件：真实 OneRec SID Trie 约束规划 + ACLNN lm_head 聚合打分 + 异步流水 |
 | `cpp/qwen_host_orch/kge_qwen_runner.cpp` | Qwen 单层 gate_proj 场景验证：串行/关系并行/池化 MemPlan/双缓冲 |
 | `cpp/onerec_kge/onerec_kge.cpp`、`test_ext.cpp` | OneRec-1.7B C++ Host 下沉扩展：无 GIL、共享权重、Qwen3 前向 + 图/请求聚合执行 |
@@ -50,6 +52,8 @@
 | `reports/multitower_async_validation.md` | 多塔组件真机异步重叠验证 |
 | `reports/constrained_beam_relation_validation.md` | 约束 Beam 接入关系规划层 + 异步流水验证 |
 | `reports/final_supplement_validation.md` | 公平基线、消融、真实异构 trace、异步服务压测 |
+| `reports/relation_execution_npu_validation.md` | 在线 `relation_exec/grouped_exec` 打包、执行与回填真机验收 |
+| `reports/relation_decision_validation.md` | 关系级决策接入、`relation_exec` Host 优化与共享权重真机验证 |
 | `reports/ge_baseline_validation.md` | CANN GE 图引擎基线及异步 Host 提交口径 |
 
 ## 4. 已验证的关键 Host 侧结果（真机 Ascend910_9362）
@@ -86,6 +90,11 @@ g++ -std=c++17 -O2 -pthread -Icpp/qwen_host_orch \
   cpp/qwen_host_orch/kge_beam_runner.cpp \
   -L/home/developer/Ascend/cann-9.2.0/lib64 -Wl,-rpath,/home/developer/Ascend/cann-9.2.0/lib64 \
   -lascendcl -lopapi -lnnopbase -o cpp/qwen_host_orch/kge_beam_runner
+
+# 共享权重 MoE 与关系级决策验证
+python3 scripts/prepare_shared_weight_workload.py
+./cpp/qwen_host_orch/kge_moe_runner --workload-dir /mnt/workspace/models/qwen_moe_shared_workload \
+  --mode relation_exec --planner decision --row-limit 0 --repeat 2 --iters 5
 
 # 负载构造示例
 python3 scripts/prepare_qwen_moe_long_workload.py
