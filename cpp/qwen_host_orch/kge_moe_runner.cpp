@@ -16,6 +16,7 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <limits>
 #include <sstream>
 #include <string>
@@ -667,7 +668,11 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
         << ",\"row_limit\":" << row_limit << ",\"relations\":" << relations
         << ",\"useful_tokens\":" << w.total << ",\"gather_rows\":" << stats.rows
         << ",\"group_submissions\":" << stats.submissions << ",\"peak_row_bytes\":" << stats.peak_row_bytes
-        << ",\"plan_ms_total\":" << plan_ns / 1e6 << ",\"pack_ms\":" << stats.pack_ns / 1e6
+        << ",\"plan_ms_total\":" << plan_ns / 1e6
+        << ",\"select_ms\":" << totals.local_ns / 1e6 << ",\"decision_ms\":0"
+        << ",\"group_plan_ms\":" << totals.fill_ns / 1e6
+        << ",\"host_pre_npu_ms\":" << (plan_ns + stats.pack_ns) / 1e6
+        << ",\"pack_ms\":" << stats.pack_ns / 1e6
         << ",\"h2d_ms\":" << h2d_ns / 1e6 << ",\"launch_ms_total\":" << launch_ns / 1e6
         << ",\"sync_wait_ms\":" << sync_ns / 1e6 << ",\"d2h_ms\":" << d2h_ns / 1e6
         << ",\"scatter_ms\":" << stats.scatter_ns / 1e6 << ",\"e2e_ms\":" << wall_ns / 1e6
@@ -785,6 +790,12 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
                  const std::string& json_out, int planner_threads) {
   kge::decision::Options opt;
   opt.row_limit = static_cast<size_t>(row_limit);
+  opt.workers = planner_threads;
+  std::unique_ptr<kge::moe::ThreadPool> planner_pool;
+  if (planner_threads > 1) {
+    planner_pool = std::make_unique<kge::moe::ThreadPool>(planner_threads);
+    opt.pool = planner_pool.get();
+  }
   std::ofstream json;
   if (!json_out.empty()) {
     json.open(json_out);
@@ -795,8 +806,10 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
   bool verified = false;
   for (int rep = -1; rep < repeat; ++rep) {
     kge::moe::ExecutionStats stats;
-    i64 plan_ns = 0, h2d_ns = 0, d2h_ns = 0, launch_ns = 0, sync_ns = 0, wall_ns = 0;
+    i64 plan_ns = 0, select_ns = 0, decide_ns = 0, group_plan_ns = 0;
+    i64 h2d_ns = 0, d2h_ns = 0, launch_ns = 0, sync_ns = 0, wall_ns = 0;
     size_t relations = 0, groups = 0;
+    size_t decision_workers = 0, decision_tasks = 0;
     double max_error = 0;
     u64 checksum = 0;
     i64 valid = 0;
@@ -820,15 +833,23 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
     for (int it = 0; it < (rep < 0 ? 1 : iters); ++it) {
       const auto start = now_ns();
       DecisionWorkload dw = build_decision_workload(w);
+      const auto t_select = now_ns();
       auto dplan = kge::decision::decide(dw.relations, opt);
+      const auto t_decide = now_ns();
       if (!verified) {
         kge::decision::verify_plan(dw.relations, dplan, opt);
         verified = true;
       }
       auto plan = to_execution_plan(dplan, dw, w.E);
-      plan_ns += now_ns() - start;
+      const auto t_group = now_ns();
+      select_ns += t_select - start;
+      decide_ns += t_decide - t_select;
+      group_plan_ns += t_group - t_decide;
+      plan_ns += t_group - start;
       relations = dplan.stats.relations;
       groups = dplan.groups.size();
+      decision_workers = std::max(decision_workers, dplan.stats.workers);
+      decision_tasks += dplan.stats.tasks;
       auto output = kge::moe::execute(plan, w.input, w.K, compute, stats);
       wall_ns += now_ns() - start;
       auto vr = validate_tokens(w, output, tol);
@@ -843,14 +864,22 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
     row << "{\"mode\":\"" << mode_label << "\",\"repeat\":" << rep << ",\"iters\":" << iters
         << ",\"planner\":\"decision\",\"planner_reason\":\"decision\""
         << ",\"planner_min_tokens_override\":0,\"planner_threads\":" << planner_threads
-        << ",\"planner_workers_max\":0,\"planner_tasks\":0,\"local_ms\":0"
-        << ",\"prefix_ms\":0,\"fill_ms\":0,\"mapping_ms\":0,\"members_ms\":0"
+        << ",\"planner_workers_max\":" << decision_workers
+        << ",\"planner_tasks\":" << decision_tasks
+        << ",\"local_ms\":" << select_ns / 1e6
+        << ",\"prefix_ms\":0,\"fill_ms\":" << group_plan_ns / 1e6
+        << ",\"mapping_ms\":0,\"members_ms\":0"
         << ",\"host_span_ms\":" << (plan_ns + launch_ns) / 1e6
         << ",\"row_limit\":" << row_limit << ",\"relations\":" << relations
         << ",\"decision_groups\":" << groups
         << ",\"useful_tokens\":" << w.total << ",\"gather_rows\":" << stats.rows
         << ",\"group_submissions\":" << stats.submissions << ",\"peak_row_bytes\":" << stats.peak_row_bytes
-        << ",\"plan_ms_total\":" << plan_ns / 1e6 << ",\"pack_ms\":" << stats.pack_ns / 1e6
+        << ",\"plan_ms_total\":" << plan_ns / 1e6
+        << ",\"select_ms\":" << select_ns / 1e6
+        << ",\"decision_ms\":" << decide_ns / 1e6
+        << ",\"group_plan_ms\":" << group_plan_ns / 1e6
+        << ",\"host_pre_npu_ms\":" << (plan_ns + stats.pack_ns) / 1e6
+        << ",\"pack_ms\":" << stats.pack_ns / 1e6
         << ",\"h2d_ms\":" << h2d_ns / 1e6 << ",\"launch_ms_total\":" << launch_ns / 1e6
         << ",\"sync_wait_ms\":" << sync_ns / 1e6 << ",\"d2h_ms\":" << d2h_ns / 1e6
         << ",\"scatter_ms\":" << stats.scatter_ns / 1e6 << ",\"e2e_ms\":" << wall_ns / 1e6

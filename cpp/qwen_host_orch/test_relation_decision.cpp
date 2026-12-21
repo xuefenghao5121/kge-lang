@@ -310,6 +310,83 @@ static void fault_tests() {
   verify_rejects(duplicate_output, dup_plan, opt, "duplicate kv output");
 }
 
+static void require_same_plan(const DecisionPlan& a, const DecisionPlan& b) {
+  require(a.groups.size() == b.groups.size());
+  require(a.weights.size() == b.weights.size());
+  require(a.relation_first_group == b.relation_first_group);
+  require(a.relation_last_group == b.relation_last_group);
+  for (size_t i = 0; i < a.groups.size(); ++i) {
+    const auto& x = a.groups[i];
+    const auto& y = b.groups[i];
+    require(x.key == y.key);
+    require(x.rows == y.rows && x.read_rows == y.read_rows);
+    require(x.kv_shared == y.kv_shared && x.kv_rows == y.kv_rows && x.inverse == y.inverse);
+    require(x.members.size() == y.members.size());
+    for (size_t j = 0; j < x.members.size(); ++j) {
+      const auto& m = x.members[j];
+      const auto& n = y.members[j];
+      require(m.relation_id == n.relation_id && m.start == n.start &&
+              m.length == n.length && m.group_offset == n.group_offset &&
+              m.inverse_offset == n.inverse_offset);
+    }
+  }
+  for (size_t i = 0; i < a.weights.size(); ++i) {
+    require(a.weights[i].key == b.weights[i].key);
+    require(a.weights[i].relation_ids == b.weights[i].relation_ids);
+  }
+  require(a.stats.relations == b.stats.relations &&
+          a.stats.groups == b.stats.groups &&
+          a.stats.dense_relations == b.stats.dense_relations &&
+          a.stats.dense_groups == b.stats.dense_groups &&
+          a.stats.weight_views == b.stats.weight_views &&
+          a.stats.weight_storages == b.stats.weight_storages &&
+          a.stats.weight_reuses == b.stats.weight_reuses);
+}
+
+static void parallel_tests() {
+  Options serial;
+  for (size_t rl : {size_t{0}, size_t{128}}) {
+    serial.row_limit = rl;
+    std::vector<Relation> rels;
+    for (size_t i = 0; i < 8192; ++i) {
+      const int e = static_cast<int>(i % 4);
+      const int op = static_cast<int>((i / 7) % 3);
+      rels.push_back(dense_rel(i + 1, weight(static_cast<uint64_t>(e + 1), 16, 32),
+                               static_cast<int64_t>(1 + (i % 7)), op));
+    }
+    auto ref = decide(rels, serial);
+    verify_plan(rels, ref, serial);
+    for (int workers : {2, 4}) {
+      kge::moe::ThreadPool pool(workers);
+      Options opt = serial;
+      opt.workers = workers;
+      opt.pool = &pool;
+      auto got = decide(rels, opt);
+      verify_plan(rels, got, opt);
+      require_same_plan(ref, got);
+      require(got.stats.workers > 0 && got.stats.tasks > 0);
+    }
+    auto bad = rels;
+    bad[8191].rows = 0;
+    kge::moe::ThreadPool pool(4);
+    Options opt = serial;
+    opt.workers = 4;
+    opt.pool = &pool;
+    rejects([&] { decide(bad, opt); });
+  }
+  std::vector<Relation> kv;
+  const auto k = kvkey(9, 8192, 8);
+  for (size_t i = 1; i <= 4; ++i) kv.push_back(kv_rel(i, k, range_indices(0, 512)));
+  Options opt;
+  opt.workers = 4;
+  kge::moe::ThreadPool pool(4);
+  opt.pool = &pool;
+  auto serial_kv = decide(kv, Options{});
+  auto parallel_kv = decide(kv, opt);
+  verify_plan(kv, parallel_kv, opt);
+  require_same_plan(serial_kv, parallel_kv);
+}
+
 struct BenchRow {
   std::string name;
   size_t relations = 0;
@@ -384,7 +461,8 @@ int main() try {
   kv_tests();
   dependency_tests();
   fault_tests();
-  std::cout << "PASS: relation merge, weight sharing, kv union, scheduling, coverage\n";
+  parallel_tests();
+  std::cout << "PASS: relation merge, weight sharing, kv union, scheduling, coverage, parallel\n";
   bench();
   return 0;
 } catch (const std::exception& e) {

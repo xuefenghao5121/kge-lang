@@ -44,6 +44,8 @@ See [reports/en/consolidated_results.md](reports/en/consolidated_results.md) and
 | Shared-weight 4 experts (`row_limit=512`) | Physical groups 4→2; Host span 0.910–0.994→0.536–0.558 ms (~1.7×) |
 | Relation decision planner (rows=4, p50) | 64 relations `row_limit=0` decide 2.32 us vs full grouped plan 2.51 us; 4096 relations `row_limit=128` decide 101.02 us vs 110.58 us |
 | KV decision (NPU Host) | 512 identical relations read rows 131072→256, plan 0.63 ms; disjoint falls back to direct, plan 1.19 ms |
+| Relation-parallel `relation_exec` (1M tokens) | W1→W8: plan 6.053→2.420 ms (2.50×), host_span 6.453→2.821 ms; checksum matches; grouped parallel W8 2.123 ms |
+| Relation-parallel decision (16384/65536 relations) | 16384 relations W1 394.9→W4 325.2 us; 65536 relations W1 2312.9→W4 1667.0 us (1.40×) |
 
 Full details: [reports/en/relation_decision_validation.md](reports/en/relation_decision_validation.md)
 (Chinese version: [reports/relation_decision_validation.md](reports/relation_decision_validation.md)).

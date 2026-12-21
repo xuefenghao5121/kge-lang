@@ -13,6 +13,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -32,6 +33,7 @@ struct OptionsArgs {
   int repeats = 20;
   size_t row_limit = 0;
   bool plan_sweep = false;
+  bool worker_scan = false;
   int64_t K = 1536;
   int64_t N = 2240;
 };
@@ -612,11 +614,14 @@ void run_kv_planner_bench() {
 
 void run_plan_sweep(const OptionsArgs& args) {
   Options opt;
-  const int sizes[] = {64, 256, 1024, 4096};
-  const int rows_list[] = {4, 16, 64};
-  const size_t limits[] = {0, 128};
+  const int sizes[] = {64, 256, 1024, 4096, 16384, 65536};
+  const int worker_list[] = {1, 2, 4, 8};
   for (int n : sizes) {
+    std::vector<int> rows_list;
+    if (n <= 4096) rows_list = {4, 16, 64};
+    else rows_list = {4};
     for (int rows : rows_list) {
+      const size_t limits[] = {0, 128};
       for (size_t row_limit : limits) {
         Options o = opt;
         o.row_limit = row_limit;
@@ -633,34 +638,48 @@ void run_plan_sweep(const OptionsArgs& args) {
           r.rows = rows;
           rels.push_back(r);
         }
-        auto decision = decide(rels, o);
-        verify_plan(rels, decision, o);
-        std::vector<double> decide_us, grouped_us, full_us, verify_us;
-        const int reps = 7;
-        for (int rep = -1; rep < reps; ++rep) {
-          auto t0 = std::chrono::steady_clock::now();
-          auto plan = decide(rels, o);
-          auto t1 = std::chrono::steady_clock::now();
-          verify_plan(rels, plan, o);
-          auto t2 = std::chrono::steady_clock::now();
-          std::map<WeightKey, std::vector<size_t>> grouped;
-          for (const auto& r : rels) grouped[r.weight].push_back(r.id);
-          auto t3 = std::chrono::steady_clock::now();
-          auto full = grouped_full_plan(rels, o);
-          auto t4 = std::chrono::steady_clock::now();
-          if (rep < 0) continue;
-          decide_us.push_back(std::chrono::duration<double, std::micro>(t1 - t0).count());
-          verify_us.push_back(std::chrono::duration<double, std::micro>(t2 - t1).count());
-          grouped_us.push_back(std::chrono::duration<double, std::micro>(t3 - t2).count());
-          full_us.push_back(std::chrono::duration<double, std::micro>(t4 - t3).count());
+        for (int workers : worker_list) {
+          if (!args.worker_scan && workers != 1) continue;
+          std::unique_ptr<kge::moe::ThreadPool> pool;
+          if (workers > 1) pool = std::make_unique<kge::moe::ThreadPool>(workers);
+          Options wopt = o;
+          wopt.workers = workers;
+          wopt.pool = pool.get();
+          auto decision = decide(rels, wopt);
+          verify_plan(rels, decision, wopt);
+          std::vector<double> decide_us, grouped_us, full_us, verify_us;
+          const int reps = 7;
+          size_t stats_workers = 0, stats_tasks = 0;
+          for (int rep = -1; rep < reps; ++rep) {
+            auto t0 = std::chrono::steady_clock::now();
+            auto plan = decide(rels, wopt);
+            auto t1 = std::chrono::steady_clock::now();
+            verify_plan(rels, plan, wopt);
+            auto t2 = std::chrono::steady_clock::now();
+            std::map<WeightKey, std::vector<size_t>> grouped;
+            for (const auto& r : rels) grouped[r.weight].push_back(r.id);
+            auto t3 = std::chrono::steady_clock::now();
+            auto full = grouped_full_plan(rels, wopt);
+            auto t4 = std::chrono::steady_clock::now();
+            if (rep < 0) continue;
+            stats_workers = plan.stats.workers;
+            stats_tasks = plan.stats.tasks;
+            decide_us.push_back(std::chrono::duration<double, std::micro>(t1 - t0).count());
+            verify_us.push_back(std::chrono::duration<double, std::micro>(t2 - t1).count());
+            grouped_us.push_back(std::chrono::duration<double, std::micro>(t3 - t2).count());
+            full_us.push_back(std::chrono::duration<double, std::micro>(t4 - t3).count());
+          }
+          std::cout << "{\"scenario\":\"plan_sweep\",\"relations\":" << n
+                    << ",\"rows\":" << rows << ",\"row_limit\":" << row_limit
+                    << ",\"experts\":" << experts << ",\"workers\":" << workers
+                    << ",\"stats_workers\":" << stats_workers
+                    << ",\"stats_tasks\":" << stats_tasks
+                    << ",\"groups\":" << decision.groups.size()
+                    << ",\"decide_p50_us\":" << median(decide_us)
+                    << ",\"verify_p50_us\":" << median(verify_us)
+                    << ",\"grouped_p50_us\":" << median(grouped_us)
+                    << ",\"grouped_full_p50_us\":" << median(full_us) << "}\n";
         }
-        std::cout << "{\"scenario\":\"plan_sweep\",\"relations\":" << n
-                  << ",\"rows\":" << rows << ",\"row_limit\":" << row_limit
-                  << ",\"experts\":" << experts << ",\"groups\":" << decision.groups.size()
-                  << ",\"decide_p50_us\":" << median(decide_us)
-                  << ",\"verify_p50_us\":" << median(verify_us)
-                  << ",\"grouped_p50_us\":" << median(grouped_us)
-                  << ",\"grouped_full_p50_us\":" << median(full_us) << "}\n";
       }
     }
   }
@@ -683,6 +702,7 @@ OptionsArgs parse_args(int argc, char** argv) {
     else if (a == "--N") args.N = std::stoll(need());
     else if (a == "--row-limit") args.row_limit = std::stoull(need());
     else if (a == "--plan-sweep") args.plan_sweep = true;
+    else if (a == "--worker-scan") args.worker_scan = true;
     else throw std::invalid_argument("unknown argument " + a);
   }
   if (args.experts <= 0 || args.relations_per_expert <= 0 || args.rows <= 0 ||

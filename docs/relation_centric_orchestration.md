@@ -70,6 +70,8 @@
   bucketed_batched 790.4ms（14.7×），e2e 58.7 vs 794.5ms，logits max_abs_err=0；
 - CANN GE 图引擎异步 Host 提交口径（MoE 111 关系）：Host submit 中位数 0.430ms
   （静态预编译图，不含动态关系规划；图加载约 10.4s）。
+- `relation_exec` Host 路径优化后：1M 长负载 plan 8.293ms vs grouped 8.309ms；共享权重 4 专家经 `relation_exec --planner decision` 合并为 1 组，Host span 0.858–0.918→0.329–0.350ms（约 2.6×）。
+- `relation_exec --planner parallel`（1M 长负载）：W1→W8 plan 6.053→2.420ms（2.50×）、host_span 6.453→2.821ms；统一输出 `select_ms/decision_ms/group_plan_ms/host_pre_npu_ms`，checksum 一致。
 
 注：同构 dense decode 已标记为回退 batching 场景（OneRec 上两级方案 286.9 vs batching 283.4 tok/s），
 不作为关系编排优势证据。

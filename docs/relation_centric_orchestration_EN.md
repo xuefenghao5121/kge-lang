@@ -65,6 +65,7 @@ Validated boundaries:
 - Constrained Beam (256 branches, real OneRec SID Trie, 4-batch async): Host span 53.6ms vs 790.4ms (14.7×); e2e 58.7 vs 794.5ms; logits max_abs_err=0.
 - CANN GE async Host submit (111-relation MoE): median 0.430ms (static precompiled graph, no dynamic relation planning; graph load ~10.4s).
 - Optimized `relation_exec` Host path: 1M long workload plan 8.293ms vs grouped 8.309ms; shared-weight 4 experts merged to 1 group via `relation_exec --planner decision`, reducing Host span 0.858–0.918→0.329–0.350ms (~2.6×).
+- `relation_exec --planner parallel` (1M long workload): W1→W8 plan 6.053→2.420ms (2.50×), host_span 6.453→2.821ms; unified `select_ms/decision_ms/group_plan_ms/host_pre_npu_ms` output, identical checksum.
 
 ## 5. Build & Run
 

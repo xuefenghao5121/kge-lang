@@ -13,6 +13,8 @@
 #include <utility>
 #include <vector>
 
+#include "planner_pool.hpp"
+
 namespace kge::decision {
 
 enum class Kind { Dense = 0, SparseKV = 1 };
@@ -106,6 +108,8 @@ struct Options {
   size_t min_kv_rows = 256;
   double min_overlap = 0.25;
   size_t shared_budget = 8u << 20;
+  int workers = 1;
+  kge::moe::ThreadPool* pool = nullptr;
 };
 
 struct MemberDecision {
@@ -145,6 +149,8 @@ struct DecisionStats {
   size_t weight_views = 0;
   size_t weight_storages = 0;
   size_t weight_reuses = 0;
+  size_t workers = 0;
+  size_t tasks = 0;
   int64_t plan_ns = 0;
 };
 
@@ -403,6 +409,286 @@ struct KVClassKeyHash {
 
 }  // namespace detail
 
+inline DecisionPlan decide_dense_parallel(const std::vector<Relation>& relations,
+                                           const Options& options,
+                                           kge::moe::ThreadPool& pool) {
+  const int64_t t0 = detail::clock_ns();
+  DecisionPlan plan;
+  const size_t n = relations.size();
+  plan.stats.relations = n;
+  plan.stats.dense_relations = n;
+  plan.relation_first_group.assign(n, std::numeric_limits<size_t>::max());
+  plan.relation_last_group.assign(n, 0);
+
+  struct LocalClass {
+    detail::DenseClassKey key;
+    size_t count = 0;
+    size_t total_rows = 0;
+    size_t first_relation_id = 0;
+  };
+  struct ShardResult {
+    size_t begin = 0, end = 0;
+    std::vector<LocalClass> classes;
+    std::vector<uint32_t> local_class;
+  };
+  const size_t shard_count = std::min<size_t>(
+      static_cast<size_t>(std::max(1, options.workers)), std::max<size_t>(pool.size(), 1));
+  const size_t workers = std::min(shard_count, n ? n : size_t{1});
+  std::vector<ShardResult> shards(workers);
+  pool.reset_usage();
+  pool.run(workers, [&](size_t w) {
+    auto& sh = shards[w];
+    sh.begin = w * n / workers;
+    sh.end = (w + 1) * n / workers;
+    const size_t m = sh.end - sh.begin;
+    sh.local_class.resize(m);
+    sh.classes.reserve(std::min<size_t>(m, 32));
+    std::unordered_map<detail::DenseClassKey, size_t, detail::DenseClassKeyHash> index;
+    index.reserve(std::min<size_t>(m, 32) * 2 + 1);
+    std::vector<int32_t> cache(64, -1);
+    for (size_t k = 0; k < m; ++k) {
+      const size_t i = sh.begin + k;
+      const auto& r = relations[i];
+      detail::validate_relation(r);
+      const size_t wh = detail::WeightKeyHash{}(r.weight);
+      size_t dh = wh;
+      detail::hash_mix(dh, static_cast<size_t>(r.op));
+      int32_t& slot = cache[dh & 63];
+      if (slot >= 0) {
+        const size_t cand = static_cast<size_t>(slot);
+        const auto& ck = sh.classes[cand].key;
+        if (ck.op == r.op && ck.weight == r.weight) {
+          ++sh.classes[cand].count;
+          sh.classes[cand].total_rows += static_cast<size_t>(r.rows);
+          sh.local_class[k] = static_cast<uint32_t>(cand);
+          continue;
+        }
+      }
+      detail::DenseClassKey key{0, r.op, r.weight};
+      auto it = index.find(key);
+      size_t ci = 0;
+      if (it == index.end()) {
+        ci = sh.classes.size();
+        index.emplace(key, ci);
+        LocalClass lc;
+        lc.key = key;
+        lc.count = 1;
+        lc.total_rows = static_cast<size_t>(r.rows);
+        lc.first_relation_id = r.id;
+        sh.classes.push_back(lc);
+      } else {
+        ci = it->second;
+        ++sh.classes[ci].count;
+        sh.classes[ci].total_rows += static_cast<size_t>(r.rows);
+      }
+      slot = static_cast<int32_t>(ci);
+      sh.local_class[k] = static_cast<uint32_t>(ci);
+    }
+  });
+
+  struct DenseClass {
+    detail::DenseClassKey key;
+    size_t count = 0;
+    size_t total_rows = 0;
+    size_t first_relation_id = 0;
+    size_t weight_index = 0;
+    size_t group_index = 0;
+    size_t original_index = 0;
+  };
+  std::unordered_map<detail::DenseClassKey, size_t, detail::DenseClassKeyHash> global_index;
+  global_index.reserve(64);
+  std::vector<DenseClass> dense_classes;
+  dense_classes.reserve(16);
+  std::vector<int32_t> global_cache(64, -1);
+  std::vector<uint32_t> rel_class(n, 0);
+  for (auto& sh : shards) {
+    std::vector<uint32_t> local_to_global(sh.classes.size(), 0);
+    for (size_t lc = 0; lc < sh.classes.size(); ++lc) {
+      const auto& src = sh.classes[lc];
+      const size_t wh = detail::WeightKeyHash{}(src.key.weight);
+      size_t dh = wh;
+      detail::hash_mix(dh, static_cast<size_t>(src.key.op));
+      int32_t& slot = global_cache[dh & 63];
+      size_t gi = std::numeric_limits<size_t>::max();
+      if (slot >= 0) {
+        const size_t cand = static_cast<size_t>(slot);
+        const auto& ck = dense_classes[cand].key;
+        if (ck.op == src.key.op && ck.weight == src.key.weight) gi = cand;
+      }
+      if (gi == std::numeric_limits<size_t>::max()) {
+        auto it = global_index.find(src.key);
+        if (it == global_index.end()) {
+          gi = dense_classes.size();
+          global_index.emplace(src.key, gi);
+          DenseClass dc;
+          dc.key = src.key;
+          dc.count = src.count;
+          dc.total_rows = src.total_rows;
+          dc.first_relation_id = src.first_relation_id;
+          dc.original_index = gi;
+          dense_classes.push_back(dc);
+        } else {
+          gi = it->second;
+          dense_classes[gi].count += src.count;
+          dense_classes[gi].total_rows += src.total_rows;
+        }
+      } else {
+        dense_classes[gi].count += src.count;
+        dense_classes[gi].total_rows += src.total_rows;
+      }
+      slot = static_cast<int32_t>(gi);
+      local_to_global[lc] = static_cast<uint32_t>(gi);
+    }
+    for (size_t k = 0; k < sh.local_class.size(); ++k)
+      rel_class[sh.begin + k] = local_to_global[sh.local_class[k]];
+  }
+
+  struct WeightEntry {
+    WeightKey key;
+    size_t count = 0;
+  };
+  std::unordered_map<WeightKey, size_t, detail::WeightKeyHash> weight_index;
+  weight_index.reserve(16);
+  std::vector<WeightEntry> weight_entries;
+  weight_entries.reserve(8);
+  std::unordered_set<uint64_t> storages;
+  storages.reserve(16);
+  for (auto& c : dense_classes) {
+    auto it = weight_index.find(c.key.weight);
+    if (it == weight_index.end()) {
+      const size_t wi = weight_entries.size();
+      weight_index.emplace(c.key.weight, wi);
+      WeightEntry we;
+      we.key = c.key.weight;
+      we.count = c.count;
+      weight_entries.push_back(we);
+      c.weight_index = wi;
+      storages.insert(c.key.weight.storage);
+    } else {
+      c.weight_index = it->second;
+      weight_entries[it->second].count += c.count;
+    }
+  }
+
+  std::stable_sort(dense_classes.begin(), dense_classes.end(),
+                   [](const DenseClass& a, const DenseClass& b) {
+                     if (a.key.op != b.key.op) return a.key.op < b.key.op;
+                     if (!(a.key.weight == b.key.weight)) return a.key.weight < b.key.weight;
+                     return a.first_relation_id < b.first_relation_id;
+                   });
+  std::vector<uint32_t> old_to_new(dense_classes.size(), 0);
+  for (size_t j = 0; j < dense_classes.size(); ++j)
+    old_to_new[dense_classes[j].original_index] = static_cast<uint32_t>(j);
+  for (size_t i = 0; i < n; ++i)
+    rel_class[i] = old_to_new[rel_class[i]];
+
+  std::vector<WeightResource> weights(weight_entries.size());
+  for (size_t w = 0; w < weight_entries.size(); ++w) {
+    weights[w].key = weight_entries[w].key;
+    weights[w].relation_ids.reserve(weight_entries[w].count);
+  }
+  const size_t dense_cap = options.row_limit ? options.row_limit
+                                             : std::numeric_limits<size_t>::max();
+  size_t total_groups = 0;
+  if (dense_cap == std::numeric_limits<size_t>::max()) {
+    total_groups = dense_classes.size();
+  } else {
+    for (const auto& c : dense_classes)
+      total_groups += (c.total_rows + dense_cap - 1) / dense_cap;
+  }
+  plan.groups.resize(total_groups);
+  size_t group_cursor = 0;
+  for (size_t j = 0; j < dense_classes.size(); ++j) {
+    auto& c = dense_classes[j];
+    c.group_index = group_cursor;
+    const size_t groups = dense_cap == std::numeric_limits<size_t>::max()
+                              ? size_t{1}
+                              : (c.total_rows + dense_cap - 1) / dense_cap;
+    const size_t reserve_members =
+        dense_cap == std::numeric_limits<size_t>::max()
+            ? c.count
+            : std::min(c.count, dense_cap);
+    for (size_t k = 0; k < groups; ++k) {
+      auto& g = plan.groups[group_cursor++];
+      g.key.kind = Kind::Dense;
+      g.key.stage = 0;
+      g.key.op = c.key.op;
+      g.key.weight = c.key.weight;
+      g.members.reserve(reserve_members);
+    }
+  }
+  plan.stats.dense_groups = total_groups;
+
+  std::vector<size_t> class_offsets(dense_classes.size() + 1, 0);
+  for (size_t c = 0; c < dense_classes.size(); ++c)
+    class_offsets[c + 1] = class_offsets[c] + dense_classes[c].count;
+  std::vector<size_t> class_relations(n);
+  std::vector<size_t> class_cursor = class_offsets;
+  for (size_t i = 0; i < n; ++i) {
+    const size_t ci = rel_class[i];
+    class_relations[class_cursor[ci]++] = i;
+    weights[dense_classes[ci].weight_index].relation_ids.push_back(relations[i].id);
+  }
+  pool.run(dense_classes.size(), [&](size_t ci) {
+    const auto& c = dense_classes[ci];
+    const size_t begin = class_offsets[ci];
+    const size_t stop = class_offsets[ci + 1];
+    if (dense_cap == std::numeric_limits<size_t>::max()) {
+      const size_t gi = c.group_index;
+      auto& g = plan.groups[gi];
+      size_t offset = 0;
+      for (size_t k = begin; k < stop; ++k) {
+        const size_t idx = class_relations[k];
+        const auto& r = relations[idx];
+        const size_t rows = detail::relation_rows(r);
+        g.members.push_back(MemberDecision{r.id, 0, rows, offset, 0});
+        offset += rows;
+        plan.relation_first_group[idx] = gi;
+        plan.relation_last_group[idx] = gi;
+      }
+      g.rows = offset;
+      g.read_rows = offset;
+      return;
+    }
+    size_t gi = c.group_index;
+    size_t rows_current = 0;
+    for (size_t k = begin; k < stop; ++k) {
+      const size_t idx = class_relations[k];
+      const auto& r = relations[idx];
+      size_t remaining = detail::relation_rows(r);
+      size_t start = 0;
+      while (remaining > 0) {
+        if (rows_current == dense_cap) {
+          ++gi;
+          rows_current = 0;
+        }
+        auto& g = plan.groups[gi];
+        const size_t take = std::min(remaining, dense_cap - rows_current);
+        g.members.push_back(MemberDecision{r.id, start, take, rows_current, 0});
+        g.rows += take;
+        g.read_rows = g.rows;
+        rows_current += take;
+        if (plan.relation_first_group[idx] == std::numeric_limits<size_t>::max())
+          plan.relation_first_group[idx] = gi;
+        plan.relation_last_group[idx] = gi;
+        remaining -= take;
+        start += take;
+      }
+    }
+  });
+  plan.stats.groups = plan.groups.size();
+  plan.stats.workers = pool.workers_used();
+  plan.stats.tasks = workers + dense_classes.size();
+  plan.weights = std::move(weights);
+  for (const auto& w : plan.weights)
+    if (w.relation_ids.size() > 1)
+      plan.stats.weight_reuses += w.relation_ids.size() - 1;
+  plan.stats.weight_views = plan.weights.size();
+  plan.stats.weight_storages = storages.size();
+  plan.stats.plan_ns = detail::clock_ns() - t0;
+  return plan;
+}
+
 inline DecisionPlan decide_dense_fast(const std::vector<Relation>& relations,
                                       const Options& options) {
   const int64_t t0 = detail::clock_ns();
@@ -613,7 +899,14 @@ inline DecisionPlan decide(const std::vector<Relation>& relations, const Options
     if (r.kind != Kind::Dense) all_dense = false;
     if (!r.deps.empty()) any_deps = true;
   }
-  if (all_dense && !any_deps) return decide_dense_fast(relations, options);
+  if (all_dense && !any_deps) {
+    if (options.workers > 1 && relations.size() >= 8192) {
+      if (options.pool) return decide_dense_parallel(relations, options, *options.pool);
+      kge::moe::ThreadPool local_pool(options.workers);
+      return decide_dense_parallel(relations, options, local_pool);
+    }
+    return decide_dense_fast(relations, options);
+  }
   DecisionPlan plan;
   plan.stats.relations = n;
   detail::IdIndex id_index;

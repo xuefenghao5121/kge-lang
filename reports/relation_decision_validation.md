@@ -121,14 +121,65 @@
 
 - 关系共享/合并将组数 **4→2**，Host span 约降低 **1.7×**。
 
-## 5. 回归与测试
+## 5. Host 预处理计时链路与关系并行加速验证
+
+### 5.1 统一计时段
+
+runner JSON 新增并统一输出以下 Host 分段字段：
+
+```text
+select_ms          // request/route/chunk -> 关系/组输入扫描
+decision_ms        // 关系级决策（merge/weight share/KV union/调度）
+group_plan_ms      // member/offset/物理组映射与转换
+pack_ms            // Host 侧按组打包
+host_pre_npu_ms    // plan_ms_total + pack_ms，即 NPU 处理前 Host 开销
+launch_ms_total    // ACLNN 提交
+host_span_ms       // plan_ms_total + launch_ms_total
+```
+
+`relation_exec/grouped_exec/relation_exec --planner decision` 均输出统一的 `select_ms/decision_ms/group_plan_ms/host_pre_npu_ms`；决策路径额外统计 `planner_workers_max/planner_tasks`。示例（1024 token，5 iters 累计/平均口径）：
+
+| 模式 | plan p50 (ms) | select | decision | group_plan | host_pre_npu | host_span |
+|---|---:|---:|---:|---:|---:|---:|
+| `grouped_exec serial` | 0.0478 | 0.0307 | 0 | 0.0089 | 1.4196 | 0.9492 |
+| `relation_exec serial` | 0.0569 | 0.0226 | 0 | 0.0203 | 1.4541 | 0.9327 |
+| `relation_exec decision` | 0.0805 | 0.0281 | 0.0363 | 0.0161 | 1.4915 | 0.8944 |
+
+### 5.2 关系级并行决策扩展
+
+`relation_decision` 新增 Dense 关系并行路径：按连续关系分片，worker 并行校验/分类，协调线程按原顺序归并，class 级并行生成成员；并行计划与串行参考逐项一致（`test_relation_decision` 覆盖 8192 关系、W=2/4、row_limit=0/128）。关系数 `<8192` 时回退串行，避免线程池唤醒成本。
+
+NPU Host 扫描（rows=4，row_limit=0，p50 us）：
+
+| 关系数 | workers=1 | workers=2 | workers=4 | workers=8 | 最速加速 |
+|---:|---:|---:|---:|---:|---:|
+| 4096 | 111.2 | 109.9 | 110.2 | 112.4 | 串行回退 |
+| 16384 | 394.9 | 372.9 | **325.2** | 356.1 | 1.21× |
+| 65536 | 2312.9 | 2097.1 | 1667.0 | **1653.5** | 1.40× |
+
+### 5.3 `relation_exec` 关系并行 Host 预处理（1M 长负载）
+
+`relation_exec --planner parallel`，`row_limit=0`，NPU 真实设备校验：
+
+| workers | plan_ms_total | select_ms | group_plan_ms | launch_ms_total | host_span_ms | 校验 |
+|---:|---:|---:|---:|---:|---:|---|
+| 1 | 6.053 | 2.741 | 0.808 | 0.400 | 6.453 | 1048576/1048576 |
+| 2 | 4.134 | 1.555 | 1.169 | 0.410 | 4.544 | 1048576/1048576 |
+| 4 | 2.766 | 0.773 | 1.229 | 0.424 | 3.190 | 1048576/1048576 |
+| 8 | **2.420** | **0.476** | 1.421 | 0.401 | **2.821** | 1048576/1048576 |
+
+- W1→W8：plan 2.50×、host_span 2.29×；`select_ms` 2.741→0.476ms（5.76×），`mapping_ms` 2.415→0.375ms（6.44×）；
+- 所有 worker 数 checksum 一致：`1896061428968061850`；
+- 公平基线 `grouped_exec --planner parallel`：W1 6.548ms→W8 2.123ms（3.08×）；W8 时 relation 比 grouped 多约 0.30ms 成员覆盖/关系语义成本，但整体仍由并行扫描显著加速。
+
+## 6. 回归与测试
 
 - `test_relation_plan`：mapping、corruption、CPU expert outputs 通过；
 - `test_relation_decision`：合并、权重共享、KV union、依赖调度、故障注入通过；
 - ASan/UBSan 通过；
 - 真实 NPU 短负载/长负载/共享权重负载全量 token 校验通过。
 
-## 6. 复现命令
+## 7. 复现命令
 
 ```bash
 source /home/developer/Ascend/cann-9.2.0/set_env.sh

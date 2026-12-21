@@ -120,14 +120,74 @@ The optimization target remains Host orchestration overhead; E2E and device oper
 
 - Relation sharing/merging reduces groups **4→2** and Host span by about **1.7×**.
 
-## 5. Regression and Tests
+## 5. Host Pre-NPU Timing Chain and Relation-Parallel Scaling
+
+### 5.1 Unified Timing Segments
+
+Runner JSON now reports unified Host segments:
+
+```text
+select_ms          // request/route/chunk -> relation/group input scanning
+decision_ms        // relation-level decisions (merge/weight share/KV union/scheduling)
+group_plan_ms      // member/offset/physical group mapping and conversion
+pack_ms            // Host-side group packing
+host_pre_npu_ms    // plan_ms_total + pack_ms, Host cost before NPU processing
+launch_ms_total    // ACLNN submission
+host_span_ms       // plan_ms_total + launch_ms_total
+```
+
+`relation_exec/grouped_exec/relation_exec --planner decision` all emit
+`select_ms/decision_ms/group_plan_ms/host_pre_npu_ms`; the decision path also reports
+`planner_workers_max/planner_tasks`. Example (1024 tokens, 5 iters aggregate/average):
+
+| Mode | plan p50 (ms) | select | decision | group_plan | host_pre_npu | host_span |
+|---|---:|---:|---:|---:|---:|---:|
+| `grouped_exec serial` | 0.0478 | 0.0307 | 0 | 0.0089 | 1.4196 | 0.9492 |
+| `relation_exec serial` | 0.0569 | 0.0226 | 0 | 0.0203 | 1.4541 | 0.9327 |
+| `relation_exec decision` | 0.0805 | 0.0281 | 0.0363 | 0.0161 | 1.4915 | 0.8944 |
+
+### 5.2 Relation-Level Parallel Decision Scaling
+
+`relation_decision` now has a Dense relation-parallel path: contiguous relation sharding,
+parallel validation/classification, ordered coordinator merge, and class-level parallel member
+generation. Parallel plans match the serial reference item-by-item (`test_relation_decision`
+covers 8192 relations, W=2/4, row_limit=0/128). Relation counts below 8192 fall back to serial
+to avoid thread-pool wake-up overhead.
+
+NPU Host sweep (rows=4, row_limit=0, p50 us):
+
+| Relations | workers=1 | workers=2 | workers=4 | workers=8 | Best speedup |
+|---:|---:|---:|---:|---:|---:|
+| 4096 | 111.2 | 109.9 | 110.2 | 112.4 | serial fallback |
+| 16384 | 394.9 | 372.9 | **325.2** | 356.1 | 1.21× |
+| 65536 | 2312.9 | 2097.1 | 1667.0 | **1653.5** | 1.40× |
+
+### 5.3 `relation_exec` Relation-Parallel Host Pre-Processing (1M Long Workload)
+
+`relation_exec --planner parallel`, `row_limit=0`, validated on real NPU:
+
+| workers | plan_ms_total | select_ms | group_plan_ms | launch_ms_total | host_span_ms | Validation |
+|---:|---:|---:|---:|---:|---:|---|
+| 1 | 6.053 | 2.741 | 0.808 | 0.400 | 6.453 | 1048576/1048576 |
+| 2 | 4.134 | 1.555 | 1.169 | 0.410 | 4.544 | 1048576/1048576 |
+| 4 | 2.766 | 0.773 | 1.229 | 0.424 | 3.190 | 1048576/1048576 |
+| 8 | **2.420** | **0.476** | 1.421 | 0.401 | **2.821** | 1048576/1048576 |
+
+- W1→W8: plan 2.50× and host_span 2.29×; `select_ms` 2.741→0.476 ms (5.76×),
+  `mapping_ms` 2.415→0.375 ms (6.44×);
+- checksum matches across worker counts: `1896061428968061850`;
+- fair baseline `grouped_exec --planner parallel`: W1 6.548 ms→W8 2.123 ms (3.08×); at W8,
+  relation adds about 0.30 ms of member/coverage/relation semantics cost on top of grouped,
+  while parallel scanning still greatly accelerates overall Host pre-processing.
+
+## 6. Regression and Tests
 
 - `test_relation_plan`: mapping, corruption, and CPU expert output checks pass;
 - `test_relation_decision`: merge, weight sharing, KV union, dependency scheduling, and fault injection pass;
 - ASan/UBSan pass;
 - Full token validation passes on real NPU short, long, and shared-weight workloads.
 
-## 6. Reproduction Commands
+## 7. Reproduction Commands
 
 ```bash
 source /home/developer/Ascend/cann-9.2.0/set_env.sh
