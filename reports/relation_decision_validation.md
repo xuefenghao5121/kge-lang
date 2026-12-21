@@ -275,6 +275,32 @@ runner 新增 `--reference-check=off|sampled|full`：
 
 单元测试同时对 `decision_plan_equivalent` / `execution_plan_equivalent` 做了变异反例校验（修改 group rows / reads 后返回不一致）。
 
+### 5.8 显式 Pass 拆分与 `--explain-json`
+
+新增 `PassDiagnostic/GroupDiagnostic/DecisionDiagnostics` 以及 `diagnose_decision()`，将决策诊断拆成 8 个显式 pass：
+
+```text
+validate_relations
+canonicalize_execution_keys
+classify_and_merge
+plan_weight_resources
+plan_kv
+schedule
+build_physical_plan
+verify_coverage
+```
+
+- 默认热路径仍走融合实现，诊断逻辑不进入 `decide()` 热路径；
+- runner 新增 `--explain-json <path>`，输出结构化 JSON：
+  - 每个 pass 的耗时、关系数、class/group/member/rows、merged/fallback/worker/task；
+  - 每个 group 的 kind/expert/op/rows/read_rows/members/reason；
+  - `groups_omitted` 控制大 group 场景输出上限；
+- 真实 NPU 示例（111 关系，`relation_exec --planner decision --plan-cache`）：
+  - `classes=4`、`groups=4`、`merged_groups=4`；
+  - validate/canonicalize/classify/weight/kv/schedule/physical/verify 各 pass 独立 ns；
+  - `verify_coverage verified=true`；
+  - `plan_equivalent=1`，校验 `1024/1024`，checksum `2282858104718064917`。
+
 ## 6. 回归与测试
 
 - `test_relation_plan`：mapping、corruption、CPU expert outputs 通过；

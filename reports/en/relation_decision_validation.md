@@ -293,6 +293,32 @@ Real-NPU validation (1024 tokens, 2 reps × 5 iters):
 
 Unit tests also mutate plans to verify `decision_plan_equivalent` / `execution_plan_equivalent` reject group rows/reads mismatches.
 
+### 5.8 Explicit Pass Split and `--explain-json`
+
+Added `PassDiagnostic/GroupDiagnostic/DecisionDiagnostics` and `diagnose_decision()`, exposing 8 explicit passes:
+
+```text
+validate_relations
+canonicalize_execution_keys
+classify_and_merge
+plan_weight_resources
+plan_kv
+schedule
+build_physical_plan
+verify_coverage
+```
+
+- The default hot path remains the fused implementation; diagnostic logic is outside `decide()`;
+- The runner adds `--explain-json <path>` emitting structured JSON with:
+  - per-pass timing, relation/class/group/member/rows counts, merged/fallback/worker/task data;
+  - per-group kind/expert/op/rows/read_rows/members/reason;
+  - `groups_omitted` to cap large-group output;
+- Real-NPU example (111 relations, `relation_exec --planner decision --plan-cache`):
+  - `classes=4`, `groups=4`, `merged_groups=4`;
+  - independent ns timing for validate/canonicalize/classify/weight/kv/schedule/physical/verify passes;
+  - `verify_coverage verified=true`;
+  - `plan_equivalent=1`, validation `1024/1024`, checksum `2282858104718064917`.
+
 ## 6. Regression and Tests
 
 - `test_relation_plan`: mapping, corruption, and CPU expert output checks pass;

@@ -971,7 +971,8 @@ bool reference_check_decision(const WorkloadData& w, const CachedDecisionPlan& c
 int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_label,
                  i64 row_limit, int repeat, int iters, double tol,
                  const std::string& json_out, int planner_threads, bool explain,
-                 bool plan_cache, ReferenceCheckMode ref_mode) {
+                 bool plan_cache, ReferenceCheckMode ref_mode,
+                 const std::string& explain_json_path) {
   kge::decision::Options opt;
   opt.row_limit = static_cast<size_t>(row_limit);
   opt.workers = planner_threads;
@@ -990,6 +991,7 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
   int failed = 0;
   bool verified = false;
   bool explained = false;
+  bool diag_written = false;
   size_t ref_counter = 0;
   kge::moe::ExecutionWorkspace<uint16_t> workspace;
   for (int rep = -1; rep < repeat; ++rep) {
@@ -1068,6 +1070,13 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
         }
       }
       const auto& dplan = cp->decision;
+      if (!explain_json_path.empty() && !diag_written) {
+        auto diag = kge::decision::diagnose_decision(cp->workload.relations, opt, dplan);
+        std::ofstream df(explain_json_path);
+        if (!df) throw std::runtime_error("cannot open explain-json path");
+        df << diag.to_json();
+        diag_written = true;
+      }
       if (explain && !explained) {
         std::cerr << kge::decision::explain_decision(dplan);
         explained = true;
@@ -1211,6 +1220,7 @@ int main(int argc, char** argv) {
   bool explain = false;
   bool plan_cache = false;
   std::string ref_mode_str = "off";
+  std::string explain_json_path;
   i64 validate_rows = 0, row_limit = 0, min_tokens = 0;
   std::string policy = "serial";
   double tol = 0.05;
@@ -1244,6 +1254,7 @@ int main(int argc, char** argv) {
     else if (a == "--explain") explain = true;
     else if (a == "--plan-cache") plan_cache = true;
     else if (a == "--reference-check") ref_mode_str = need("--reference-check");
+    else if (a == "--explain-json") explain_json_path = need("--explain-json");
     else { std::cerr << "unknown arg " << a << "\n"; return 2; }
   }
   ReferenceCheckMode ref_mode = ReferenceCheckMode::Off;
@@ -1295,11 +1306,18 @@ int main(int argc, char** argv) {
     WorkloadData w = load_workload(workload_dir, experts, 1536, 2240, online);
     ModeCtx ctx;
     const bool use_decision = decision_mode || (mode == "relation_exec" && policy == "decision");
+    if (!explain_json_path.empty() && !use_decision) {
+      std::cerr << "--explain-json requires relation_exec --planner decision\n";
+      cleanup(ctx);
+      aclFinalize();
+      return 2;
+    }
     init_ctx(w, ctx, padded, online, row_limit, use_decision);
     if (online) {
       int status = use_decision
                        ? run_decision(w, ctx, mode, row_limit, repeat, iters, tol, json_out,
-                                      planner_threads, explain, plan_cache, ref_mode)
+                                      planner_threads, explain, plan_cache, ref_mode,
+                                      explain_json_path)
                        : run_online(w, ctx, mode, row_limit, repeat, iters, tol, json_out, policy,
                                     planner_threads, min_tokens, plan_cache, ref_mode);
       cleanup(ctx);

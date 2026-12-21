@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <limits>
 #include <sstream>
+#include <string>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -201,6 +202,119 @@ struct DecisionStats {
   size_t fallback_non_deterministic = 0;
   size_t load_imbalance = 0;
   int64_t plan_ns = 0;
+};
+
+struct PassDiagnostic {
+  std::string name;
+  int64_t ns = 0;
+  size_t relations_in = 0;
+  size_t relations_out = 0;
+  size_t classes = 0;
+  size_t groups = 0;
+  size_t members = 0;
+  size_t rows = 0;
+  size_t storages = 0;
+  size_t tasks = 0;
+  size_t workers = 0;
+  size_t load_imbalance = 0;
+  size_t merged_groups = 0;
+  size_t dense_relations = 0;
+  size_t kv_relations = 0;
+  size_t kv_shared_groups = 0;
+  size_t kv_direct_groups = 0;
+  size_t fallback_small = 0;
+  size_t fallback_budget = 0;
+  size_t fallback_low_overlap = 0;
+  size_t fallback_non_associative = 0;
+  size_t fallback_non_deterministic = 0;
+  size_t weight_reuses = 0;
+  bool verified = false;
+};
+
+struct GroupDiagnostic {
+  size_t index = 0;
+  Kind kind = Kind::Dense;
+  int op = 0;
+  int expert = -1;
+  size_t rows = 0;
+  size_t read_rows = 0;
+  size_t members = 0;
+  GroupReason reason = GroupReason::Single;
+};
+
+struct DecisionDiagnostics {
+  std::string mode;
+  DecisionStats stats;
+  std::vector<PassDiagnostic> passes;
+  std::vector<GroupDiagnostic> groups;
+  size_t groups_omitted = 0;
+
+  std::string to_json() const {
+    std::ostringstream os;
+    os << "{\n  \"mode\":\"" << mode << "\",\n  \"stats\":{";
+    os << "\"relations\":" << stats.relations
+       << ",\"groups\":" << stats.groups
+       << ",\"dense_relations\":" << stats.dense_relations
+       << ",\"dense_groups\":" << stats.dense_groups
+       << ",\"kv_relations\":" << stats.kv_relations
+       << ",\"kv_shared_groups\":" << stats.kv_shared_groups
+       << ",\"kv_direct_groups\":" << stats.kv_direct_groups
+       << ",\"kv_direct_rows\":" << stats.kv_direct_rows
+       << ",\"kv_shared_rows\":" << stats.kv_shared_rows
+       << ",\"kv_output_rows\":" << stats.kv_output_rows
+       << ",\"weight_views\":" << stats.weight_views
+       << ",\"weight_storages\":" << stats.weight_storages
+       << ",\"weight_reuses\":" << stats.weight_reuses
+       << ",\"merged_groups\":" << stats.merged_groups
+       << ",\"fallback_small\":" << stats.fallback_small
+       << ",\"fallback_budget\":" << stats.fallback_budget
+       << ",\"fallback_low_overlap\":" << stats.fallback_low_overlap
+       << ",\"fallback_non_associative\":" << stats.fallback_non_associative
+       << ",\"fallback_non_deterministic\":" << stats.fallback_non_deterministic
+       << ",\"workers\":" << stats.workers
+       << ",\"tasks\":" << stats.tasks
+       << ",\"load_imbalance\":" << stats.load_imbalance
+       << ",\"classify_ns\":" << stats.classify_ns
+       << ",\"group_ns\":" << stats.group_ns
+       << ",\"plan_ns\":" << stats.plan_ns << "},\n  \"passes\":[\n";
+    for (size_t i = 0; i < passes.size(); ++i) {
+      const auto& p = passes[i];
+      if (i) os << ",\n";
+      os << "    {\"name\":\"" << p.name << "\",\"ns\":" << p.ns
+         << ",\"relations_in\":" << p.relations_in
+         << ",\"relations_out\":" << p.relations_out
+         << ",\"classes\":" << p.classes << ",\"groups\":" << p.groups
+         << ",\"members\":" << p.members << ",\"rows\":" << p.rows
+         << ",\"storages\":" << p.storages << ",\"tasks\":" << p.tasks
+         << ",\"workers\":" << p.workers
+         << ",\"load_imbalance\":" << p.load_imbalance
+         << ",\"merged_groups\":" << p.merged_groups
+         << ",\"dense_relations\":" << p.dense_relations
+         << ",\"kv_relations\":" << p.kv_relations
+         << ",\"kv_shared_groups\":" << p.kv_shared_groups
+         << ",\"kv_direct_groups\":" << p.kv_direct_groups
+         << ",\"fallback_small\":" << p.fallback_small
+         << ",\"fallback_budget\":" << p.fallback_budget
+         << ",\"fallback_low_overlap\":" << p.fallback_low_overlap
+         << ",\"fallback_non_associative\":" << p.fallback_non_associative
+         << ",\"fallback_non_deterministic\":" << p.fallback_non_deterministic
+         << ",\"weight_reuses\":" << p.weight_reuses
+         << ",\"verified\":" << (p.verified ? "true" : "false") << "}";
+    }
+    os << "\n  ],\n  \"groups\":[\n";
+    for (size_t i = 0; i < groups.size(); ++i) {
+      const auto& g = groups[i];
+      if (i) os << ",\n";
+      os << "    {\"index\":" << g.index
+         << ",\"kind\":\"" << (g.kind == Kind::Dense ? "dense" : "kv")
+         << "\",\"op\":" << g.op << ",\"expert\":" << g.expert
+         << ",\"rows\":" << g.rows << ",\"read_rows\":" << g.read_rows
+         << ",\"members\":" << g.members
+         << ",\"reason\":\"" << group_reason_name(g.reason) << "\"}";
+    }
+    os << "\n  ],\n  \"groups_omitted\":" << groups_omitted << "\n}\n";
+    return os.str();
+  }
 };
 
 struct DecisionPlan {
@@ -1744,6 +1858,200 @@ inline void verify_plan(const std::vector<Relation>& relations, const DecisionPl
   for (size_t i = 0; i < n; ++i)
     if (plan.relation_first_group[i] != first[i] || plan.relation_last_group[i] != last[i])
       throw std::invalid_argument("relation group index stats mismatch");
+}
+
+inline DecisionDiagnostics diagnose_decision(const std::vector<Relation>& relations,
+                                             const Options& options,
+                                             const DecisionPlan& plan) {
+  DecisionDiagnostics diag;
+  diag.stats = plan.stats;
+  bool all_dense = true, any_deps = false;
+  for (const auto& r : relations) {
+    if (r.kind != Kind::Dense) all_dense = false;
+    if (!r.deps.empty()) any_deps = true;
+  }
+  if (plan.stats.workers > 0) diag.mode = "parallel";
+  else if (all_dense && !any_deps) diag.mode = "serial_dense";
+  else diag.mode = "serial_general";
+  std::vector<ExecutionKey> keys;
+  keys.reserve(relations.size());
+  std::vector<int64_t> stage;
+  size_t class_count = 0;
+  auto push_pass = [&](PassDiagnostic p) { diag.passes.push_back(std::move(p)); };
+
+  {
+    PassDiagnostic p;
+    p.name = "validate_relations";
+    const auto t0 = detail::clock_ns();
+    p.relations_in = relations.size();
+    p.relations_out = relations.size();
+    for (const auto& r : relations) {
+      detail::validate_relation(r);
+      if (r.kind == Kind::Dense) ++p.dense_relations;
+      else ++p.kv_relations;
+    }
+    p.ns = detail::clock_ns() - t0;
+    push_pass(std::move(p));
+  }
+  {
+    PassDiagnostic p;
+    p.name = "canonicalize_execution_keys";
+    const auto t0 = detail::clock_ns();
+    p.relations_in = relations.size();
+    p.relations_out = relations.size();
+    detail::IdIndex id_index;
+    id_index.build(relations);
+    stage = detail::stages(relations, id_index);
+    keys.reserve(relations.size());
+    for (size_t i = 0; i < relations.size(); ++i) {
+      const auto& r = relations[i];
+      ExecutionKey key;
+      key.kind = r.kind;
+      key.stage = stage[i];
+      key.op = r.op;
+      key.weight = r.weight;
+      key.kv = r.kv;
+      keys.push_back(key);
+    }
+    p.ns = detail::clock_ns() - t0;
+    push_pass(std::move(p));
+  }
+  {
+    PassDiagnostic p;
+    p.name = "classify_and_merge";
+    const auto t0 = detail::clock_ns();
+    p.relations_in = relations.size();
+    std::unordered_map<ExecutionKey, size_t, detail::ExecutionKeyHash> counts;
+    counts.reserve(std::min<size_t>(relations.size(), 64) * 2 + 1);
+    for (const auto& k : keys) ++counts[k];
+    p.classes = counts.size();
+    class_count = p.classes;
+    p.relations_out = counts.size();
+    for (const auto& kv : counts)
+      if (kv.second > 1) ++p.merged_groups;
+    p.ns = detail::clock_ns() - t0;
+    push_pass(std::move(p));
+  }
+  {
+    PassDiagnostic p;
+    p.name = "plan_weight_resources";
+    const auto t0 = detail::clock_ns();
+    std::unordered_map<WeightKey, size_t, detail::WeightKeyHash> weights;
+    std::unordered_set<uint64_t> storages;
+    size_t dense = 0;
+    for (const auto& r : relations) {
+      if (r.kind != Kind::Dense) continue;
+      ++dense;
+      ++weights[r.weight];
+      storages.insert(r.weight.storage);
+    }
+    p.relations_in = dense;
+    p.relations_out = weights.size();
+    p.classes = weights.size();
+    p.dense_relations = dense;
+    p.weight_reuses = dense >= weights.size() ? dense - weights.size() : 0;
+    p.storages = storages.size();
+    p.ns = detail::clock_ns() - t0;
+    push_pass(std::move(p));
+  }
+  {
+    PassDiagnostic p;
+    p.name = "plan_kv";
+    const auto t0 = detail::clock_ns();
+    size_t kv_relations = 0;
+    for (const auto& r : relations)
+      if (r.kind == Kind::SparseKV) ++kv_relations;
+    p.relations_in = kv_relations;
+    p.relations_out = kv_relations;
+    p.kv_relations = kv_relations;
+    p.kv_shared_groups = plan.stats.kv_shared_groups;
+    p.kv_direct_groups = plan.stats.kv_direct_groups;
+    p.fallback_small = plan.stats.fallback_small;
+    p.fallback_budget = plan.stats.fallback_budget;
+    p.fallback_low_overlap = plan.stats.fallback_low_overlap;
+    p.fallback_non_associative = plan.stats.fallback_non_associative;
+    p.fallback_non_deterministic = plan.stats.fallback_non_deterministic;
+    p.groups = plan.stats.kv_shared_groups + plan.stats.kv_direct_groups;
+    p.ns = detail::clock_ns() - t0;
+    push_pass(std::move(p));
+  }
+  {
+    PassDiagnostic p;
+    p.name = "schedule";
+    const auto t0 = detail::clock_ns();
+    p.relations_in = relations.size();
+    p.relations_out = relations.size();
+    p.classes = class_count;
+    p.groups = plan.groups.size();
+    p.tasks = plan.stats.tasks;
+    p.workers = plan.stats.workers;
+    p.load_imbalance = plan.stats.load_imbalance;
+    for (const auto& g : plan.groups) {
+      if (g.key.kind == Kind::Dense && g.members.size() > 1) ++p.merged_groups;
+    }
+    p.ns = detail::clock_ns() - t0;
+    push_pass(std::move(p));
+  }
+  {
+    PassDiagnostic p;
+    p.name = "build_physical_plan";
+    const auto t0 = detail::clock_ns();
+    p.relations_in = relations.size();
+    p.relations_out = relations.size();
+    p.groups = plan.groups.size();
+    size_t total_members = 0;
+    size_t total_rows = 0;
+    size_t dense_groups = 0;
+    for (const auto& g : plan.groups) {
+      if (g.key.kind == Kind::Dense) ++dense_groups;
+      total_members += g.members.size();
+      size_t sum = 0;
+      for (const auto& m : g.members) sum += m.length;
+      if (sum != g.rows) throw std::logic_error("diagnostic physical rows mismatch");
+      total_rows += g.rows;
+    }
+    p.members = total_members;
+    p.classes = dense_groups;
+    p.rows = total_rows;
+    p.ns = detail::clock_ns() - t0;
+    push_pass(std::move(p));
+  }
+  {
+    PassDiagnostic p;
+    p.name = "verify_coverage";
+    const auto t0 = detail::clock_ns();
+    p.relations_in = relations.size();
+    p.relations_out = relations.size();
+    p.groups = plan.groups.size();
+    verify_plan(relations, plan, options);
+    p.verified = true;
+    p.ns = detail::clock_ns() - t0;
+    push_pass(std::move(p));
+  }
+  const size_t limit = 128;
+  for (size_t i = 0; i < plan.groups.size() && i < limit; ++i) {
+    const auto& g = plan.groups[i];
+    GroupDiagnostic gd;
+    gd.index = i;
+    gd.kind = g.key.kind;
+    gd.op = g.key.op;
+    gd.expert = g.key.kind == Kind::Dense
+                    ? static_cast<int>(g.key.weight.storage > 0 ? g.key.weight.storage - 1 : 0)
+                    : -1;
+    gd.rows = g.rows;
+    gd.read_rows = g.read_rows;
+    gd.members = g.members.size();
+    gd.reason = g.reason;
+    diag.groups.push_back(gd);
+  }
+  if (plan.groups.size() > limit) diag.groups_omitted = plan.groups.size() - limit;
+  return diag;
+}
+
+inline DecisionDiagnostics diagnose_decision(const std::vector<Relation>& relations,
+                                             const Options& options) {
+  auto plan = decide(relations, options);
+  return diagnose_decision(relations, options, plan);
 }
 
 }  // namespace kge::decision

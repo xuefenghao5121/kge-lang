@@ -76,6 +76,7 @@
 - 快照令牌 + 计划缓存：`--plan-cache` 基于 route/weight/kv 快照与配置哈希复用 `DecisionWorkload/DecisionPlan/ExecutionPlan`；1M 长负载 plan 4.943→0.0006ms、host_span 5.344→0.409ms，快照变化显式失效重建。
 - 在线 planner 缓存与 workspace 复用：`relation_exec/grouped_exec --plan-cache` 复用 `ExecutionPlan + PlanStats`，1M plan 7.112→0.0000ms、host_span 7.548→0.383ms；`ExecutionWorkspace` 跨迭代复用 output/packed/result；`KVKey` 增加 snapshot id/version 隔离不同 KV 快照。
 - 运行时差分验证：`--reference-check=off|sampled|full` 使用独立串行参考 planner 比对优化/缓存计划，覆盖 group/members/offset/reads/writes/weights/KV inverse；不一致 fail-closed，参考耗时单独记为 `reference_check_ms`。
+- 显式 pass 诊断：`diagnose_decision()` 拆出 validate/canonicalize/classify/weight/kv/schedule/physical/verify 8 个 pass；`--explain-json` 输出每 pass 耗时/计数与 per-group reason，热路径仍保持 fused 实现。
 
 注：同构 dense decode 已标记为回退 batching 场景（OneRec 上两级方案 286.9 vs batching 283.4 tok/s），
 不作为关系编排优势证据。

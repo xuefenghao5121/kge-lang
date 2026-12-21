@@ -44,6 +44,7 @@
 | 在线 planner 计划缓存（`relation_exec/grouped_exec`） | 1024 token plan 0.050–0.066→0.0001–0.0002ms；1M plan 7.112→0.0000ms，host_span 7.548→0.383ms；checksum 一致 |
 | Host workspace buffer 复用 | `ExecutionWorkspace` 跨迭代复用 output/packed/result；长负载 pack 约 315–318ms，warmup 后无重复大缓冲分配 |
 | 运行时差分验证（`--reference-check`） | `off/sampled/full` 串行参考计划比对；成功 `plan_equivalent=1`，失败 fail-closed；参考耗时单独计 `reference_check_ms`，不污染 `plan_ms_total`/`host_span_ms` |
+| 显式 Pass 拆分 + `--explain-json` | 8 个 pass 诊断（validate→…→verify_coverage），输出 per-pass 耗时/计数与 per-group reason；热路径保持 fused 实现 |
 
 完整说明见 [reports/relation_decision_validation.md](reports/relation_decision_validation.md)（英文版见
 [reports/en/relation_decision_validation.md](reports/en/relation_decision_validation.md)）。

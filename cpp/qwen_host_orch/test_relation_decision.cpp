@@ -423,6 +423,42 @@ static void cache_tests() {
   require(h != 0 && h == fnv1a64("abc", 3) && h != fnv1a64("abd", 3));
 }
 
+static void diagnostics_tests() {
+  Options opt;
+  std::vector<Relation> rels;
+  for (size_t i = 0; i < 64; ++i)
+    rels.push_back(dense_rel(i + 1, weight(static_cast<uint64_t>(i % 4 + 1), 16, 32),
+                             1 + static_cast<int64_t>(i % 5), static_cast<int>(i % 3)));
+  auto plan = decide(rels, opt);
+  auto diag = diagnose_decision(rels, opt, plan);
+  require(diag.passes.size() == 8);
+  require(diag.passes[0].name == "validate_relations");
+  require(diag.passes[1].name == "canonicalize_execution_keys");
+  require(diag.passes[2].name == "classify_and_merge");
+  require(diag.passes[3].name == "plan_weight_resources");
+  require(diag.passes[4].name == "plan_kv");
+  require(diag.passes[5].name == "schedule");
+  require(diag.passes[6].name == "build_physical_plan");
+  require(diag.passes[7].name == "verify_coverage");
+  require(diag.passes[7].verified);
+  require(diag.mode == "serial_dense");
+  require(diag.groups.size() == plan.groups.size());
+  auto json = diag.to_json();
+  require(json.find("\"passes\"") != std::string::npos &&
+          json.find("\"validate_relations\"") != std::string::npos &&
+          json.find("\"verify_coverage\"") != std::string::npos &&
+          json.find("\"groups\"") != std::string::npos);
+  auto kv = kv_rel(1, kvkey(7, 8192, 8), range_indices(0, 512));
+  auto kv2 = kv_rel(2, kvkey(7, 8192, 8), range_indices(0, 512));
+  std::vector<Relation> kv_rels{kv, kv2};
+  Options kv_opt;
+  auto kv_plan = decide(kv_rels, kv_opt);
+  auto kv_diag = diagnose_decision(kv_rels, kv_opt, kv_plan);
+  require(kv_diag.passes[4].kv_shared_groups == 1);
+  auto d = diagnose_decision(rels, opt);
+  require(d.passes.size() == 8);
+}
+
 static void parallel_tests() {
   Options serial;
   for (size_t rl : {size_t{0}, size_t{128}}) {
@@ -543,6 +579,7 @@ int main() try {
   fault_tests();
   parallel_tests();
   cache_tests();
+  diagnostics_tests();
   std::cout << "PASS: relation merge, weight sharing, kv union, scheduling, coverage, parallel, plan cache\n";
   bench();
   return 0;
