@@ -244,6 +244,37 @@ group[0] kind=dense op=0 expert=0 rows=55 read_rows=55 members=23 reason=merged
 
 workspace buffer 复用后长负载 pack 阶段不再每个 group 重新分配大 `packed/result` 缓冲；当前长负载 `pack_ms` 约 315–318ms，规划缓存命中后 `host_pre_npu_ms` 主要由数据搬运主导。
 
+### 5.7 运行时差分验证与 fail-closed 参考路径
+
+runner 新增 `--reference-check=off|sampled|full`：
+
+- `off`：关闭（默认）；
+- `sampled`：每 4 次迭代抽样一次（含 warmup）；
+- `full`：每次迭代都校验；
+- 参考计划由独立的串行 reference planner 重新生成：
+  - 决策路径：serial `decide()`（workers=1，不走 cache）→ 比较 `DecisionPlan` 与 `ExecutionPlan`；
+  - 在线路径：serial `Planner` 重新 build → 比较 `ExecutionPlan`；
+- 比较覆盖：group key/expert/rows/members/offset/reads/writes、weight resources、relation_first/last、KV union/inverse、fallback/merged 统计；
+- 参考计算在 `plan_ms_total` / `host_span_ms` / `e2e_ms` 之外单独计时，输出 `reference_check_ms`；
+- 不一致时打印 `REFERENCE MISMATCH` 并以非零状态 fail closed，不输出成功行；成功输出 `plan_equivalent=1`、`reference_checks`、`reference_failures=0`。
+
+真实 NPU 验证（1024 token，2 reps × 5 iters）：
+
+| 模式 | 参考模式 | reference_checks/rep | reference_check_ms/rep | plan_equivalent | 校验 |
+|---|---|---:|---:|---:|---|
+| `relation_exec serial --plan-cache` | full | 5 | 0.073–0.081 | 1 | 5120/5120 |
+| `grouped_exec serial --plan-cache` | full | 5 | 0.063–0.066 | 1 | 5120/5120 |
+| `relation_exec --planner decision --plan-cache` | full | 5 | 0.118–0.120 | 1 | 5120/5120 |
+| `relation_exec --planner parallel`（4 线程） | sampled | 1 | 0.019–0.020 | 1 | 5120/5120 |
+
+1M 长负载 `relation_exec serial --plan-cache --reference-check full`：
+
+- `reference_checks=1`（warmup miss 后的测量迭代）；
+- `reference_check_ms=7.52ms` 单独记录，不进入 `plan_ms_total`（0.00002ms）与 `host_span_ms`（0.395ms）；
+- `plan_equivalent=1`，全量校验 `1048576/1048576`，checksum `1896061428968061850`。
+
+单元测试同时对 `decision_plan_equivalent` / `execution_plan_equivalent` 做了变异反例校验（修改 group rows / reads 后返回不一致）。
+
 ## 6. 回归与测试
 
 - `test_relation_plan`：mapping、corruption、CPU expert outputs 通过；

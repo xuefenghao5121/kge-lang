@@ -69,6 +69,7 @@ Validated boundaries:
 - Relation-parallel decision (after TIGA regression fix): 16384 relations W1→W4 399.3→253.8 us (1.57×); 65536 relations W1→W8 2294.1→627.8 us (3.65×); `--explain` reports group reasons/fallbacks/pass timings.
 - Snapshot tokens + plan cache: `--plan-cache` reuses `DecisionWorkload/DecisionPlan/ExecutionPlan` keyed by route/weight/kv snapshots and config hash; 1M plan 4.943→0.0006 ms, host_span 5.344→0.409 ms; snapshot changes invalidate and rebuild explicitly.
 - Online planner cache and workspace reuse: `relation_exec/grouped_exec --plan-cache` reuses `ExecutionPlan + PlanStats`, 1M plan 7.112→0.0000 ms, host_span 7.548→0.383 ms; `ExecutionWorkspace` reuses output/packed/result across iterations; `KVKey` carries snapshot id/version to isolate KV snapshots.
+- Runtime differential check: `--reference-check=off|sampled|full` compares optimized/cached plans against an independent serial reference planner over groups/members/offsets/reads/writes/weights/KV inverse; mismatch fails closed, reference cost is emitted separately as `reference_check_ms`.
 
 ## 5. Build & Run
 

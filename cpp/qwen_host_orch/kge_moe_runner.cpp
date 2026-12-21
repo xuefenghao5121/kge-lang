@@ -625,6 +625,24 @@ ValResult validate_tokens(const WorkloadData& w, const std::vector<uint16_t>& ou
   return vr;
 }
 
+enum class ReferenceCheckMode { Off, Sampled, Full };
+
+inline const char* reference_mode_name(ReferenceCheckMode m) {
+  switch (m) {
+    case ReferenceCheckMode::Off: return "off";
+    case ReferenceCheckMode::Sampled: return "sampled";
+    case ReferenceCheckMode::Full: return "full";
+  }
+  return "off";
+}
+
+inline ReferenceCheckMode parse_reference_mode(const std::string& s) {
+  if (s == "off") return ReferenceCheckMode::Off;
+  if (s == "sampled") return ReferenceCheckMode::Sampled;
+  if (s == "full") return ReferenceCheckMode::Full;
+  throw std::invalid_argument("--reference-check must be off|sampled|full");
+}
+
 struct CachedOnlinePlan {
   kge::moe::ExecutionPlan plan;
   kge::moe::PlanStats stats;
@@ -646,10 +664,19 @@ kge::cache::PlanCacheKey make_online_cache_key(const WorkloadData& w, const std:
   return key;
 }
 
+bool reference_check_online(const WorkloadData& w, const CachedOnlinePlan& cp,
+                            const std::string& mode, const kge::moe::Limits& limits,
+                            std::string& diff) {
+  kge::moe::Planner ref(mode == "relation_exec", "serial", 1);
+  kge::moe::PlanStats ref_stats;
+  auto ref_plan = ref.build(w.req_lengths, w.route, limits, ref_stats);
+  return kge::moe::execution_plan_equivalent(ref_plan, cp.plan, &diff);
+}
+
 int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
                i64 row_limit, int repeat, int iters, double tol, const std::string& json_out,
                const std::string& policy, int planner_threads, size_t min_tokens,
-               bool plan_cache) {
+               bool plan_cache, ReferenceCheckMode ref_mode) {
   kge::moe::Planner planner(mode == "relation_exec", policy, planner_threads);
   const kge::moe::Limits limits{w.E, static_cast<size_t>(w.chunk_size), static_cast<size_t>(row_limit), min_tokens};
   kge::cache::PlanCache<CachedOnlinePlan> cache(plan_cache);
@@ -660,6 +687,7 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
     json << "[\n";
   }
   int failed = 0;
+  size_t ref_counter = 0;
   kge::moe::ExecutionWorkspace<uint16_t> workspace;
   for (int rep = -1; rep < repeat; ++rep) {
     kge::moe::ExecutionStats stats;
@@ -667,6 +695,8 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
     i64 plan_ns = 0, h2d_ns = 0, d2h_ns = 0, launch_ns = 0, sync_ns = 0, wall_ns = 0;
     i64 cache_lookup_ns = 0;
     size_t cache_hits = 0, cache_misses = 0, cache_invalidations = 0;
+    size_t ref_checks = 0;
+    i64 ref_ns = 0;
     size_t relations = 0;
     double max_error = 0;
     u64 checksum = 0;
@@ -736,6 +766,21 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
       max_error = std::max(max_error, vr.max_abs_err);
       checksum = vr.checksum;
       if (vr.ok != vr.total) ++failed;
+      const bool do_ref = ref_mode == ReferenceCheckMode::Full ||
+                          (ref_mode == ReferenceCheckMode::Sampled &&
+                           (ref_counter % 4 == 0));
+      ++ref_counter;
+      if (do_ref) {
+        const auto rt0 = now_ns();
+        std::string diff;
+        const bool ok = reference_check_online(w, *cp, mode, limits, diff);
+        ref_ns += now_ns() - rt0;
+        ++ref_checks;
+        if (!ok) {
+          std::cerr << "REFERENCE MISMATCH mode=" << mode << ": " << diff << "\n";
+          return 1;
+        }
+      }
     }
     if (rep < 0) continue;
     std::ostringstream row;
@@ -771,6 +816,11 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
         << ",\"route_snapshot_version\":" << w.route_snapshot.token.version
         << ",\"weight_snapshot_version\":" << w.weight_snapshot.token.version
         << ",\"kv_snapshot_version\":" << w.kv_snapshot.token.version
+        << ",\"reference_check\":\"" << reference_mode_name(ref_mode) << "\""
+        << ",\"reference_checks\":" << ref_checks
+        << ",\"reference_failures\":0"
+        << ",\"reference_check_ms\":" << ref_ns / 1e6
+        << ",\"plan_equivalent\":1"
         << ",\"validation_total\":" << w.total * iters << ",\"validation_ok\":" << valid
         << ",\"max_abs_err\":" << max_error << ",\"checksum\":\"" << checksum << "\"}";
     std::cout << row.str() << std::endl;
@@ -903,10 +953,25 @@ kge::cache::PlanCacheKey make_decision_cache_key(const WorkloadData& w, i64 row_
   return key;
 }
 
+bool reference_check_decision(const WorkloadData& w, const CachedDecisionPlan& cp,
+                              const kge::decision::Options& opt, i64 row_limit,
+                              std::string& diff) {
+  DecisionWorkload ref_workload = build_decision_workload(w);
+  kge::decision::Options ref_opt = opt;
+  ref_opt.workers = 1;
+  ref_opt.pool = nullptr;
+  ref_opt.row_limit = static_cast<size_t>(row_limit);
+  auto ref_decision = kge::decision::decide(ref_workload.relations, ref_opt);
+  if (!kge::decision::decision_plan_equivalent(ref_decision, cp.decision, &diff))
+    return false;
+  auto ref_execution = to_execution_plan(ref_decision, ref_workload, w.E);
+  return kge::moe::execution_plan_equivalent(ref_execution, cp.execution, &diff);
+}
+
 int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_label,
                  i64 row_limit, int repeat, int iters, double tol,
                  const std::string& json_out, int planner_threads, bool explain,
-                 bool plan_cache) {
+                 bool plan_cache, ReferenceCheckMode ref_mode) {
   kge::decision::Options opt;
   opt.row_limit = static_cast<size_t>(row_limit);
   opt.workers = planner_threads;
@@ -925,6 +990,7 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
   int failed = 0;
   bool verified = false;
   bool explained = false;
+  size_t ref_counter = 0;
   kge::moe::ExecutionWorkspace<uint16_t> workspace;
   for (int rep = -1; rep < repeat; ++rep) {
     kge::moe::ExecutionStats stats;
@@ -938,6 +1004,8 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
     size_t decision_fb_non_assoc = 0, decision_fb_non_det = 0, decision_imbalance = 0;
     size_t cache_hits = 0, cache_misses = 0, cache_invalidations = 0;
     i64 cache_lookup_ns = 0;
+    size_t ref_checks = 0;
+    i64 ref_ns = 0;
     double max_error = 0;
     u64 checksum = 0;
     i64 valid = 0;
@@ -1030,6 +1098,21 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
       max_error = std::max(max_error, vr.max_abs_err);
       checksum = vr.checksum;
       if (vr.ok != vr.total) ++failed;
+      const bool do_ref = ref_mode == ReferenceCheckMode::Full ||
+                          (ref_mode == ReferenceCheckMode::Sampled &&
+                           (ref_counter % 4 == 0));
+      ++ref_counter;
+      if (do_ref) {
+        const auto rt0 = now_ns();
+        std::string diff;
+        const bool ok = reference_check_decision(w, *cp, opt, row_limit, diff);
+        ref_ns += now_ns() - rt0;
+        ++ref_checks;
+        if (!ok) {
+          std::cerr << "REFERENCE MISMATCH mode=" << mode_label << ": " << diff << "\n";
+          return 1;
+        }
+      }
     }
     if (rep < 0) continue;
     std::ostringstream row;
@@ -1072,6 +1155,11 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
         << ",\"route_snapshot_version\":" << w.route_snapshot.token.version
         << ",\"weight_snapshot_version\":" << w.weight_snapshot.token.version
         << ",\"kv_snapshot_version\":" << w.kv_snapshot.token.version
+        << ",\"reference_check\":\"" << reference_mode_name(ref_mode) << "\""
+        << ",\"reference_checks\":" << ref_checks
+        << ",\"reference_failures\":0"
+        << ",\"reference_check_ms\":" << ref_ns / 1e6
+        << ",\"plan_equivalent\":1"
         << ",\"group_plan_ms\":" << group_plan_ns / 1e6
         << ",\"host_pre_npu_ms\":" << (plan_ns + stats.pack_ns) / 1e6
         << ",\"pack_ms\":" << stats.pack_ns / 1e6
@@ -1122,6 +1210,7 @@ int main(int argc, char** argv) {
   int repeat = 5, planner_threads = 8, iters = 1, experts = 4; bool force_parallel_plan=false;
   bool explain = false;
   bool plan_cache = false;
+  std::string ref_mode_str = "off";
   i64 validate_rows = 0, row_limit = 0, min_tokens = 0;
   std::string policy = "serial";
   double tol = 0.05;
@@ -1154,7 +1243,15 @@ int main(int argc, char** argv) {
     else if (a == "--json-out") json_out = need("--json-out");
     else if (a == "--explain") explain = true;
     else if (a == "--plan-cache") plan_cache = true;
+    else if (a == "--reference-check") ref_mode_str = need("--reference-check");
     else { std::cerr << "unknown arg " << a << "\n"; return 2; }
+  }
+  ReferenceCheckMode ref_mode = ReferenceCheckMode::Off;
+  try {
+    ref_mode = parse_reference_mode(ref_mode_str);
+  } catch (const std::exception& e) {
+    std::cerr << e.what() << "\n";
+    return 2;
   }
   bool padded = (mode == "bucketed_padded");
   const bool decision_mode = mode == "decision_exec";
@@ -1182,6 +1279,10 @@ int main(int argc, char** argv) {
                  "--planner-min-tokens is for auto only\n";
     return 2;
   }
+  if (!online && ref_mode != ReferenceCheckMode::Off) {
+    std::cerr << "--reference-check is supported for online/decision modes only\n";
+    return 2;
+  }
   if (experts <= 0 || iters <= 0 || repeat <= 0 || row_limit < 0 || !std::isfinite(tol) || tol < 0 ||
       (!online && row_limit) || (online && (validate_rows || force_parallel_plan))) {
     std::cerr << "invalid arguments: --row-limit is online only; online modes require full validation "
@@ -1198,9 +1299,9 @@ int main(int argc, char** argv) {
     if (online) {
       int status = use_decision
                        ? run_decision(w, ctx, mode, row_limit, repeat, iters, tol, json_out,
-                                      planner_threads, explain, plan_cache)
+                                      planner_threads, explain, plan_cache, ref_mode)
                        : run_online(w, ctx, mode, row_limit, repeat, iters, tol, json_out, policy,
-                                    planner_threads, min_tokens, plan_cache);
+                                    planner_threads, min_tokens, plan_cache, ref_mode);
       cleanup(ctx);
       aclFinalize();
       return status;

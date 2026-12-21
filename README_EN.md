@@ -49,6 +49,7 @@ See [reports/en/consolidated_results.md](reports/en/consolidated_results.md) and
 | Snapshot tokens + plan cache (`--plan-cache`) | 1024-token plan 0.084–0.104→0.0024–0.0031 ms; 1M plan 4.943→0.0006 ms, host_span 5.344→0.409 ms; same validation/checksum |
 | Online planner plan cache (`relation_exec/grouped_exec`) | 1024-token plan 0.050–0.066→0.0001–0.0002 ms; 1M plan 7.112→0.0000 ms, host_span 7.548→0.383 ms; identical checksum |
 | Host workspace buffer reuse | `ExecutionWorkspace` reuses output/packed/result across iterations; long-workload pack ~315–318 ms, no repeated large buffer allocation after warmup |
+| Runtime differential check (`--reference-check`) | `off/sampled/full` serial reference plan comparison; success `plan_equivalent=1`, mismatch fails closed; reference time tracked separately as `reference_check_ms` without polluting `plan_ms_total`/`host_span_ms` |
 
 Full details: [reports/en/relation_decision_validation.md](reports/en/relation_decision_validation.md)
 (Chinese version: [reports/relation_decision_validation.md](reports/relation_decision_validation.md)).

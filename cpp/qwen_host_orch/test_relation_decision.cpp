@@ -284,6 +284,12 @@ static void fault_tests() {
   auto plan = decide(rels, opt);
   verify_plan(rels, plan, opt);
 
+  require(decision_plan_equivalent(plan, plan));
+  {
+    auto eq_bad = plan;
+    eq_bad.groups[0].rows++;
+    require(!decision_plan_equivalent(plan, eq_bad));
+  }
   auto bad = plan;
   bad.groups.erase(bad.groups.begin());
   verify_rejects(rels, bad, opt, "uncovered relation");

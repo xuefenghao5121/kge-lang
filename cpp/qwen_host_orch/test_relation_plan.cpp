@@ -37,6 +37,12 @@ static void mapping_tests() {
     std::copy_n(x, n, y);
   }, stats);
   require(input == result && trace == std::vector<int>{1, 3, 0, 2});
+  require(execution_plan_equivalent(plan, plan));
+  {
+    auto eq_bad = plan;
+    eq_bad.groups[0].reads[0]++;
+    require(!execution_plan_equivalent(plan, eq_bad));
+  }
   {
     ExecutionStats ws_stats;
     ExecutionWorkspace<int> workspace;

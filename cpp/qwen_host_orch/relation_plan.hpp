@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -318,6 +319,32 @@ inline ExecutionPlan plan_grouped(const std::vector<int32_t>& route, int experts
     stats->mapping_ns = clock_ns() - filled;
   }
   return plan;
+}
+
+inline bool execution_plan_equivalent(const ExecutionPlan& a, const ExecutionPlan& b,
+                                        std::string* reason = nullptr) {
+  auto fail = [&](const char* msg) {
+    if (reason) *reason = msg;
+    return false;
+  };
+  if (a.tokens != b.tokens || a.relations != b.relations)
+    return fail("plan tokens/relations differ");
+  if (a.groups.size() != b.groups.size()) return fail("execution group count differs");
+  for (size_t i = 0; i < a.groups.size(); ++i) {
+    const auto& x = a.groups[i];
+    const auto& y = b.groups[i];
+    if (x.expert != y.expert || x.reads != y.reads || x.writes != y.writes)
+      return fail("group expert/reads/writes differ");
+    if (x.members.size() != y.members.size()) return fail("execution member count differs");
+    for (size_t j = 0; j < x.members.size(); ++j) {
+      const auto& m = x.members[j];
+      const auto& n = y.members[j];
+      if (m.relation_id != n.relation_id || m.start != n.start ||
+          m.length != n.length)
+        return fail("execution member span differs");
+    }
+  }
+  return true;
 }
 
 struct ExecutionStats {

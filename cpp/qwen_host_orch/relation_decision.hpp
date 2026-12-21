@@ -1506,6 +1506,62 @@ inline std::string explain_decision(const DecisionPlan& plan) {
   return os.str();
 }
 
+inline bool decision_plan_equivalent(const DecisionPlan& a, const DecisionPlan& b,
+                                      std::string* reason = nullptr) {
+  auto fail = [&](const char* msg) {
+    if (reason) *reason = msg;
+    return false;
+  };
+  if (a.groups.size() != b.groups.size()) return fail("group count differs");
+  if (a.weights.size() != b.weights.size()) return fail("weight resource count differs");
+  if (a.relation_first_group != b.relation_first_group) return fail("first group differs");
+  if (a.relation_last_group != b.relation_last_group) return fail("last group differs");
+  const auto& sa = a.stats;
+  const auto& sb = b.stats;
+  if (sa.relations != sb.relations || sa.dense_relations != sb.dense_relations ||
+      sa.kv_relations != sb.kv_relations || sa.groups != sb.groups ||
+      sa.dense_groups != sb.dense_groups ||
+      sa.kv_shared_groups != sb.kv_shared_groups ||
+      sa.kv_direct_groups != sb.kv_direct_groups ||
+      sa.kv_direct_rows != sb.kv_direct_rows ||
+      sa.kv_shared_rows != sb.kv_shared_rows ||
+      sa.kv_output_rows != sb.kv_output_rows ||
+      sa.weight_views != sb.weight_views ||
+      sa.weight_storages != sb.weight_storages ||
+      sa.weight_reuses != sb.weight_reuses ||
+      sa.merged_groups != sb.merged_groups ||
+      sa.fallback_small != sb.fallback_small ||
+      sa.fallback_budget != sb.fallback_budget ||
+      sa.fallback_low_overlap != sb.fallback_low_overlap ||
+      sa.fallback_non_associative != sb.fallback_non_associative ||
+      sa.fallback_non_deterministic != sb.fallback_non_deterministic)
+    return fail("decision stats differ");
+  for (size_t i = 0; i < a.groups.size(); ++i) {
+    const auto& x = a.groups[i];
+    const auto& y = b.groups[i];
+    if (!(x.key == y.key)) return fail("group key differs");
+    if (x.rows != y.rows || x.read_rows != y.read_rows ||
+        x.kv_shared != y.kv_shared || x.kv_rows != y.kv_rows ||
+        x.inverse != y.inverse || x.reason != y.reason)
+      return fail("group payload differs");
+    if (x.members.size() != y.members.size()) return fail("group member count differs");
+    for (size_t j = 0; j < x.members.size(); ++j) {
+      const auto& m = x.members[j];
+      const auto& n = y.members[j];
+      if (m.relation_id != n.relation_id || m.start != n.start ||
+          m.length != n.length || m.group_offset != n.group_offset ||
+          m.inverse_offset != n.inverse_offset)
+        return fail("member span differs");
+    }
+  }
+  for (size_t i = 0; i < a.weights.size(); ++i) {
+    if (!(a.weights[i].key == b.weights[i].key)) return fail("weight key differs");
+    if (a.weights[i].relation_ids != b.weights[i].relation_ids)
+      return fail("weight relation ids differ");
+  }
+  return true;
+}
+
 inline void verify_plan(const std::vector<Relation>& relations, const DecisionPlan& plan,
                         const Options& options) {
   const size_t n = relations.size();
