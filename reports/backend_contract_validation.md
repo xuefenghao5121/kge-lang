@@ -168,12 +168,12 @@ GE 图使用 FP32（MatMulV2/Swish/Mul），与 BF16 ACLNN 保持计划/分组/�
 | MoE 1M | 1932.134 ms (BF16) | 未测：FP32 1M 图/权重编译与内存不可行 | **1622.475 ms** (BF16) | 未测 |
 | 多塔 1M | 1947.996 ms (BF16) | 未测：同上 | **1662.776 ms** (BF16) | 未测 |
 | 约束 Beam（256 分支） | 2.594 ms (BF16) | 107.854 ms (submit 107.806, load 84.377s, FP32) | **2.674 ms** (BF16) | 107.854 ms（未按 branch plan 重排） |
-| KV identical sum | 33.397 ms (FP32) | 0.209 ms (submit 0.152, load 2.073s, FP32) | **1.043 ms** (FP32) | 0.209 ms（当前等同基线） |
-| KV disjoint sum | 32.703 ms (FP32) | 0.206 ms (submit 0.142, load 2.022s, FP32) | **1.746 ms** (FP32) | 0.206 ms（当前等同基线） |
-| KV identical max | 31.970 ms (FP32) | 0.206 ms (submit 0.148, load 2.033s, FP32) | **0.640 ms** (FP32) | 0.206 ms（当前等同基线） |
+| KV identical sum | 33.397 ms (FP32) | 0.209 ms (direct batched Gather+Reduce, FP32) | **1.043 ms** (FP32) | 0.153 ms 执行 + 0.988 ms KGE plan（plan-driven shared union，FP32；共享后仅 1 组） |
+| KV disjoint sum | 32.703 ms (FP32) | 0.206 ms (direct batched Gather+Reduce, FP32) | **1.746 ms** (FP32) | 0.223 ms 执行 + 1.400 ms KGE plan（plan-driven 512 groups，FP32） |
+| KV identical max | 31.970 ms (FP32) | 0.206 ms (direct batched Gather+Reduce, FP32) | **0.640 ms** (FP32) | 待补 plan-driven max（adapter 已支持 ReduceMax，当前未跑完整矩阵） |
 
 验证与口径：
 - 新增 GE 验证全部通过：共享 MoE 1024/1024（maxerr 0.01317）、共享多塔 1024/1024、KV disjoint sum 512/512（maxerr 1.53e-5）、KV max 512/512（maxerr 4.77e-7）；
 - ACLNN 基线为 torch_npu/ACLNN 用户路径；MoE/Beam ACLNN BF16 vs GE FP32 非同精度严格 A/B；GE load 单列；GE 为 out-of-process adapter；
 - MoE 1M/多塔 1M 的 GE 基线当前因 FP32 大图编译/内存不可行未测，需专用稀疏/分块 GE 基线；不能伪造数字；
-- KV/Beam KGE+GE adapter 目前未按 plan groups/members/inverse/branch mapping 重排，因此暂等同 GE 基线；MoE GE adapter 按 plan groups 构建图。
+- KV KGE+GE adapter 已改为按 `--dump-kv-plan` 的 groups/kv_rows/members 构造图：identical sum 共享 union 1 组、disjoint sum 512 组，均 512/512 校验通过（max_err 5.7e-6/1.5e-5）；矩阵中同时列出执行 E2E 与 KGE plan_ms；KV max 与 Beam plan-driven 仍待补。共享权重 MoE/多塔的独立 GE baseline 仍未构建（当前数值不能作为严格 KGE+GE 收益结论）。

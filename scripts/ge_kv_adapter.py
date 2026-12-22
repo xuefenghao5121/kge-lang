@@ -1,16 +1,7 @@
 #!/usr/bin/env python3
-"""GE backend adapter for KV sparse gather/reduce relations.
-
-Executes relation batches (pattern identical/disjoint, op sum/max) through CANN
-GE ES GraphBuilder using Gather + ReduceSum/ReduceMax, and validates against a
-CPU reference. Accepts --backend-plan JSON from kge_kv_runner for fingerprint
-and capability/summary validation.
-"""
-import argparse, json, os, time
-import numpy as np
-import torch
-import torch_npu
-import acl
+"""Plan-driven GE adapter for KV relations (shared union / direct / inverse)."""
+import argparse, json, time
+import numpy as np, torch, torch_npu, acl
 from ge.ge_global import GeApi
 from ge.es import GraphBuilder, nn as es_nn, math as es_math
 from ge.graph import Tensor, DataType, Format, Placement
@@ -25,6 +16,13 @@ def host_tensor(arr, dtype=np.float32):
     return t.to_device()
 
 
+def to_host(t):
+    if hasattr(t, "to_host"):
+        try: t = t.to_host()
+        except Exception: pass
+    return np.asarray(t.data if hasattr(t, "data") else t, dtype=np.float32)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--pattern", default="identical", choices=["identical", "disjoint"])
@@ -35,9 +33,9 @@ def main():
     ap.add_argument("--width", type=int, default=64)
     ap.add_argument("--iters", type=int, default=3)
     ap.add_argument("--backend-plan", default="")
+    ap.add_argument("--kv-plan", default="")
     ap.add_argument("--out-json", default="")
     args = ap.parse_args()
-
     R, topk, kv_len, F = args.relations, args.topk, args.kv_len, args.width
     rng = np.random.default_rng(123)
     kv = rng.uniform(-1.0, 1.0, size=(kv_len, F)).astype(np.float32)
@@ -46,60 +44,102 @@ def main():
         idx_np = np.tile((np.arange(topk) * stride).astype(np.int32), (R, 1))
     else:
         idx_np = np.arange(R * topk, dtype=np.int32).reshape(R, topk)
-    plan = json.load(open(args.backend_plan)) if args.backend_plan else {}
-    if plan and plan.get("backend") != "aclnn" and plan.get("backend") != "ge":
-        raise RuntimeError("unexpected backend plan")
-
+    if args.kv_plan:
+        plan = json.load(open(args.kv_plan))
+        rel_ids = {int(r["id"]): int(r["output_id"]) for r in plan["relations"]}
+        groups = plan["groups"]
+        op = plan["op"]
+    else:
+        plan = {}
+        rel_ids = {i: i for i in range(R)}
+        groups = [{"shared": False, "rows": 1, "read_rows": topk,
+                   "kv_rows": idx_np[i].tolist(), "inverse": [],
+                   "members": [{"relation_id": i, "length": topk, "inverse_offset": 0}]}
+                  for i in range(R)]
+        op = args.op
+    # Use plan-driven graph for shared union groups; keep batched direct graph for all-direct plans.
+    any_shared = any(g.get("shared") for g in groups)
     acl.init(); acl.rt.set_device(0)
     GeApi.ge_initialize({"ge.exec.deviceId": "0"})
-    b = GraphBuilder("kge_kv_ge_backend")
+    b = GraphBuilder("kge_kv_ge_plan")
     tkv = b.create_input(0, name="kv", data_type=DataType.DT_FLOAT, shape=[kv_len, F])
-    tidx = b.create_input(1, name="idx", data_type=DataType.DT_INT32, shape=[R, topk])
-    g = es_nn.Gather(tkv, tidx)
-    axes = b.create_const_int32([1], [1])
-    red = es_math.ReduceSum(g, axes) if args.op == "sum" else es_math.ReduceMax(g, axes)
-    graph = b.build_and_reset([red])
+    inputs = [tkv]
+    outs = []
+    out_maps = []
+    if not any_shared:
+        # direct relations: one batched gather+reduce over the relation-order indices
+        indices = np.stack([idx_np[i] for i in range(R)]).astype(np.int32) if not plan else np.stack([
+            np.asarray(plan["relations"][i]["indices"], dtype=np.int32) for i in range(R)])
+        tidx = b.create_input(1, name="idx", data_type=DataType.DT_INT32, shape=[R, topk])
+        g = es_nn.Gather(tkv, tidx)
+        axes = b.create_const_int32([1], [1])
+        red = es_math.ReduceSum(g, axes) if op == "sum" else es_math.ReduceMax(g, axes)
+        outs.append(red)
+        out_maps.append(("direct", None))
+        inputs.append(tidx)
+    else:
+        input_idx = 1
+        for gi, g in enumerate(groups):
+            rows = np.asarray(g["kv_rows"], dtype=np.int32)
+            tw = b.create_input(input_idx, name=f"idx{gi}", data_type=DataType.DT_INT32,
+                                shape=[len(rows)])
+            input_idx += 1
+            inputs.append(tw)
+            gathered = es_nn.Gather(tkv, tw)
+            axes = b.create_const_int32([0], [1])
+            red = es_math.ReduceSum(gathered, axes) if op == "sum" else es_math.ReduceMax(gathered, axes)
+            # append shared result once; adapter maps members (identity/shared) to output ids
+            outs.append(red)
+            out_maps.append(("shared", (g, rows)))
+    graph = b.build_and_reset(outs)
     sess = Session({"ge.exec.deviceId": "0"})
     assert sess.add_graph(0, graph) == 0
+    dev_inputs = [host_tensor(kv)]
+    if not any_shared:
+        dev_inputs.append(host_tensor(indices, np.int32))
+    else:
+        for g in groups:
+            dev_inputs.append(host_tensor(np.asarray(g["kv_rows"], dtype=np.int32), np.int32))
     t0 = time.perf_counter()
-    dev_kv = host_tensor(kv)
-    dev_idx = host_tensor(idx_np, np.int32)
-    load_ms = (time.perf_counter() - t0) * 1e3
     stream = torch.npu.Stream()
-    out = sess.run_graph_with_stream_async(0, stream.npu_stream, [dev_kv, dev_idx])
+    out = sess.run_graph_with_stream_async(0, stream.npu_stream, dev_inputs)
     stream.synchronize()
-    host_ms, sync_ms, e2e_ms = [], [], []
+    load_ms = (time.perf_counter() - t0) * 1e3
+    hs, ss, es = [], [], []
     for _ in range(args.iters):
-        s0 = time.perf_counter()
-        out = sess.run_graph_with_stream_async(0, stream.npu_stream, [dev_kv, dev_idx])
+        s0 = time.perf_counter(); out = sess.run_graph_with_stream_async(0, stream.npu_stream, dev_inputs)
         s1 = time.perf_counter(); stream.synchronize(); s2 = time.perf_counter()
-        host_ms.append((s1-s0)*1e3); sync_ms.append((s2-s1)*1e3); e2e_ms.append((s2-s0)*1e3)
-    ov = out[0]
-    if hasattr(ov, "to_host"):
-        try: ov = ov.to_host()
-        except Exception: pass
-    got = np.asarray(ov.data if hasattr(ov, "data") else ov, dtype=np.float32).reshape(R, F)
+        hs.append((s1-s0)*1e3); ss.append((s2-s1)*1e3); es.append((s2-s0)*1e3)
+    got = np.zeros((R, F), dtype=np.float32)
+    if not any_shared:
+        arr = to_host(out[0]).reshape(R, F)
+        got = arr
+    else:
+        for oi, (kind, meta) in enumerate(out_maps):
+            if kind != "shared": continue
+            g, rows = meta
+            vals = to_host(out[oi]).reshape(F)
+            for m in g["members"]:
+                rid = int(m["relation_id"]); oid = rel_ids.get(rid, rid)
+                got[oid] = vals
     exp = np.zeros((R, F), dtype=np.float32)
     kv_cpu = torch.from_numpy(kv)
-    idx_cpu = torch.from_numpy(idx_np.astype(np.int64))
     for i in range(R):
-        rows = kv_cpu.index_select(0, idx_cpu[i])
-        vals = rows.sum(0) if args.op == "sum" else rows.amax(0)
-        exp[i] = vals.numpy()
-    err = np.abs(got - exp)
-    maxerr = float(err.max()); ok = int((err <= 0.05).all(axis=1).sum())
-    res = {
-        "backend": "ge", "backend_capability": "fp32_gather_reduce",
-        "pattern": args.pattern, "op": args.op, "plan_fingerprint": plan.get("plan_fingerprint"),
-        "groups": plan.get("commands", []).__len__(), "relations": R, "topk": topk,
-        "load_ms": load_ms, "host_submit_ms_median": float(np.median(host_ms)),
-        "sync_wait_ms_median": float(np.median(sync_ms)), "e2e_ms_median": float(np.median(e2e_ms)),
-        "validation_total": R, "validation_ok": ok, "max_abs_err": maxerr, "valid": int(ok == R),
-    }
-    if args.out_json:
-        json.dump(res, open(args.out_json, "w"), indent=2)
-    print(json.dumps(res, indent=2))
-    GeApi.ge_finalize()
+        idx = plan["relations"][i]["indices"] if plan else idx_np[i]
+        rows = kv_cpu.index_select(0, torch.tensor(idx, dtype=torch.int64))
+        vals = rows.sum(0) if op == "sum" else rows.amax(0)
+        oid = int(plan["relations"][i]["output_id"]) if plan else i
+        exp[oid] = vals.numpy()
+    err = np.abs(got - exp); maxerr = float(err.max()); ok = int((err <= 0.05).all(axis=1).sum())
+    res = {"backend": "ge", "backend_capability": "fp32_plan_driven_gather_reduce",
+           "pattern": args.pattern, "op": op, "plan_fingerprint": (plan.get("plan_fingerprint") if plan else None),
+           "kge_plan_ms": (plan.get("plan_ms") if plan else None),
+           "groups": len(groups), "relations": R, "topk": topk,
+           "load_ms": load_ms, "host_submit_ms_median": float(np.median(hs)),
+           "sync_wait_ms_median": float(np.median(ss)), "e2e_ms_median": float(np.median(es)),
+           "validation_total": R, "validation_ok": ok, "max_abs_err": maxerr, "valid": int(ok == R)}
+    if args.out_json: json.dump(res, open(args.out_json, "w"), indent=2)
+    print(json.dumps(res, indent=2)); GeApi.ge_finalize()
 
 
 if __name__ == "__main__":

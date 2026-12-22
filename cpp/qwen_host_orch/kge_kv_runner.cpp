@@ -304,6 +304,7 @@ struct OptionsArgs {
   std::string json_out;
   std::string backend = "auto";
   std::string dump_backend_plan;
+  std::string dump_kv_plan;
   std::string artifact_cache_dir;
   size_t backend_budget_bytes = 0;
   size_t backend_reuse_count = 1;
@@ -334,6 +335,7 @@ OptionsArgs parse_args(int argc, char** argv) {
     else if (k == "--json-out") a.json_out = need();
     else if (k == "--backend") a.backend = need();
     else if (k == "--dump-backend-plan") a.dump_backend_plan = need();
+    else if (k == "--dump-kv-plan") a.dump_kv_plan = need();
     else if (k == "--artifact-cache-dir") a.artifact_cache_dir = need();
     else if (k == "--backend-budget-bytes") a.backend_budget_bytes = std::stoull(need());
     else if (k == "--backend-reuse-count") a.backend_reuse_count = std::stoull(need());
@@ -532,6 +534,41 @@ int main(int argc, char** argv) try {
       bf << kge::backend::backend_plan_to_dot(backend_plan);
     else
       bf << backend_plan_json << "\n";
+  }
+
+  if (!args.dump_kv_plan.empty()) {
+    std::ofstream kf(args.dump_kv_plan);
+    if (!kf) throw std::runtime_error("cannot open kv plan path");
+    kf << "{\"op\":\"" << (is_max ? "max" : "sum") << "\",\"width\":" << args.width
+       << ",\"kv_len\":" << args.kv_len << ",\"plan_ms\":" << double(plan_ns) / 1e6
+       << ",\"relations\":[";
+    for (size_t ri = 0; ri < relations.size(); ++ri) {
+      const auto& r = relations[ri];
+      if (ri) kf << ",";
+      kf << "{\"id\":" << r.id << ",\"output_id\":" << r.output_id << ",\"indices\":[";
+      for (size_t j = 0; j < r.indices.size(); ++j) { if (j) kf << ","; kf << r.indices[j]; }
+      kf << "]}";
+    }
+    kf << "],\"groups\":[";
+    for (size_t gi = 0; gi < plan.groups.size(); ++gi) {
+      const auto& g = plan.groups[gi];
+      if (gi) kf << ",";
+      kf << "{\"shared\":" << (g.kv_shared ? "true" : "false")
+         << ",\"rows\":" << g.rows << ",\"read_rows\":" << g.read_rows
+         << ",\"kv_rows\":[";
+      for (size_t j = 0; j < g.kv_rows.size(); ++j) { if (j) kf << ","; kf << g.kv_rows[j]; }
+      kf << "],\"inverse\":[";
+      for (size_t j = 0; j < g.inverse.size(); ++j) { if (j) kf << ","; kf << g.inverse[j]; }
+      kf << "],\"members\":[";
+      for (size_t mi = 0; mi < g.members.size(); ++mi) {
+        const auto& m = g.members[mi];
+        if (mi) kf << ",";
+        kf << "{\"relation_id\":" << m.relation_id << ",\"length\":" << m.length
+           << ",\"inverse_offset\":" << m.inverse_offset << "}";
+      }
+      kf << "]}";
+    }
+    kf << "]}\n";
   }
 
   const int64_t R = static_cast<int64_t>(args.relations);

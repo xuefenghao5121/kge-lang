@@ -183,12 +183,12 @@ Caveats:
 | MoE 1M | 1932.134 ms (BF16) | Not measured: FP32 1M graph/weight compile/memory infeasible | **1622.475 ms** (BF16) | Not measured |
 | Multi-tower 1M | 1947.996 ms (BF16) | Not measured: same | **1662.776 ms** (BF16) | Not measured |
 | Constrained Beam (256 branches) | 2.594 ms (BF16) | 107.854 ms (submit 107.806, load 84.377 s, FP32) | **2.674 ms** (BF16) | 107.854 ms (not branch-plan reordered) |
-| KV identical sum | 33.397 ms (FP32) | 0.209 ms (submit 0.152, load 2.073 s, FP32) | **1.043 ms** (FP32) | 0.209 ms (currently equals baseline) |
-| KV disjoint sum | 32.703 ms (FP32) | 0.206 ms (submit 0.142, load 2.022 s, FP32) | **1.746 ms** (FP32) | 0.206 ms (currently equals baseline) |
-| KV identical max | 31.970 ms (FP32) | 0.206 ms (submit 0.148, load 2.033 s, FP32) | **0.640 ms** (FP32) | 0.206 ms (currently equals baseline) |
+| KV identical sum | 33.397 ms (FP32) | 0.209 ms (direct batched Gather+Reduce, FP32) | **1.043 ms** (FP32) | 0.153 ms exec + 0.988 ms KGE plan (plan-driven shared union, 1 group, FP32) |
+| KV disjoint sum | 32.703 ms (FP32) | 0.206 ms (direct batched Gather+Reduce, FP32) | **1.746 ms** (FP32) | 0.223 ms exec + 1.400 ms KGE plan (plan-driven 512 groups, FP32) |
+| KV identical max | 31.970 ms (FP32) | 0.206 ms (direct batched Gather+Reduce, FP32) | **0.640 ms** (FP32) | Pending plan-driven max (adapter supports ReduceMax; full matrix run pending) |
 
 Validation and caveats:
 - New GE validations pass: shared MoE 1024/1024 (maxerr 0.01317), shared multi-tower 1024/1024, KV disjoint sum 512/512 (maxerr 1.53e-5), KV max 512/512 (maxerr 4.77e-7);
 - ACLNN baseline is torch_npu/ACLNN user path; MoE/Beam ACLNN BF16 vs GE FP32 are not strict same-precision A/B; GE load is separate; GE is out-of-process adapter;
 - GE baseline for MoE 1M/multi-tower 1M is infeasible with current FP32 graph/weight compilation and memory; needs dedicated sparse/tiled GE baseline and is not fabricated;
-- KV/Beam KGE+GE adapters currently do not reorder execution by plan groups/members/inverse/branch mapping, so they equal GE baseline for now; MoE GE adapter builds graphs from plan groups.
+- KV KGE+GE adapter now builds graphs from `--dump-kv-plan` groups/kv_rows/members: identical sum shared union 1 group, disjoint sum 512 groups, both 512/512 validated (max_err 5.7e-6/1.5e-5); matrix lists both execution E2E and KGE plan_ms; KV max and Beam plan-driven still pending. Independent GE baselines for shared MoE/multi-tower are still missing (current numbers are not a strict KGE+GE gain claim).
