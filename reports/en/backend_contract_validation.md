@@ -321,3 +321,13 @@ Added `scripts/ge_host_tensor.py`: bypasses GE Python `Tensor(data=list)` and bu
 
 - real-NPU shared MoE: `load_ms` drops to ~**35.2 ms** (from ~2.7-10.2 s list path), e2e 4.569 ms, validation 1024/1024;
 - 1M tiled GE still times out at 180 s, but Python list serialization is ruled out; remaining bottleneck is 1M FP32 GE graph build/large MatMul compute and multi-tile execution, requiring per-tile profiling (no fabricated numbers).
+
+
+## 23. 1M tiled GE stage profiling
+
+After removing Python host-tensor serialization, added stage timings to the 1M MoE tiled path:
+
+- lowering + weight loading: **0.08 s**;
+- per-expert fixed-shape subgraph build/Session load: **0.17 s** (4 experts);
+- bottleneck is the GE FP32 large-batch MatMul execution in the first `run_tiles`: `--tile-rows 131072` does not finish warmup (8 tiles) within 60 s, so 1M FP32 large-matrix execution is now the dominant cost, not graph build/weights/host binding;
+- no fabricated 1M GE E2E number; next need single-tile/single-MatMul shape profiling, relation-plan tile_rows/granularity selection, and GE FP32 large-batch throughput boundary analysis.

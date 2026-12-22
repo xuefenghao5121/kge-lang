@@ -76,6 +76,9 @@ def main():
     acl.rt.set_device(0)
     GeApi.ge_initialize({"ge.exec.deviceId": "0"})
     if args.tile_rows > 0:
+        import sys, time as _time
+        _t0 = _time.perf_counter()
+        print("tiled:start", file=sys.stderr, flush=True)
         lowering = lower_moe_plan_tiled(plan, K, NE, args.tile_rows)
         E = int(meta.get("E", 4))
         weights = {}
@@ -89,6 +92,7 @@ def main():
                 bf16_to_f32(os.path.join(ed, "down.bin"), (NE, K)),
             )
         graphs, sessions = {}, {}
+        print(f"tiled:weights_loaded {(_time.perf_counter()-_t0):.2f}s", file=sys.stderr, flush=True)
         graph_build_t0 = time.perf_counter()
         load_t0 = time.perf_counter()
         for eb in lowering["expert_batches"]:
@@ -115,6 +119,7 @@ def main():
             wg, wu, wd = weights[e]
             weight_devs = {e: [host_tensor(wg), host_tensor(wu), host_tensor(wd)]}
         graph_build_ms = (time.perf_counter() - graph_build_t0) * 1e3
+        print(f"tiled:graphs_built {_time.perf_counter()-_t0:.2f}s", file=sys.stderr, flush=True)
         weight_devs = {}
         for e in weights:
             wg, wu, wd = weights[e]
@@ -166,13 +171,16 @@ def main():
                         valid += int((em <= args.tol).all(axis=1).sum())
             return valid, total_rows, maxerr
         run_tiles(False)
+        print(f"tiled:warmup_done {_time.perf_counter()-_t0:.2f}s", file=sys.stderr, flush=True)
         hs, ss, es = [], [], []
         for it in range(args.iters):
             t0 = time.perf_counter()
             run_tiles(False)
             t1 = time.perf_counter()
             es.append((t1 - t0) * 1e3)
+        print(f"tiled:timed {_time.perf_counter()-_t0:.2f}s", file=sys.stderr, flush=True)
         vv, vt, ve = run_tiles(True)
+        print(f"tiled:validated {_time.perf_counter()-_t0:.2f}s", file=sys.stderr, flush=True)
         validation_total, validation_ok, max_err = vt, vv, ve
         ge_full = None
         diff_fields = {}

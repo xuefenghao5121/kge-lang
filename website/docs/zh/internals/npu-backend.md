@@ -197,3 +197,13 @@ bash cpp/qwen_host_orch/build_kv_runner.sh
 
 - shared MoE 真机：`load_ms` 降至约 **35.2ms**（原 list 路径约 2.7–10.2s），e2e 4.569ms，validation 1024/1024；
 - 1M tiled GE 仍 180s 超时，但已排除 Python list 序列化；剩余瓶颈转向 1M FP32 GE 图构建/大 MatMul 计算与多 tile 运行，需要逐 tile profiling，不能伪造数字。
+
+
+## 23. 1M Tiled GE 分阶段 Profiling
+
+在消除 Python host tensor 序列化后，对 1M MoE tiled 路径加入阶段计时：
+
+- lowering + 权重加载：**0.08s**；
+- per-expert 固定 shape 子图构建/Session 加载：**0.17s**（4 expert）；
+- 瓶颈集中在首次 `run_tiles` 的 GE FP32 大 batch MatMul 执行：`--tile-rows 131072` 在 60s 内未完成 warmup（8 tiles），说明 GE 侧 1M FP32 大矩阵执行本身是主要成本，不再是构图/权重/Host 绑定；
+- 当前不报告 1M GE E2E 伪数字；下一步需要单 tile/单 MatMul 形状 profiling，按关系 plan 选择更优 tile_rows/分块粒度并评估 GE FP32 大 batch 吞吐边界。
