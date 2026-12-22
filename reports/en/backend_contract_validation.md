@@ -131,3 +131,18 @@ GE uses FP32 (`MatMulV2`/`Swish`/`Mul`); plan/groups/row mapping match the BF16 
 
 - KV `artifact_cache_enabled=1`, `entries=1`, `bytes=160`; Beam `artifact_cache_enabled=1`, `entries=1`, `bytes=16400`; MoE remains `entries=1/bytes=704`;
 - Variations are within session noise; no correctness regression; the previous MoE-only coverage gap is closed.
+
+
+## 8. Backend CostModel Wired into Runner Auto Validation
+
+| Scenario | Baseline E2E (Host) | KGE before E2E | KGE after E2E (Host) | vs Baseline | Before→After | Validation |
+|---|---:|---:|---:|---:|---:|---|
+| Short MoE 1024 | 2.516 (0.493) | 1.264 | 1.214 (0.408) | 2.07× | 1.04× | pass |
+| Shared-weight MoE | 2.488 (0.383) | 1.109 | 1.171 (0.397) | 2.12× | 0.95× | pass |
+| Shared-weight multi-tower | 2.449 (0.487) | 1.123 | 1.099 (0.162) | 2.23× | 1.02× | pass |
+| Beam 256 branches | 2.594 (0.257) | 2.669 | 2.674 (0.200) | 0.97× | 0.998× | pass |
+| KV identical sum | 33.397 (33.287) | 1.021 | 1.043 (0.618) | 32.01× | 0.979× | 512/512 |
+| KV disjoint sum | 32.703 (32.597) | 1.745 | 1.746 (1.230) | 18.73× | 0.999× | 512/512 |
+| KV identical max | 31.970 (31.864) | 0.652 | 0.640 (0.598) | 49.92× | 1.018× | 512/512 |
+
+- `backend_cost_ns=205000` in MoE/KV/Beam auto; reasons `aclnn_only_capable:unsupported dtype bf16` / `unsupported op reduce_sum`; full regression validations pass; variation within session noise.
