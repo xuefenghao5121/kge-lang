@@ -1,82 +1,192 @@
 ---
 title: "架构总览"
-description: "理解两层关系中心架构，以及规划、决策、执行与校验如何协作。"
+description: "KGE-LANG 完整技术架构与指导原则：一套关系中心 Host 编排模型，两个后端 lowering/执行层。"
 ---
 
-# 架构总览
+# 架构总览与技术指导
 
-KGE-LANG 采用两层 Host 编排架构，中间包含决策层与显式的正确性/校验边界。
+> 本文是 KGE-LANG 的技术架构指导文档。核心原则：**KGE-LANG 是一套关系中心 Host 前端编排框架，ACLNN 与 GE 是同一套关系计划下的两个执行后端，不是两套技术模型。**
+
+## 1. 定位与核心目的
+
+KGE-LANG 最初定位为 Host 前端编排框架：接收 MoE、多塔、共享权重、KV、Beam 等工作负载，在 Host CPU 上完成关系建模、关系合并、共享权重/KV 决策、执行计划与调度，再把计划低层化（lowering）到后端执行。
+
+核心验收目标是 **关系中心 Host 编排加速**，而不是替代 ACLNN、GE 或做后端 kernel/引擎优化：
+
+- 同一后端下对比：无 KGE baseline vs KGE+该后端；
+- Host 指标：Host submit（pack/H2D/launch）、plan_ms、cache/binding 命中；
+- 后端指标只作为关系计划 lowering 是否产生真实结构收益的验证；
+- GE 1M 大 MatMul 吞吐不作为项目验收项。
+
+## 2. 总体架构
 
 ```text
-┌──────────────────────────────────────────────┐
-│ 动态负载（MoE / KV / 多塔 / Beam）            │
-└──────────────────────┬───────────────────────┘
-                       ▼
-┌──────────────────────────────────────────────┐
-│ 关系规划层（CPU 并行）                        │
-│  校验 • 分类 • 权重/KV 合并                   │
-│  shape/tiling • MemPlan • 覆盖检查            │
-└──────────────────────┬───────────────────────┘
-                       ▼
-┌──────────────────────────────────────────────┐
-│ 决策与契约层                                  │
-│  DecisionPlan / ExecutionPlan                 │
-│  PlanCache • BindingGuard • CostModel         │
-│  ReducerContract • MappingContract • Budget   │
-└──────────────────────┬───────────────────────┘
-                       ▼
-┌──────────────────────────────────────────────┐
-│ 聚合执行层                                    │
-│  按组无 padding 打包                           │
-│  复用 buffer/workspace • 聚合 ACLNN           │
-│  sync/D2H/scatter • 可选双缓冲                │
-└──────────────────────┬───────────────────────┘
-                       ▼
-┌──────────────────────────────────────────────┐
-│ NPU 后端（ACLNN / aclrt）                     │
-│  Matmul • Silu • Mul • IndexSelect • Reduce   │
-└──────────────────────────────────────────────┘
+Workload / API 入口
+(MoE、多塔、共享权重、KV、Beam)
+          │
+          ▼
+关系表示层
+- Dense/MLP relation：WeightKey / WeightStorage / shape / group
+- SparseKV relation：KVKey / indices / reducer / snapshot
+- Beam：branch / Trie / BackendPlan commands
+          │
+          ▼
+统一关系决策层（Host CPU）
+- DecisionPlan
+- CostModel / 关系合并 / 共享权重 physical grouping
+- KV union / shared / direct / tiled 决策
+- ResourcePlan / MappingContract / ReducerContract / verify_plan
+- PlanCache / ArtifactCache / BindingGuard
+          │
+          ▼
+统一执行计划与调度层（Host CPU）
+- ExecutionPlan：groups / reads / writes / expert
+- ExecutionSchedule：slots / waves / streams / fingerprint
+- Prepared Binding / 常驻 buffer / 异步 slot / multi-stream
+- BackendPlan / capability / precision / budget / differential
+          │
+          ├──────────────────────────────┐
+          ▼                              ▼
+   ACLNN backend                     GE backend
+   C++ runner 内置执行                GELoweringPlan v2–v5
+   aclnnMatmul / Silu / Mul           GE GraphBuilder / Session
+   KV Gather / Reduce                  Python adapter + fast host binding
+   Beam Matmul                         KV plan/graph artifact cache
 ```
 
-## 分层职责
+## 3. 一套模型，两个后端
 
-### 关系规划层
+ACLNN 和 GE 共享全部 Host 关系编排资产：
 
-- 输入：一组带描述符与数据映射的独立关系。
-- 工作：校验描述符、推导 shape/tiling、计算内存计划/偏移、按执行 key 分组、生成读写映射、验证覆盖。
-- 约束：**worker 线程不调用 ACL、不做设备分配**。并行只发生在 Host 元数据上，避免 CANN/ATen 全局锁竞争。
+- 关系 IR：`Relation`、`DecisionWorkload`、`WeightKey`、`KVKey`；
+- 决策：`DecisionPlan`、`CostModel`、共享权重合并、KV union/shared/direct/tiled、`verify_plan`；
+- 计划：`ExecutionPlan` 的 groups/reads/writes；
+- 调度：`ExecutionSchedule` 的 slots/waves/streams/fingerprint；
+- 缓存与绑定：PlanCache、ArtifactCache、prepared binding、BindingGuard；
+- 后端合同：`BackendCapabilities/Registry/BackendPlan`、fallback、precision、budget、differential。
 
-### 决策与契约层
+| 维度 | KGE+ACLNN | KGE+GE |
+|---|---|---|
+| 共享关系模型 | 是 | 是 |
+| 共享 DecisionPlan/ExecutionPlan | 是 | 是 |
+| 共享 CostModel/关系决策 | 是 | 是 |
+| 后端执行机制 | C++ 直接调 ACLNN kernel | GE GraphBuilder/Session 图执行 |
+| 调度下沉 | prepared / resident / async slot / multi-stream | per-stream graph、schedule 元数据、部分并发 |
+| 集成位置 | C++ runner 进程内 | Python GE adapter + GE runtime |
+| 当前定位 | 当前场景主要执行后端 | 验证关系计划 lowering 结构收益的后端 |
 
-- `DecisionWorkload` / `DecisionPlan`：合并关系、识别权重共享、选择 KV 策略、按依赖调度、采集嵌套诊断。
-- `ExecutionPlan`：物理分组、成员、偏移、读写映射与资源元数据。
-- `PlanCache`：基于 snapshot 版本的 LRU 计划缓存。
-- `BindingGuard`：基于 snapshot、指针、shape、op 与配置指纹校验预绑定。
-- `ReducerContract` / `MappingContract` / `ResourcePlan`：语义安全与 fail-closed 资源检查。
+## 4. 各层职责
 
-### 聚合执行层
+### 4.1 关系表示层
 
-- 将同组所有行连续打包（无逐关系 padding），复用预分配输入/结果 buffer。
-- 每组提交一次聚合 ACLNN 内核序列。
-- 支持顺序或双缓冲异步执行并重叠。
-- 按显式 write 索引回填结果行。
+- Dense/MLP：`WeightKey.storage`、`WeightKey.shape`、权重分组、tokens/reads/writes；
+- SparseKV：`KVKey`（storage/rows/width/dtype/reducer/snapshot）、`indices`、`output_id`；
+- 共享权重：同一个 `WeightKey.storage` 可被多个 relation/group 引用；
+- 所有后续规划都只依赖这些关系描述符与 plan，不依赖后端具体实现。
 
-### NPU 后端
+### 4.2 关系规划与决策层
 
-- 真实 Ascend ACL/ACLNN runtime（`Ascend910_9362`，CANN 9.2.0，`dav-2201`）。
-- MoE MLP：`aclnnMatmul`（gate/up/down）、`aclnnSilu`、`aclnnMul`。
-- KV：`aclnnIndexSelect`、`aclnnReduceSum`、`aclnnAmax`。
-- Beam/多塔：带异步 buffer 的 ACLNN LM-head/投影 matmul。
+- `DecisionPlan`：合并关系、识别权重共享、选择 KV 策略、按依赖/成本分组、采集嵌套诊断；
+- `CostModel`：共享分组行数/tile、KV union/shared/direct/tiled、后端成本估计；
+- 关系合并：
+  - 同 expert/同权重关系可合并为 group；
+  - 共享权重按 `WeightKey.storage` 归并；
+  - KV 相同关系 union 为一个 shared group，独立关系走 direct 或 tiled；
+- `ResourcePlan` / `MappingContract` / `ReducerContract`：资源/映射/归约语义检查，fail-closed；
+- `verify_plan`：验证分组、覆盖、映射与关系一致性；
+- `PlanCache`：按 relations/KV/weight snapshot + config fingerprint 缓存计划；
+- 约束：worker 线程只处理 Host 元数据，不调用 ACL、不做设备分配。
 
-## 关键设计边界
+### 4.3 执行计划与调度层
 
-- **不要**为每条关系分配独立 worker/executor/stream 提交设备任务：会加剧 Host 锁竞争并导致扩展性反转。
-- 规划层并行元数据；执行层聚合与复用设备工作。
-- 同构 dense decode 回退 batching/静态图。
-- 优化全部带保护：缓存/预绑定复用、参考计划比较、内存预算、reducer/mapping 契约均显式可审计。
+- `ExecutionPlan`：物理 groups、members、offsets、reads/writes、资源元数据；
+- `ExecutionSchedule`：slots、waves、streams、fingerprint、plan DOT/JSON；
+- Prepared Binding：按 plan 一次性 pack/H2D，快照变化时通过 BindingGuard 失效；
+- 常驻 per-group buffer/tensor；
+- 异步 slot 与 multi-stream；
+- Host 优化目标：消除每轮 Python/路由/计划开销，减少分配/拷贝/launch 次数。
 
-## 设计文档
+### 4.4 后端合同层
 
-- `docs/relation_centric_orchestration.md`
-- `docs/relation_execution.md`
-- `reports/consolidated_results.md`
+- `BackendCapabilities/Registry`：能力、dtype、约束、fallback；
+- `BackendPlan`：后端执行命令（group/slot/op/rows）；
+- precision：性能主表统一 FP32；
+- `ArtifactCache` / disk cache：plan/graph/binding 产物缓存；
+- differential/reference validation：正确性检查与输出对比；
+- 预算与降级失败显式可审计。
+
+### 4.5 ACLNN 后端
+
+- 位置：`cpp/qwen_host_orch/kge_moe_runner.cpp`、`kge_kv_runner.cpp`、`kge_beam_runner.cpp`；
+- MoE/Multi：按 ExecutionPlan groups 调 `aclnnMatmul`、`aclnnSilu`、`aclnnMul`，FP32 路径支持 prepared binding、常驻 buffer、2 个输出 slot（≤512MB）、全部 group 先 launch 再单次 sync；
+- KV：ACLNN Gather + ReduceSum/ReduceMax，支持 plan cache 摊销与 KV plan dump；
+- Beam：Host Trie/branch 命令校验 + ACLNN MatMul；
+- 输出指标：plan_ms、pack_ms、h2d_ms、launch_ms、sync_wait_ms、d2h_ms、scatter_ms、e2e_ms_per_iter。
+
+### 4.6 GE 后端
+
+- 位置：`scripts/kge_ge_lowering.py`、`scripts/ge_backend_adapter.py`、`ge_kv_adapter.py`、`ge_beam_adapter.py`、`ge_host_tensor.py`；
+- 唯一输入：KGE `ExecutionPlan/BackendPlan`；
+- Lowering 演进：
+  - v2：共享 weight input 去重（同 expert/groups 复用 GE 权重输入）；
+  - v3：同 expert 关系 group batch 融合（共享 MoE/多塔 groups `[0,1,2,3]` → 1 个 expert batch）；
+  - v4：按 ExecutionPlan schedule 拆分 per-stream lowering，多 stream 独立 graph/session/stream 并发；
+  - v5：1M 行 tile 持久化 per-expert 子图实验（后端吞吐不作为验收项）；
+- KV：plan-driven shared union/direct lowering + plan/graph artifact cache；
+- Beam：BackendPlan commands 绑定 + 单 MatMulV2 lowering；
+- host tensor：NumPy buffer + ctypes 直接 `EsCreateEsCTensor`，避免 Python list 序列化；
+- 原则：GE adapter 只消费 plan，不在 adapter 内复制关系规划逻辑。
+
+## 5. 端到端执行流程
+
+1. 读取 workload（BF16 原始数据，执行/验证统一转 FP32）；
+2. 构建 Relation/DecisionWorkload；
+3. CostModel + 关系决策生成 DecisionPlan；
+4. 生成 ExecutionPlan/ExecutionSchedule + BackendPlan；
+5. 选择后端与实际执行路径：
+   - ACLNN：prepared binding / 常驻 buffer / 异步 slot / launch；
+   - GE：GELoweringPlan → graph/session → stream/event/slot；
+6. 输出/回填/校验（计时外）；
+7. 报告 Host 与 E2E 指标，plan/prepare/load 单列。
+
+## 6. 正确性与安全边界
+
+- 所有优化必须关系计划驱动、可审计、可降级；
+- 参考结果校验、differential、budget、mapping/reducer 契约必须显式；
+- 不伪造未测数据（例如 GE 1M 后端吞吐）；
+- FP32 主口径；BF16 仅作为历史/附录；
+- 多塔 1M 的少量行超过 BF16 reference 容差是数值边界，需用 FP32 reference 或显式注明；
+- Host worker 不做设备调用；执行层聚合而非每关系一个 stream。
+
+## 7. 性能验证协议
+
+- **Cold**：包含 plan/prepare、输入 H2D、launch、sync、输出 D2H、scatter；
+- **Steady**：输入/权重/绑定常驻；baseline 与 KGE 边界对齐；
+- Host submit = pack + H2D + launch；plan_ms 单列；
+- GE load_ms / graph build 单列；validation 在计时外；
+- 计时 warmup 后 ≥5 次取 median/波动；
+- 主表拆成 Host 编排收益表与后端 E2E 表，避免混淆。
+
+当前验证结论（FP32）：
+
+- Host enqueue 加速：短 MoE 3.6×，共享 MoE 11.5×，共享多塔 12.7×；
+- 稳态 E2E 加速：短 MoE 1.42×，共享场景 1.10–1.11×；
+- KGE+GE lowering 结构收益：shared MoE 7.619→4.545ms，shared 多塔 7.612→4.554ms；
+- KV plan cache：repeat=5 摊销后 0.198ms。
+
+## 8. 指导原则与边界
+
+1. 关系规划、合并、共享、成本模型、调度计划只在统一 Host 层；
+2. 后端只做 lowering/执行，不得反推或复制另一套关系决策；
+3. 不把 GE 1M 后端大 MatMul 吞吐作为项目验收；
+4. 继续沿 Host 编排主线：plan/decision cost、group/launch 合并、cache/binding、KV plan 摊销、Beam 活跃关系裁剪；
+5. 任何后端扩展必须先通过 BackendCapabilities/BackendPlan 合同，并保持同精度对比口径；
+6. 文档/报告与代码行为必须一致，变更同步中英文 docmd。
+
+## 9. 源码索引
+
+- 关系与决策：`cpp/qwen_host_orch/relation_decision.hpp`、`relation_plan.hpp`、`execution_schedule.hpp`
+- 缓存/绑定：`cpp/qwen_host_orch/plan_cache.hpp`、`backend.hpp`
+- 后端 runner：`kge_moe_runner.cpp`、`kge_kv_runner.cpp`、`kge_beam_runner.cpp`
+- GE lowering/adapter：`scripts/kge_ge_lowering.py`、`ge_backend_adapter.py`、`ge_kv_adapter.py`、`ge_beam_adapter.py`、`ge_host_tensor.py`
+- 性能脚本与报告：`scripts/bench_before_after_npu.py`、`reports/backend_contract_validation*.md`

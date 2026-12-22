@@ -1,82 +1,183 @@
 ---
 title: "Architecture Overview"
-description: "Understand the two-layer relation-centric architecture and how planning, decisions, execution, and validation fit together."
+description: "Complete KGE-LANG technical architecture and guidance: one relation-centric Host orchestration model with two backend lowering/execution layers."
 ---
 
-# Architecture Overview
+# Architecture Overview and Technical Guide
 
-KGE-LANG is a two-layer Host orchestration framework with a decision layer and an explicit correctness/validation boundary.
+> This is the normative technical architecture guide for KGE-LANG. Core principle: **KGE-LANG is one relation-centric Host front-end orchestration framework; ACLNN and GE are two execution backends under the same relation plan, not two separate technical models.**
+
+## 1. Purpose and position
+
+KGE-LANG is a Host front-end orchestration layer: it accepts MoE, multi-tower, shared-weight, KV, and Beam workloads, builds and merges relations on Host CPU, makes weight/KV sharing decisions, plans execution and scheduling, then lowers the plan to a backend.
+
+The acceptance goal is **relation-centric Host orchestration acceleration**, not replacing ACLNN/GE or optimizing backend kernels/engines:
+
+- Same-backend comparison: no-KGE baseline vs KGE+backend;
+- Host metrics: Host submit (pack/H2D/launch), plan_ms, cache/binding hits;
+- Backend metrics only validate whether relation-plan lowering yields real structural gains;
+- GE 1M large-MatMul backend throughput is not an acceptance metric.
+
+## 2. Overall architecture
 
 ```text
-┌──────────────────────────────────────────────┐
-│ Dynamic workload (MoE / KV / towers / beam)  │
-└──────────────────────┬───────────────────────┘
-                       ▼
-┌──────────────────────────────────────────────┐
-│ Relation Planning Layer (CPU, parallel)      │
-│  validate • classify • weight/KV merge       │
-│  shape/tiling • memory plan • coverage       │
-└──────────────────────┬───────────────────────┘
-                       ▼
-┌──────────────────────────────────────────────┐
-│ Decision & Contracts Layer                   │
-│  DecisionPlan / ExecutionPlan                │
-│  PlanCache • BindingGuard • CostModel        │
-│  ReducerContract • MappingContract • Budget  │
-└──────────────────────┬───────────────────────┘
-                       ▼
-┌──────────────────────────────────────────────┐
-│ Aggregate Execution Layer                    │
-│  unpacked-by-relation? no: pack groups       │
-│  reuse buffers/workspace • aggregate ACLNN   │
-│  sync/D2H/scatter • optional double buffer   │
-└──────────────────────┬───────────────────────┘
-                       ▼
-┌──────────────────────────────────────────────┐
-│ NPU Backend (ACLNN / aclrt)                  │
-│  Matmul • Silu • Mul • IndexSelect • Reduce  │
-└──────────────────────────────────────────────┘
+Workload / API entry
+(MoE, multi-tower, shared weights, KV, Beam)
+          │
+          ▼
+Relation representation
+- Dense/MLP relation: WeightKey / WeightStorage / shape / group
+- SparseKV relation: KVKey / indices / reducer / snapshot
+- Beam: branch / Trie / BackendPlan commands
+          │
+          ▼
+Unified relation decision layer (Host CPU)
+- DecisionPlan
+- CostModel / relation merging / shared-weight physical grouping
+- KV union / shared / direct / tiled decisions
+- ResourcePlan / MappingContract / ReducerContract / verify_plan
+- PlanCache / ArtifactCache / BindingGuard
+          │
+          ▼
+Unified execution plan & schedule layer (Host CPU)
+- ExecutionPlan: groups / reads / writes / expert
+- ExecutionSchedule: slots / waves / streams / fingerprint
+- Prepared Binding / resident buffers / async slot / multi-stream
+- BackendPlan / capability / precision / budget / differential
+          │
+          ├──────────────────────────────┐
+          ▼                              ▼
+   ACLNN backend                     GE backend
+   C++ runner execution              GELoweringPlan v2-v5
+   aclnnMatmul / Silu / Mul          GE GraphBuilder / Session
+   KV Gather / Reduce                Python adapter + fast host binding
+   Beam Matmul                       KV plan/graph artifact cache
 ```
 
-## Layer responsibilities
+## 3. One model, two backends
 
-### Relation planning layer
+ACLNN and GE share all Host orchestration assets:
 
-- Inputs: a batch of independent relations with descriptors and data mappings.
-- Work: validate descriptors, infer shapes/tiling, compute memory plans/offsets, group by execution key, derive read/write mappings, verify coverage.
-- Constraint: **no ACL calls and no device allocation in worker threads**. Parallelism stays purely on Host metadata to avoid CANN/ATen global lock contention.
+- Relation IR: `Relation`, `DecisionWorkload`, `WeightKey`, `KVKey`;
+- Decisions: `DecisionPlan`, `CostModel`, shared-weight merging, KV union/shared/direct/tiled, `verify_plan`;
+- Plan: `ExecutionPlan` groups/reads/writes;
+- Schedule: `ExecutionSchedule` slots/waves/streams/fingerprint;
+- Cache/binding: PlanCache, ArtifactCache, prepared binding, BindingGuard;
+- Backend contract: `BackendCapabilities/Registry/BackendPlan`, fallback, precision, budget, differential.
 
-### Decision and contracts layer
+| Dimension | KGE+ACLNN | KGE+GE |
+|---|---|---|
+| Shared relation model | Yes | Yes |
+| Shared DecisionPlan/ExecutionPlan | Yes | Yes |
+| Shared CostModel/relation decisions | Yes | Yes |
+| Execution mechanism | C++ direct ACLNN kernels | GE GraphBuilder/Session |
+| Schedule lowering | prepared / resident / async slot / multi-stream | per-stream graph, schedule metadata, partial concurrency |
+| Integration | inside C++ runner process | Python GE adapter + GE runtime |
+| Current role | main execution backend for current workloads | backend validating structural gains of relation-plan lowering |
 
-- `DecisionWorkload` / `DecisionPlan`: merges relations, detects shared weights, chooses KV strategy, schedules groups by dependency, collects nested diagnostics.
-- `ExecutionPlan`: physical groups, members, offsets, reads/writes, mapping, resource metadata.
-- `PlanCache`: snapshot-versioned LRU reuse of `DecisionWorkload/DecisionPlan/ExecutionPlan`.
-- `BindingGuard`: validates prepared device bindings against snapshots, pointers, shapes, op, and configuration fingerprints.
-- `ReducerContract` / `MappingContract` / `ResourcePlan`: semantic safety and fail-closed resource checks.
+## 4. Layer responsibilities
 
-### Aggregate execution layer
+### 4.1 Relation representation
 
-- Packs all rows of a group contiguously (no per-relation padding), reusing preallocated input/result buffers.
-- Submits one aggregate ACLNN kernel sequence per group.
-- Supports sequential or double-buffered async execution with overlap.
-- Scatters result rows back by explicit write indices.
+- Dense/MLP: `WeightKey.storage`, shape/group, tokens/reads/writes;
+- SparseKV: `KVKey` (storage/rows/width/dtype/reducer/snapshot), `indices`, `output_id`;
+- Shared weights: multiple relations/groups may reference the same `WeightKey.storage`;
+- All planning depends only on these descriptors and plans, not backend internals.
 
-### NPU backend
+### 4.2 Relation planning and decision
 
-- Real Ascend ACL/ACLNN runtime (`Ascend910_9362`, CANN 9.2.0, `dav-2201`).
-- MoE MLP: `aclnnMatmul` (gate/up/down), `aclnnSilu`, `aclnnMul`.
-- KV: `aclnnIndexSelect`, `aclnnReduceSum`, `aclnnAmax`.
-- Beam/tower: ACLNN LM-head/projection matmul with async buffers.
+- `DecisionPlan`: merge relations, detect shared weights, choose KV strategy, group by dependency/cost, collect diagnostics;
+- `CostModel`: shared group rows/tile, KV union/shared/direct/tiled, backend estimates;
+- Relation merging: same-expert/same-weight groups, shared-weight by storage, KV union shared groups vs direct/tiled;
+- `ResourcePlan` / `MappingContract` / `ReducerContract`: fail-closed resource/mapping/reducer checks;
+- `verify_plan`: validates grouping, coverage, mapping, relation consistency;
+- `PlanCache`: cache by relations/KV/weight snapshot + config fingerprint;
+- Worker threads process Host metadata only; no ACL calls, no device allocation.
 
-## Key design boundaries
+### 4.3 Execution plan and schedule
 
-- Do **not** use one worker/executor/stream per relation for device submission; it increases Host lock contention and often reverses scaling.
-- Planning parallelizes metadata work; execution aggregates and reuses device work.
-- Homogeneous dense decode falls back to batching/static graphs.
-- Optimization is guarded: cache/binding reuse, reference comparison, memory budget, reducer/mapping contracts are all explicit and auditable.
+- `ExecutionPlan`: physical groups, members, offsets, reads/writes, resource metadata;
+- `ExecutionSchedule`: slots, waves, streams, fingerprint, plan JSON/DOT;
+- Prepared binding: one-time pack/H2D per plan; BindingGuard invalidates on snapshot change;
+- Resident per-group buffers/tensors;
+- Async slots and multi-stream;
+- Host goal: eliminate per-run Python/routing/planning overhead and reduce alloc/copy/launch count.
 
-## Design documents
+### 4.4 Backend contract
 
-- `docs/relation_centric_orchestration.md`
-- `docs/relation_execution.md`
-- `reports/consolidated_results.md`
+- `BackendCapabilities/Registry`: capability, dtype, constraints, fallback;
+- `BackendPlan`: backend commands (group/slot/op/rows);
+- Performance main table uses FP32;
+- `ArtifactCache` / disk cache for plan/graph/binding artifacts;
+- Differential/reference validation;
+- Budget/fallback failures are explicit and auditable.
+
+### 4.5 ACLNN backend
+
+- Location: `cpp/qwen_host_orch/kge_moe_runner.cpp`, `kge_kv_runner.cpp`, `kge_beam_runner.cpp`;
+- MoE/Multi: ExecutionPlan-driven `aclnnMatmul`, `aclnnSilu`, `aclnnMul`; FP32 path supports prepared binding, resident buffers, 2 output slots (<=512MB), launch all groups then one sync;
+- KV: ACLNN Gather + ReduceSum/ReduceMax with plan cache amortization and KV plan dump;
+- Beam: Host Trie/branch command validation + ACLNN MatMul;
+- Metrics: plan_ms, pack_ms, h2d_ms, launch_ms, sync_wait_ms, d2h_ms, scatter_ms, e2e_ms_per_iter.
+
+### 4.6 GE backend
+
+- Location: `scripts/kge_ge_lowering.py`, `ge_backend_adapter.py`, `ge_kv_adapter.py`, `ge_beam_adapter.py`, `ge_host_tensor.py`;
+- Sole input: KGE `ExecutionPlan/BackendPlan`;
+- Lowering evolution: v2 shared weight inputs; v3 same-expert relation-group batch fusion; v4 per-stream lowering from ExecutionPlan schedule with concurrent streams; v5 1M row-tile persistent per-expert subgraph experiment (not an acceptance target);
+- KV: plan-driven shared union/direct lowering + plan/graph artifact cache;
+- Beam: BackendPlan command binding + single MatMulV2 lowering;
+- Host tensor: NumPy buffer + ctypes `EsCreateEsCTensor`, avoiding Python list serialization;
+- Principle: GE adapter only consumes plans and never duplicates relation planning logic.
+
+## 5. End-to-end flow
+
+1. Load workload (raw BF16 data; execution/validation unified to FP32);
+2. Build Relation/DecisionWorkload;
+3. CostModel + decision -> DecisionPlan;
+4. Generate ExecutionPlan/ExecutionSchedule + BackendPlan;
+5. Execute backend path: ACLNN prepared binding/resident/async slots/launch or GE lowering/graph/session/stream/event/slot;
+6. Output/scatter/validation outside timing;
+7. Report Host and E2E metrics with plan/prepare/load separated.
+
+## 6. Correctness and safety boundaries
+
+- Optimizations must be relation-plan driven, auditable, fallback-capable;
+- Reference validation, differential, budget, mapping/reducer contracts explicit;
+- Never fabricate unmeasured numbers (e.g. GE 1M backend throughput);
+- Main precision is FP32; BF16 is historical/appendix only;
+- Small row-tolerance exceedance in 1M multi-tower is an FP32-vs-BF16-reference boundary, not a kernel error;
+- Host workers never call devices; execution aggregates instead of one stream per relation.
+
+## 7. Performance protocol
+
+- **Cold**: includes plan/prepare, input H2D, launch, sync, output D2H, scatter;
+- **Steady**: resident inputs/weights/bindings; aligned baseline and KGE boundaries;
+- Host submit = pack + H2D + launch; plan_ms separate;
+- GE load_ms / graph build separate; validation outside timing;
+- Warmup then >=5 iterations, median/variance;
+- Split main tables into Host orchestration gains and backend E2E to avoid confusion.
+
+Current FP32 validation conclusions:
+
+- Host enqueue speedup: short MoE 3.6x, shared MoE 11.5x, shared multi-tower 12.7x;
+- Steady E2E speedup: short MoE 1.42x, shared 1.10-1.11x;
+- KGE+GE lowering structural gain: shared MoE 7.619->4.545ms, shared multi-tower 7.612->4.554ms;
+- KV plan cache: amortized 0.198ms at repeat=5.
+
+## 8. Guidance and boundaries
+
+1. Relation planning/merging/sharing/CostModel/schedule stay in the unified Host layer;
+2. Backends only lower/execute and never fork relation decisions;
+3. GE 1M large-MatMul throughput is not an acceptance target;
+4. Continue Host track: plan/decision cost, group/launch merging, cache/binding, KV plan amortization, Beam active-relation pruning;
+5. Any backend extension must pass BackendCapabilities/BackendPlan contracts and use matched precision/protocol;
+6. Docs/reports must match code; sync bilingual docmd on every change.
+
+## 9. Source index
+
+- Relations/decisions: `cpp/qwen_host_orch/relation_decision.hpp`, `relation_plan.hpp`, `execution_schedule.hpp`
+- Cache/binding: `cpp/qwen_host_orch/plan_cache.hpp`, `backend.hpp`
+- Backend runners: `kge_moe_runner.cpp`, `kge_kv_runner.cpp`, `kge_beam_runner.cpp`
+- GE lowering/adapters: `scripts/kge_ge_lowering.py`, `ge_backend_adapter.py`, `ge_kv_adapter.py`, `ge_beam_adapter.py`, `ge_host_tensor.py`
+- Benchmarks/reports: `scripts/bench_before_after_npu.py`, `reports/backend_contract_validation*.md`
