@@ -316,3 +316,24 @@ GE 图使用 FP32（MatMulV2/Swish/Mul），与 BF16 ACLNN 保持计划/分组/�
 - per-expert 固定 shape 子图构建/Session 加载：**0.17s**（4 expert）；
 - 瓶颈集中在首次 `run_tiles` 的 GE FP32 大 batch MatMul 执行：`--tile-rows 131072` 在 60s 内未完成 warmup（8 tiles），说明 GE 侧 1M FP32 大矩阵执行本身是主要成本，不再是构图/权重/Host 绑定；
 - 当前不报告 1M GE E2E 伪数字；下一步需要单 tile/单 MatMul 形状 profiling，按关系 plan 选择更优 tile_rows/分块粒度并评估 GE FP32 大 batch 吞吐边界。
+
+
+## 24. 回到主线：关系中心 Host 编排加速验证
+
+目的校准：KGE-LANG 的核心价值是 Host 前端关系编排加速；GE/ACLNN 后端是执行层，KGE+GE 的批量融合只作为“关系计划 lowering 可产生真实结构收益”的验证，不再投入 GE 后端 1M FP32 大 MatMul 性能调优。
+
+Host 侧稳态指标（FP32，short/shared/multi，prepared input，per-iter ms）：
+
+| 场景 | baseline Host submit | KGE Host submit（pack+h2d+launch） | Host enqueue 加速 | KGE plan_ms（单列） | 稳态 E2E 加速 |
+|---|---:|---:|---:|---:|---:|
+| 短 MoE | 0.491 | **0.135** | **3.6×** | 0.035 | 1.42× |
+| 共享 MoE | 0.518 | **0.045** | **11.5×** | 0.034 | 1.11× |
+| 共享多塔 | 0.499 | **0.039** | **12.7×** | 0.031 | 1.10× |
+
+Host 加速来源（全部来自关系中心编排）：
+- ExecutionPlan groups/读写下发与 prepared binding，消除每轮 Python 路由/计划与输入 pack/H2D（pack≈0、h2d≈0）；
+- 常驻 per-group buffer 与按 plan 预生成的 launch 序列，减少重复分配与 host-side dispatch；
+- 共享权重关系合并减少 group/launch 数（shared MoE/multi Host submit 再降约 3×）；
+- 稳态 E2E 加速主要受设备执行/D2H 限制，因此 Host 加速比 E2E 更明显（3.6–12.7× vs 1.1–1.4×）。
+
+后续只沿 Host 编排主线验证：关系规划/决策成本、group/launch 合并、cache/binding 命中、KV plan 摊销、Beam 活跃关系裁剪；GE 1M 后端吞吐不作为本项目验收项。

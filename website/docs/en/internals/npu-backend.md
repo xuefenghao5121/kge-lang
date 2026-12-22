@@ -208,3 +208,24 @@ After removing Python host-tensor serialization, added stage timings to the 1M M
 - per-expert fixed-shape subgraph build/Session load: **0.17 s** (4 experts);
 - bottleneck is the GE FP32 large-batch MatMul execution in the first `run_tiles`: `--tile-rows 131072` does not finish warmup (8 tiles) within 60 s, so 1M FP32 large-matrix execution is now the dominant cost, not graph build/weights/host binding;
 - no fabricated 1M GE E2E number; next need single-tile/single-MatMul shape profiling, relation-plan tile_rows/granularity selection, and GE FP32 large-batch throughput boundary analysis.
+
+
+## 24. Back to the core: relation-centric Host orchestration validation
+
+Purpose recalibration: KGE-LANG's core value is Host-side relation orchestration acceleration; GE/ACLNN are execution layers. GE KGE batch fusion only validates that relation-plan lowering produces real structural gains; GE backend 1M FP32 large-MatMul tuning is explicitly out of scope.
+
+Host-side steady-state metrics (FP32, short/shared/multi, prepared input, per-iter ms):
+
+| Scenario | baseline Host submit | KGE Host submit (pack+h2d+launch) | Host enqueue speedup | KGE plan_ms (separate) | steady E2E speedup |
+|---|---:|---:|---:|---:|---:|
+| short MoE | 0.491 | **0.135** | **3.6x** | 0.035 | 1.42x |
+| shared MoE | 0.518 | **0.045** | **11.5x** | 0.034 | 1.11x |
+| shared multi-tower | 0.499 | **0.039** | **12.7x** | 0.031 | 1.10x |
+
+All Host gains come from relation-centric orchestration:
+- ExecutionPlan groups/read-write lowering + prepared binding eliminate per-iteration Python routing/planning and input pack/H2D (pack~0, h2d~0);
+- resident per-group buffers and plan-precomputed launch sequence remove repeated allocation and host dispatch;
+- shared-weight relation merging reduces group/launch count (shared MoE/multi Host submit drops another ~3x);
+- steady E2E gains are limited by device execution/D2H, so Host speedups are clearer than E2E speedups (3.6-12.7x vs 1.1-1.4x).
+
+Next work stays on the Host orchestration track: relation planning/decision cost, group/launch merging, cache/binding hits, KV plan amortization, Beam active-relation pruning; GE 1M backend throughput is not an acceptance metric.
