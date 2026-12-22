@@ -51,6 +51,8 @@
 | KV 决策并行化 + 策略矩阵 | `auto/shared/tiled/direct` + tile 参数；512×256 相同索引 TiledUnion W1→W8 642.8→265.0us（2.43×）；不相交正确回退 direct；输出 `kv_tiled_groups/kv_strategy_reason` |
 | KV 设备执行内核对接 | `kge_kv_runner` 用 `aclnnIndexSelect` + `aclnnReduceSum/aclnnAmax` 执行 shared/tiled/direct 计划；identical 下 shared launch 3.0 vs direct 6.2ms、e2e 5.2 vs 9.0ms；全量校验通过 |
 | Device Prepared Binding（KV） | `--binding-mode prepared/regular` + `BindingGuard`（snapshot/指针/shape/op/config 校验）；direct prepared e2e 8.7 vs regular 22.5ms（2.58×），tiled 5.39 vs 6.21ms；guard 失效触发重建，校验/checksum 不变 |
+| ResourcePlan/预算/ReducerContract/MappingContract | `--memory-budget-bytes` 超限 fail-closed；输出 resources/mapping/schedule/findings；`sum/max` 结构匹配 lowering 与双向映射校验；默认诊断关闭不增热路径开销 |
+| 支持矩阵与协议 | 新增 `docs/support_matrix.md` / `docs/support_matrix_EN.md` |
 
 完整说明见 [reports/relation_decision_validation.md](reports/relation_decision_validation.md)（英文版见
 [reports/en/relation_decision_validation.md](reports/en/relation_decision_validation.md)）。

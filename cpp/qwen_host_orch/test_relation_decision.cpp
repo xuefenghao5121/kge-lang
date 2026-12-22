@@ -603,6 +603,79 @@ static void strategy_tests() {
   require(pc.stats.workers > 0);
 }
 
+static void resource_mapping_tests() {
+  Options opt;
+  opt.collect_diagnostics = true;
+  std::vector<Relation> rels;
+  for (size_t i = 0; i < 64; ++i)
+    rels.push_back(dense_rel(i + 1, weight(static_cast<uint64_t>(i % 4 + 1), 16, 32),
+                             1 + static_cast<int64_t>(i % 5), static_cast<int>(i % 3)));
+  auto plan = decide(rels, opt);
+  verify_plan(rels, plan, opt);
+  require(plan.resources.total_metadata_bytes > 0);
+  require(plan.resources.max_group_rows > 0);
+  require(plan.resources.within_budget);
+  require(plan.mapping.forward_rows > 0 &&
+          plan.mapping.forward_rows == plan.mapping.adjoint_rows);
+  require(plan.mapping.verified);
+  require(std::string(plan.stats.reducer_lowering) == "none");
+  auto diag = diagnose_decision(rels, opt, plan);
+  auto json = diag.to_json();
+  require(json.find("\"resources\"") != std::string::npos &&
+          json.find("\"mapping\"") != std::string::npos &&
+          json.find("\"schedule\"") != std::string::npos &&
+          json.find("\"findings\"") != std::string::npos &&
+          json.find("MERGED_BY_EXECUTION_KEY") != std::string::npos);
+
+  Options budget_ok = opt;
+  budget_ok.memory_budget_bytes = plan.resources.total_metadata_bytes + 16;
+  auto ok_plan = decide(rels, budget_ok);
+  require(ok_plan.resources.within_budget &&
+          ok_plan.resources.budget_bytes == budget_ok.memory_budget_bytes);
+  Options budget_small = opt;
+  budget_small.memory_budget_bytes = 1;
+  bool threw = false;
+  try { decide(rels, budget_small); } catch (const std::runtime_error&) { threw = true; }
+  require(threw);
+
+  const auto k = kvkey(21, 8192, 8);
+  auto ids = range_indices(0, 512);
+  std::vector<Relation> kv_rels;
+  for (size_t i = 1; i <= 4; ++i) kv_rels.push_back(kv_rel(i, k, ids));
+  auto kv_plan = decide(kv_rels, opt);
+  verify_plan(kv_rels, kv_plan, opt);
+  require(kv_plan.mapping.verified && kv_plan.mapping.inverse_entries > 0);
+  require(kv_plan.mapping.shared_groups == 1);
+  require(std::string(kv_plan.stats.reducer_lowering) == "aclnn.reducesum.segment");
+  auto kv_diag = diagnose_decision(kv_rels, opt, kv_plan);
+  require(kv_diag.to_json().find("KV_SHARED_UNION_CHOSEN") != std::string::npos);
+
+  auto max_rels = kv_rels;
+  for (auto& r : max_rels) r.kv.reducer = ReduceOp::Max;
+  auto max_plan = decide(max_rels, opt);
+  require(std::string(max_plan.stats.reducer_lowering) == "aclnn.amax");
+
+  auto non_assoc = kv_rels;
+  for (auto& r : non_assoc) r.kv.associative = false;
+  auto na_plan = decide(non_assoc, opt);
+  require(std::string(na_plan.stats.reducer_lowering) == "explicit_ordered_reduce");
+
+  auto non_det = kv_rels;
+  for (auto& r : non_det) r.kv.deterministic = false;
+  auto nd_plan = decide(non_det, opt);
+  require(std::string(nd_plan.stats.reducer_lowering) == "balanced_tree_reduce");
+
+  Options tiled_opt = opt;
+  tiled_opt.kv_strategy = KvStrategy::TiledUnion;
+  tiled_opt.kv_tile_relations = 2;
+  auto tiled_plan = decide(kv_rels, tiled_opt);
+  auto tiled_diag = diagnose_decision(kv_rels, tiled_opt, tiled_plan);
+  require(tiled_diag.to_json().find("KV_TILED_CHOSEN") != std::string::npos);
+  auto bad_map = tiled_plan;
+  bad_map.groups[0].inverse[0] = bad_map.groups[0].inverse[0] + 1;
+  rejects([&] { verify_plan(kv_rels, bad_map, tiled_opt); });
+}
+
 static void diagnostics_tests() {
   Options opt;
   opt.collect_diagnostics = true;
@@ -765,6 +838,7 @@ int main() try {
   parallel_tests();
   cache_tests();
   diagnostics_tests();
+  resource_mapping_tests();
   strategy_tests();
   std::cout << "PASS: relation merge, weight sharing, kv union, scheduling, coverage, parallel, plan cache\n";
   bench();

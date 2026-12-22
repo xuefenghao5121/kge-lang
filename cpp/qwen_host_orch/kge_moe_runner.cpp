@@ -1019,6 +1019,7 @@ kge::cache::PlanCacheKey make_decision_cache_key(const WorkloadData& w, i64 row_
   kge::cache::hash_mix(h, static_cast<uint64_t>(opt.kv_strategy));
   kge::cache::hash_mix(h, static_cast<uint64_t>(opt.kv_tile_relations));
   kge::cache::hash_mix(h, static_cast<uint64_t>(opt.kv_tile_rows));
+  kge::cache::hash_mix(h, static_cast<uint64_t>(opt.memory_budget_bytes));
   key.config_hash = h;
   return key;
 }
@@ -1047,7 +1048,7 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
                  const kge::decision::CostModel& cost_model, bool prepared,
                  int cache_entries, size_t cache_bytes,
                  kge::decision::KvStrategy kv_strategy, size_t kv_tile_relations,
-                 size_t kv_tile_rows) {
+                 size_t kv_tile_rows, size_t memory_budget_bytes) {
   kge::decision::Options opt;
   opt.row_limit = static_cast<size_t>(row_limit);
   opt.workers = planner_threads;
@@ -1056,7 +1057,8 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
   opt.kv_strategy = kv_strategy;
   opt.kv_tile_relations = kv_tile_relations;
   opt.kv_tile_rows = kv_tile_rows;
-  opt.collect_diagnostics = explain || !explain_json_path.empty();
+  opt.memory_budget_bytes = memory_budget_bytes;
+  opt.collect_diagnostics = explain || !explain_json_path.empty() || memory_budget_bytes > 0;
   std::unique_ptr<kge::moe::ThreadPool> planner_pool;
   if (planner_threads > 1) {
     planner_pool = std::make_unique<kge::moe::ThreadPool>(planner_threads);
@@ -1110,6 +1112,10 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
     size_t ref_checks = 0;
     i64 ref_ns = 0;
     const char* decision_strategy_reason = "serial";
+    const char* decision_reducer_lowering = "unspecified";
+    size_t decision_metadata_bytes = 0, decision_mapping_rows = 0;
+    size_t decision_mapping_inverse = 0;
+    bool decision_within_budget = true, decision_mapping_verified = false;
     double decision_work = 0.0, decision_cost_serial = 0.0, decision_cost_parallel = 0.0;
     double max_error = 0;
     u64 checksum = 0;
@@ -1175,6 +1181,12 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
       }
       const auto& dplan = cp->decision;
       decision_strategy_reason = dplan.stats.strategy_reason;
+      decision_reducer_lowering = dplan.stats.reducer_lowering;
+      decision_metadata_bytes = dplan.resources.total_metadata_bytes;
+      decision_within_budget = dplan.resources.within_budget;
+      decision_mapping_rows = dplan.mapping.adjoint_rows;
+      decision_mapping_inverse = dplan.mapping.inverse_entries;
+      decision_mapping_verified = dplan.mapping.verified;
       decision_work = dplan.stats.estimated_work_units;
       decision_cost_serial = dplan.stats.cost_serial_ns;
       decision_cost_parallel = dplan.stats.cost_parallel_ns;
@@ -1286,6 +1298,13 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
         << ",\"decision_cost_serial_ms\":" << decision_cost_serial / 1e6
         << ",\"decision_cost_parallel_ms\":" << decision_cost_parallel / 1e6
         << ",\"decision_diagnostics_enabled\":" << (opt.collect_diagnostics ? 1 : 0)
+        << ",\"decision_reducer_lowering\":\"" << decision_reducer_lowering << "\""
+        << ",\"decision_metadata_peak_bytes\":" << decision_metadata_bytes
+        << ",\"decision_memory_budget_bytes\":" << memory_budget_bytes
+        << ",\"decision_within_budget\":" << (decision_within_budget ? 1 : 0)
+        << ",\"decision_mapping_adjoint_rows\":" << decision_mapping_rows
+        << ",\"decision_mapping_inverse_entries\":" << decision_mapping_inverse
+        << ",\"decision_mapping_verified\":" << (decision_mapping_verified ? 1 : 0)
         << ",\"route_snapshot_version\":" << w.route_snapshot.token.version
         << ",\"weight_snapshot_version\":" << w.weight_snapshot.token.version
         << ",\"kv_snapshot_version\":" << w.kv_snapshot.token.version
@@ -1354,6 +1373,7 @@ int main(int argc, char** argv) {
   std::string kv_strategy_str = "auto";
   size_t kv_tile_relations = 32;
   size_t kv_tile_rows = 0;
+  size_t memory_budget_bytes = 0;
   bool kv_flags_set = false;
   i64 validate_rows = 0, row_limit = 0, min_tokens = 0;
   std::string policy = "serial";
@@ -1400,6 +1420,7 @@ int main(int argc, char** argv) {
     else if (a == "--kv-strategy") { kv_strategy_str = need("--kv-strategy"); kv_flags_set = true; }
     else if (a == "--kv-tile-relations") { kv_tile_relations = std::stoull(need("--kv-tile-relations")); kv_flags_set = true; }
     else if (a == "--kv-tile-rows") { kv_tile_rows = std::stoull(need("--kv-tile-rows")); kv_flags_set = true; }
+    else if (a == "--memory-budget-bytes") memory_budget_bytes = std::stoull(need("--memory-budget-bytes"));
     else { std::cerr << "unknown arg " << a << "\n"; return 2; }
   }
   ReferenceCheckMode ref_mode = ReferenceCheckMode::Off;
@@ -1483,7 +1504,7 @@ int main(int argc, char** argv) {
                                       planner_threads, explain, plan_cache, ref_mode,
                                       explain_json_path, decision_strategy, cost_model, prepared,
                                       cache_entries, cache_bytes, kv_strategy, kv_tile_relations,
-                                      kv_tile_rows)
+                                      kv_tile_rows, memory_budget_bytes)
                        : run_online(w, ctx, mode, row_limit, repeat, iters, tol, json_out, policy,
                                     planner_threads, min_tokens, plan_cache, ref_mode, prepared,
                                     cache_entries, cache_bytes);

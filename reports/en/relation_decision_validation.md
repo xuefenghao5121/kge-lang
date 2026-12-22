@@ -499,6 +499,35 @@ Real-NPU results (512 relations × 256 indices, F=64, KV=131072×64 float32, op=
 - Simulated guard invalidation: `checks=4, hits=3, invalidations=1, rebuilds=1`, rebuild 0.482ms, validation/checksum unchanged; invalid binding is explicitly rebuilt and rebound;
 - All prepared/regular modes pass validation with identical checksums.
 
+### 5.14 ResourcePlan, Budget Planning, ReducerContract, MappingContract, and Typed Diagnostics
+
+The remaining TIGA-style semantics/diagnostics are now covered:
+
+- **ReducerContract**:
+  - Added `ReducerKind`/`ReducerContract`: `identity/associative/commutative/deterministic/combine/finalize/lowering`;
+  - `sum` → `aclnn.reducesum.segment`, `max` → `aclnn.amax`;
+  - `associative=false` → `explicit_ordered_reduce`; `deterministic=false` → `balanced_tree_reduce`;
+  - `DecisionStats.reducer_lowering` emitted in JSON/`--explain-json`;
+  - Unit tests cover sum/max/non-associative/non-deterministic.
+- **MappingContract**:
+  - Added `MappingContract` with forward_rows/adjoint_rows/inverse_entries/shared/direct/verified;
+  - `verify_mapping_contract()` checks forward index coverage, inverse restoration, union-row use, and dense relation coverage;
+  - `verify_plan()` now enforces bidirectional mapping validation; `--explain-json` emits mapping result;
+  - Unit test covers inverse mutation rejection.
+- **ResourcePlan and fail-closed budget**:
+  - Computes group/member/KV rows/inverse/weight/index metadata bytes, max_group_rows, budget/within_budget/reason;
+  - `--memory-budget-bytes N` fails closed (throws `decision metadata memory budget exceeded`, runner exits non-zero);
+  - Diagnostic/runner JSON emits `resources`/`decision_metadata_peak_bytes/decision_within_budget`;
+  - NPU default workload: metadata=8288 B, budget=1MB passes; budget=1 fails with exit 1; max_group_rows=402; mapping verified=true.
+- **Typed Diagnostics / Schedule / Findings**:
+  - `--explain-json` now includes `resources/mapping/schedule/findings`;
+  - Findings include `PARALLEL_SERIAL_SELECTED`, `KV_TILED_CHOSEN`, `KV_SHARED_UNION_CHOSEN`, `KV_FALLBACK_SMALL/BUDGET/LOW_OVERLAP/NON_ASSOCIATIVE/NON_DETERMINISTIC`, `MERGED_BY_EXECUTION_KEY`;
+  - `schedule` reports workers/tasks/load_imbalance/strategy_reason;
+- **Skew scheduling note**: load_imbalance/cost model and tile/class parallelism are kept; the workers×4 dynamic-chunk experiment caused a parallel-decision regression and was reverted to the validated equal sharding + cost selection;
+- **Support Matrix**: added `docs/support_matrix.md` / `docs/support_matrix_EN.md` with supported/planned capabilities and benchmark protocol.
+
+Note: detailed ResourcePlan/mapping statistics are computed only with diagnostics or budget enabled to avoid default hot-path overhead.
+
 ## 6. Regression and Tests
 
 - `test_relation_plan`: mapping, corruption, and CPU expert output checks pass;

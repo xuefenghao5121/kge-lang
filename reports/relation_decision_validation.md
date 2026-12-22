@@ -482,6 +482,35 @@ sample_relations            = 64
 - guard 失效模拟：`checks=4, hits=3, invalidations=1, rebuilds=1`，重建 0.482ms，输出校验/checksum 不变；binding invalid 后显式重建并重新 bind；
 - 所有 prepared/regular 模式校验通过、checksum 一致。
 
+### 5.14 ResourcePlan、预算规划、ReducerContract、MappingContract 与 Typed Diagnostics
+
+本轮将剩余 TIGA 语义与诊断项补齐：
+
+- **ReducerContract**：
+  - 新增 `ReducerKind`/`ReducerContract`：`identity/associative/commutative/deterministic/combine/finalize/lowering`；
+  - `sum` → `aclnn.reducesum.segment`，`max` → `aclnn.amax`；
+  - `associative=false` → `explicit_ordered_reduce`；`deterministic=false` → `balanced_tree_reduce`；
+  - `DecisionStats.reducer_lowering` 与 JSON/`--explain-json` 输出；
+  - 单测覆盖 sum/max/non-associative/non-deterministic。
+- **MappingContract**：
+  - 新增 `MappingContract`：forward_rows/adjoint_rows/inverse_entries/shared/direct/verified；
+  - `verify_mapping_contract()` 同时检查前向索引覆盖、反向 inverse 还原、union 行被使用、dense relation 覆盖；
+  - `verify_plan()` 强制调用双向映射校验；`--explain-json` 输出 mapping 结果；
+  - 单测覆盖 inverse 变异拒绝。
+- **ResourcePlan 与预算 fail-closed**：
+  - 统计 group/member/KV rows/inverse/weight/index 元数据字节、max_group_rows、budget/within_budget/reason；
+  - `--memory-budget-bytes N` 超限时 fail closed，抛 `decision metadata memory budget exceeded`，runner 非零退出；
+  - 诊断 JSON/runner JSON 输出 `resources`/`decision_metadata_peak_bytes/decision_within_budget`；
+  - NPU 默认负载验证：metadata=8288 B，budget=1MB 通过；budget=1 失败退出 1；max_group_rows=402；mapping verified=true；
+- **Typed Diagnostics / Schedule / Findings**：
+  - `--explain-json` 顶层新增 `resources/mapping/schedule/findings`；
+  - findings 支持 `PARALLEL_SERIAL_SELECTED`、`KV_TILED_CHOSEN`、`KV_SHARED_UNION_CHOSEN`、`KV_FALLBACK_SMALL/BUDGET/LOW_OVERLAP/NON_ASSOCIATIVE/NON_DETERMINISTIC`、`MERGED_BY_EXECUTION_KEY`；
+  - `schedule` 输出 workers/tasks/load_imbalance/strategy_reason；
+- **Skew 调度说明**：保留 load_imbalance/成本估算与 tile/class 并行；尝试将关系的 chunk 数扩大到 workers×4 的动态队列导致并行决策回退，已回退该改动，维持已验证的均匀分片 + 成本选择；
+- **Support Matrix**：新增 `docs/support_matrix.md` / `docs/support_matrix_EN.md`，列出真实支持/计划中能力与 benchmark 协议。
+
+注意：ResourcePlan 与 mapping 的详细统计默认只在 `collect_diagnostics` 或设置预算时计算，避免增加默认热路径开销。
+
 ## 6. 回归与测试
 
 - `test_relation_plan`：mapping、corruption、CPU expert outputs 通过；

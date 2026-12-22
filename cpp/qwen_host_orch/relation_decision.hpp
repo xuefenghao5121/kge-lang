@@ -135,6 +135,7 @@ struct Options {
   KvStrategy kv_strategy = KvStrategy::Auto;
   size_t kv_tile_relations = 32;
   size_t kv_tile_rows = 0;
+  size_t memory_budget_bytes = 0;
   bool collect_diagnostics = false;
 };
 
@@ -223,8 +224,17 @@ struct DecisionStats {
   size_t fallback_non_associative = 0;
   size_t fallback_non_deterministic = 0;
   size_t load_imbalance = 0;
+  size_t resource_total_metadata_bytes = 0;
+  size_t resource_max_group_rows = 0;
+  size_t resource_budget_bytes = 0;
+  bool resource_within_budget = true;
+  size_t mapping_forward_rows = 0;
+  size_t mapping_adjoint_rows = 0;
+  size_t mapping_inverse_entries = 0;
+  bool mapping_verified = false;
   const char* strategy_reason = "serial";
   const char* kv_strategy_reason = "kv_auto";
+  const char* reducer_lowering = "unspecified";
   double estimated_work_units = 0.0;
   double cost_serial_ns = 0.0;
   double cost_parallel_ns = 0.0;
@@ -277,6 +287,7 @@ struct DecisionDiagnostics {
   std::vector<PassDiagnostic> passes;
   std::vector<GroupDiagnostic> groups;
   size_t groups_omitted = 0;
+  std::vector<std::string> findings;
 
   std::string to_json() const {
     std::ostringstream os;
@@ -308,6 +319,7 @@ struct DecisionDiagnostics {
        << ",\"classify_ns\":" << stats.classify_ns
        << ",\"group_ns\":" << stats.group_ns
        << ",\"strategy_reason\":\"" << stats.strategy_reason << "\""
+       << ",\"reducer_lowering\":\"" << stats.reducer_lowering << "\""
        << ",\"estimated_work_units\":" << stats.estimated_work_units
        << ",\"cost_serial_ns\":" << stats.cost_serial_ns
        << ",\"cost_parallel_ns\":" << stats.cost_parallel_ns
@@ -349,9 +361,69 @@ struct DecisionDiagnostics {
          << ",\"members\":" << g.members
          << ",\"reason\":\"" << group_reason_name(g.reason) << "\"}";
     }
-    os << "\n  ],\n  \"groups_omitted\":" << groups_omitted << "\n}\n";
+    os << "\n  ],\n  \"groups_omitted\":" << groups_omitted << ",\n";
+    os << "  \"resources\":{\"total_metadata_bytes\":" << stats.resource_total_metadata_bytes
+       << ",\"max_group_rows\":" << stats.resource_max_group_rows
+       << ",\"budget_bytes\":" << stats.resource_budget_bytes
+       << ",\"within_budget\":" << (stats.resource_within_budget ? "true" : "false") << "},\n";
+    os << "  \"mapping\":{\"forward_rows\":" << stats.mapping_forward_rows
+       << ",\"adjoint_rows\":" << stats.mapping_adjoint_rows
+       << ",\"inverse_entries\":" << stats.mapping_inverse_entries
+       << ",\"verified\":" << (stats.mapping_verified ? "true" : "false") << "},\n";
+    os << "  \"schedule\":{\"workers\":" << stats.workers << ",\"tasks\":" << stats.tasks
+       << ",\"load_imbalance\":" << stats.load_imbalance << ",\"strategy_reason\":\""
+       << stats.strategy_reason << "\"},\n";
+    os << "  \"findings\":[";
+    for (size_t i = 0; i < findings.size(); ++i) {
+      if (i) os << ",";
+      os << "\"" << findings[i] << "\"";
+    }
+    os << "]\n}\n";
     return os.str();
   }
+};
+
+enum class ReducerKind {
+  Additive = 0,
+  Extremum = 1,
+  Product = 2,
+  StableWeighted = 3,
+  General = 4
+};
+
+struct ReducerContract {
+  ReducerKind kind = ReducerKind::General;
+  bool associative = false;
+  bool commutative = false;
+  bool deterministic = true;
+  double identity = 0.0;
+  const char* combine = "custom";
+  const char* finalize = "identity";
+  const char* lowering = "explicit_ordered_reduce";
+};
+
+struct ResourcePlan {
+  size_t group_bytes = 0;
+  size_t member_bytes = 0;
+  size_t kv_rows_bytes = 0;
+  size_t kv_inverse_bytes = 0;
+  size_t weight_resource_bytes = 0;
+  size_t relation_index_bytes = 0;
+  size_t total_metadata_bytes = 0;
+  size_t max_group_rows = 0;
+  size_t buffer_slots = 1;
+  size_t budget_bytes = 0;
+  bool within_budget = true;
+  const char* budget_reason = "not_collected";
+};
+
+struct MappingContract {
+  size_t forward_rows = 0;
+  size_t adjoint_rows = 0;
+  size_t inverse_entries = 0;
+  size_t shared_groups = 0;
+  size_t direct_groups = 0;
+  bool verified = false;
 };
 
 struct DecisionPlan {
@@ -360,6 +432,8 @@ struct DecisionPlan {
   std::vector<size_t> relation_first_group;
   std::vector<size_t> relation_last_group;
   DecisionStats stats;
+  ResourcePlan resources;
+  MappingContract mapping;
 };
 
 namespace detail {
@@ -910,6 +984,186 @@ struct KVState {
   size_t total_rows = 0;
   size_t max_relation_rows = 0;
 };
+
+inline ReducerContract make_reducer_contract(const KVKey& key) {
+  ReducerContract c;
+  c.associative = key.associative;
+  c.commutative = key.commutative;
+  c.deterministic = key.deterministic;
+  if (key.reducer == ReduceOp::Sum) {
+    c.kind = ReducerKind::Additive;
+    c.identity = 0.0;
+    c.combine = "add";
+    c.finalize = "identity";
+  } else {
+    c.kind = ReducerKind::Extremum;
+    c.identity = -std::numeric_limits<double>::infinity();
+    c.combine = "max";
+    c.finalize = "identity";
+  }
+  if (!key.associative) c.lowering = "explicit_ordered_reduce";
+  else if (!key.deterministic) c.lowering = "balanced_tree_reduce";
+  else if (c.kind == ReducerKind::Additive) c.lowering = "aclnn.reducesum.segment";
+  else if (c.kind == ReducerKind::Extremum) c.lowering = "aclnn.amax";
+  else c.lowering = "explicit_reduce";
+  return c;
+}
+
+inline bool verify_mapping_contract(const std::vector<Relation>& relations,
+                                    const DecisionPlan& plan,
+                                    std::string* reason = nullptr) {
+  auto fail = [&](const char* msg) {
+    if (reason) *reason = msg;
+    return false;
+  };
+  const size_t n = relations.size();
+  std::unordered_map<size_t, size_t> id_index;
+  id_index.reserve(n * 2 + 1);
+  for (size_t i = 0; i < n; ++i) id_index.emplace(relations[i].id, i);
+  std::vector<std::vector<std::pair<size_t, size_t>>> spans(n);
+  std::vector<size_t> kv_seen(n, 0);
+  for (const auto& g : plan.groups) {
+    size_t offset = 0;
+    if (g.key.kind == Kind::Dense) {
+      for (const auto& m : g.members) {
+        auto it = id_index.find(m.relation_id);
+        if (it == id_index.end()) return fail("unknown dense member");
+        const auto& r = relations[it->second];
+        if (r.kind != Kind::Dense) return fail("dense group member kind");
+        if (m.group_offset != offset) return fail("dense member offset");
+        const size_t rows = relation_rows(r);
+        if (m.start > rows || m.length > rows - m.start)
+          return fail("dense member span");
+        spans[it->second].push_back({m.start, m.length});
+        offset += m.length;
+      }
+      if (offset != g.rows) return fail("dense group coverage");
+    } else if (g.kv_shared) {
+      if (g.kv_rows.empty() || g.inverse.size() != g.rows)
+        return fail("shared kv mapping size");
+      std::vector<uint8_t> used(g.kv_rows.size(), 0);
+      for (const auto& m : g.members) {
+        auto it = id_index.find(m.relation_id);
+        if (it == id_index.end()) return fail("unknown kv member");
+        const auto& r = relations[it->second];
+        if (r.kind != Kind::SparseKV) return fail("kv member kind");
+        if (m.start != 0 || m.length != relation_rows(r) || m.group_offset != offset ||
+            m.inverse_offset != offset)
+          return fail("kv member mapping");
+        for (size_t j = 0; j < m.length; ++j) {
+          const size_t pos = g.inverse[m.inverse_offset + j];
+          if (pos >= g.kv_rows.size() || g.kv_rows[pos] != r.indices[j])
+            return fail("kv inverse forward map");
+          used[pos] = 1;
+        }
+        ++kv_seen[it->second];
+        offset += m.length;
+      }
+      if (offset != g.rows) return fail("shared kv coverage");
+      for (uint8_t u : used)
+        if (!u) return fail("kv union row unused in adjoint");
+    } else {
+      if (g.members.size() != 1) return fail("direct kv members");
+      const auto& m = g.members[0];
+      auto it = id_index.find(m.relation_id);
+      if (it == id_index.end()) return fail("unknown direct kv member");
+      const auto& r = relations[it->second];
+      if (r.kind != Kind::SparseKV) return fail("direct kv kind");
+      if (m.start != 0 || m.length != relation_rows(r) || g.kv_rows != r.indices ||
+          !g.inverse.empty())
+        return fail("direct kv mapping");
+      ++kv_seen[it->second];
+    }
+  }
+  for (size_t i = 0; i < n; ++i) {
+    if (relations[i].kind == Kind::Dense) {
+      auto v = spans[i];
+      std::sort(v.begin(), v.end());
+      size_t pos = 0;
+      for (const auto& sp : v) {
+        if (sp.first != pos) return fail("dense relation coverage gap");
+        pos += sp.second;
+      }
+      if (pos != relation_rows(relations[i]))
+        return fail("dense relation coverage incomplete");
+    } else if (kv_seen[i] != 1) {
+      return fail("kv relation coverage mismatch");
+    }
+  }
+  return true;
+}
+
+inline void finalize_resources(DecisionPlan& plan, const std::vector<Relation>& relations,
+                               const Options& options) {
+  MappingContract mc;
+  size_t max_group_rows = 0;
+  for (const auto& g : plan.groups) {
+    mc.forward_rows += g.rows;
+    mc.adjoint_rows += g.rows;
+    mc.inverse_entries += g.inverse.size();
+    max_group_rows = std::max(max_group_rows, g.rows);
+    if (g.key.kind == Kind::SparseKV) {
+      if (g.kv_shared) ++mc.shared_groups;
+      else ++mc.direct_groups;
+    }
+  }
+  if (options.collect_diagnostics)
+    mc.verified = verify_mapping_contract(relations, plan, nullptr);
+  plan.mapping = mc;
+  bool has_kv = false;
+  for (const auto& r : relations) {
+    if (r.kind == Kind::SparseKV) {
+      plan.stats.reducer_lowering = make_reducer_contract(r.kv).lowering;
+      has_kv = true;
+      break;
+    }
+  }
+  if (!has_kv) plan.stats.reducer_lowering = "none";
+
+  ResourcePlan rp;
+  if (options.collect_diagnostics || options.memory_budget_bytes > 0) {
+    rp.group_bytes = plan.groups.size() * sizeof(GroupDecision);
+    for (const auto& g : plan.groups) {
+      rp.member_bytes += g.members.size() * sizeof(MemberDecision);
+      rp.kv_rows_bytes += g.kv_rows.size() * sizeof(int32_t);
+      rp.kv_inverse_bytes += g.inverse.size() * sizeof(size_t);
+    }
+    rp.weight_resource_bytes = plan.weights.size() * sizeof(WeightResource);
+    for (const auto& w : plan.weights)
+      rp.weight_resource_bytes += w.relation_ids.size() * sizeof(size_t);
+    rp.relation_index_bytes =
+        (plan.relation_first_group.size() + plan.relation_last_group.size()) * sizeof(size_t);
+    rp.total_metadata_bytes = rp.group_bytes + rp.member_bytes + rp.kv_rows_bytes +
+                              rp.kv_inverse_bytes + rp.weight_resource_bytes +
+                              rp.relation_index_bytes;
+    rp.max_group_rows = max_group_rows;
+    rp.buffer_slots = 1;
+    rp.budget_bytes = options.memory_budget_bytes;
+    if (rp.budget_bytes > 0 && rp.total_metadata_bytes > rp.budget_bytes) {
+      rp.within_budget = false;
+      rp.budget_reason = "metadata_budget_exceeded";
+      plan.resources = rp;
+      plan.stats.resource_total_metadata_bytes = rp.total_metadata_bytes;
+      plan.stats.resource_max_group_rows = rp.max_group_rows;
+      plan.stats.resource_budget_bytes = rp.budget_bytes;
+      plan.stats.resource_within_budget = false;
+      throw std::runtime_error("decision metadata memory budget exceeded");
+    }
+    rp.within_budget = true;
+    rp.budget_reason = rp.budget_bytes ? "within_budget" : "unlimited";
+  } else {
+    rp.budget_reason = "not_collected";
+  }
+  plan.resources = rp;
+  plan.stats.resource_total_metadata_bytes = rp.total_metadata_bytes;
+  plan.stats.resource_max_group_rows = rp.max_group_rows;
+  plan.stats.resource_budget_bytes = rp.budget_bytes;
+  plan.stats.resource_within_budget = rp.within_budget;
+  plan.stats.mapping_forward_rows = mc.forward_rows;
+  plan.stats.mapping_adjoint_rows = mc.adjoint_rows;
+  plan.stats.mapping_inverse_entries = mc.inverse_entries;
+  plan.stats.mapping_verified = mc.verified;
+}
 
 }  // namespace detail
 
@@ -1558,6 +1812,7 @@ inline DecisionPlan decide(const std::vector<Relation>& relations, const Options
       case KvStrategy::Direct: out.stats.kv_strategy_reason = "kv_direct"; break;
       default: out.stats.kv_strategy_reason = "kv_auto"; break;
     }
+    detail::finalize_resources(out, relations, options);
     return out;
   }
   DecisionPlan plan;
@@ -2054,6 +2309,7 @@ inline DecisionPlan decide(const std::vector<Relation>& relations, const Options
   plan.stats.classify_ns = classify_done - t0;
   plan.stats.group_ns = end_time - classify_done;
   plan.stats.plan_ns = end_time - t0;
+  detail::finalize_resources(plan, relations, options);
   return plan;
 }
 
@@ -2326,6 +2582,11 @@ inline void verify_plan(const std::vector<Relation>& relations, const DecisionPl
     }
   }
 
+  {
+    std::string mapping_reason;
+    if (!detail::verify_mapping_contract(relations, plan, &mapping_reason))
+      throw std::invalid_argument("mapping contract: " + mapping_reason);
+  }
   if (plan.stats.groups != plan.groups.size())
     throw std::invalid_argument("group stats mismatch");
   if (plan.relation_first_group.size() != n || plan.relation_last_group.size() != n)
@@ -2521,6 +2782,25 @@ inline DecisionDiagnostics diagnose_decision(const std::vector<Relation>& relati
     diag.groups.push_back(gd);
   }
   if (plan.groups.size() > limit) diag.groups_omitted = plan.groups.size() - limit;
+  const std::string reason = plan.stats.strategy_reason;
+  if (reason.find("serial") != std::string::npos)
+    diag.findings.push_back("PARALLEL_SERIAL_SELECTED");
+  if (plan.stats.kv_tiled_groups > 0)
+    diag.findings.push_back("KV_TILED_CHOSEN");
+  if (plan.stats.kv_shared_groups > 0)
+    diag.findings.push_back("KV_SHARED_UNION_CHOSEN");
+  if (plan.stats.fallback_budget > 0)
+    diag.findings.push_back("KV_FALLBACK_BUDGET");
+  if (plan.stats.fallback_small > 0)
+    diag.findings.push_back("KV_FALLBACK_SMALL");
+  if (plan.stats.fallback_low_overlap > 0)
+    diag.findings.push_back("KV_FALLBACK_LOW_OVERLAP");
+  if (plan.stats.fallback_non_associative > 0)
+    diag.findings.push_back("KV_FALLBACK_NON_ASSOCIATIVE");
+  if (plan.stats.fallback_non_deterministic > 0)
+    diag.findings.push_back("KV_FALLBACK_NON_DETERMINISTIC");
+  if (plan.stats.merged_groups > 0)
+    diag.findings.push_back("MERGED_BY_EXECUTION_KEY");
   return diag;
 }
 

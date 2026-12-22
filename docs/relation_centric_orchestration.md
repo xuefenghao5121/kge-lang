@@ -82,6 +82,7 @@
 - KV 决策并行化与策略矩阵：`--kv-strategy auto|shared|tiled|direct`、`--kv-tile-relations/rows`；tile/shared/direct 组构建并行，union 支持有序不相交拼接与 dense seen 优化；512×256 相同索引 TiledUnion W1→W8 642.8→265.0us（2.43×），不相交回退 direct。
 - KV 设备执行内核：`kge_kv_runner` 以 `aclnnIndexSelect` gather + `aclnnReduceSum/aclnnAmax` reduce 执行 shared/tiled/direct KV 计划；identical 场景 shared launch 3.0 vs direct 6.2ms、e2e 5.2 vs 9.0ms，全量输出校验通过。
 - Device Prepared Binding：`kge_kv_runner --binding-mode prepared|regular` 与 `BindingGuard`（KV snapshot/数据指针/shape/op/config guard）；prepared 预绑定 device KV/index/inverse/output tensor 与 workspace，direct 策略 prepared e2e 8.7 vs regular 22.5ms（2.58×），tiled 5.39 vs 6.21ms；guard 失效显式重建（rebuild/invalidation 计数），校验/checksum 一致。
+- ResourcePlan/预算/ReducerContract/MappingContract/typed diagnostics：`--memory-budget-bytes` 超限 fail-closed；sum/max 降低到 aclnn.reducesum/amax，非结合/非确定走 ordered/balanced fallback；双向映射校验；`--explain-json` 输出 resources/mapping/schedule/findings；支持矩阵见 `docs/support_matrix.md`。
 - 热路径诊断隔离：`collect_diagnostics` 默认关闭，仅 `--explain`/`--explain-json` 开启详细 reason/fallback/load_imbalance。
 
 注：同构 dense decode 已标记为回退 batching 场景（OneRec 上两级方案 286.9 vs batching 283.4 tok/s），
