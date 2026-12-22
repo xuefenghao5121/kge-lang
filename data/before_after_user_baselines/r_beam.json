@@ -3,21 +3,21 @@
   "scenario": "beam",
   "workdir": "/mnt/workspace/models/onerec_beam_workload",
   "baseline": {
-   "host_ms": 0.24236366152763367,
-   "e2e_ms": 2.5982754305005074,
+   "host_ms": 0.24412386119365692,
+   "e2e_ms": 2.600652165710926,
    "host_samples_ms": [
-    0.2605,
-    0.2455,
-    0.2424,
-    0.2376,
-    0.2271
+    0.2743,
+    0.2402,
+    0.2441,
+    0.2558,
+    0.2326
    ],
    "e2e_samples_ms": [
-    2.6153,
-    2.5902,
-    2.602,
-    2.5878,
-    2.5983
+    2.6067,
+    2.6007,
+    2.596,
+    2.6072,
+    2.5854
    ],
    "validation": {
     "validation_total": 705536,
@@ -41,26 +41,32 @@
     "--repeat",
     "1",
     "--json-out",
-    "/tmp/kge_before_after_l_ll5w34.json"
+    "/tmp/kge_before_after_6nng2qgr.json"
    ],
    "raw_last": {
     "repeat": 0,
     "mode": "relation",
     "iters": 5,
     "branches": 256,
-    "plan_total_ms": 0.375746,
-    "launch_total_ms": 0.611171,
-    "host_span_ms": 0.986917,
-    "sync_wait_ms": 12.3389,
-    "e2e_ms": 13.3267,
+    "plan_total_ms": 0.373876,
+    "launch_total_ms": 0.633231,
+    "host_span_ms": 1.00711,
+    "sync_wait_ms": 12.3573,
+    "e2e_ms": 13.3652,
     "max_abs_err": 0,
-    "bad": 0
+    "bad": 0,
+    "backend": "aclnn",
+    "backend_reason": "fallback_aclnn:unsupported dtype bf16",
+    "backend_plan_commands": 256,
+    "backend_plan_cache_hit": 0,
+    "backend_budget_ok": 1,
+    "backend_artifact_bytes": 16400
    },
-   "plan_total_ms": 0.0751492,
-   "launch_total_ms": 0.1222342,
-   "host_span_ms": 0.19738340000000001,
-   "sync_wait_ms": 2.4677800000000003,
-   "e2e_ms": 2.66534,
+   "plan_total_ms": 0.0747752,
+   "launch_total_ms": 0.1266462,
+   "host_span_ms": 0.201422,
+   "sync_wait_ms": 2.47146,
+   "e2e_ms": 2.67304,
    "max_abs_err": 0,
    "bad": 0
   }

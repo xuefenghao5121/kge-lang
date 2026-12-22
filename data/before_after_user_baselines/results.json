@@ -2,11 +2,11 @@
   {
     "scenario": "beam",
     "baseline_name": "PyTorch/torch_npu eager batched lm_head + Python trie traversal",
-    "baseline_host_ms": 0.2424,
-    "kge_host_ms": 0.1974,
-    "host_speedup": 1.23,
-    "baseline_e2e_ms": 2.5983,
-    "kge_e2e_ms": 2.6653,
+    "baseline_host_ms": 0.2441,
+    "kge_host_ms": 0.2014,
+    "host_speedup": 1.21,
+    "baseline_e2e_ms": 2.6007,
+    "kge_e2e_ms": 2.673,
     "e2e_speedup": 0.97,
     "baseline_validation": {
       "validation_total": 705536,
@@ -24,17 +24,17 @@
     "kge_pack_ms": null,
     "kge_scatter_ms": null,
     "kge_plan_ms": null,
-    "kge_sync_wait_ms": 2.4678
+    "kge_sync_wait_ms": 2.4715
   },
   {
     "scenario": "kv_identical_sum",
     "baseline_name": "PyTorch/torch_npu eager per-relation index_select + reduce",
-    "baseline_host_ms": 33.4656,
-    "kge_host_ms": 0.6237,
-    "host_speedup": 53.66,
-    "baseline_e2e_ms": 33.5807,
-    "kge_e2e_ms": 1.0179,
-    "e2e_speedup": 32.99,
+    "baseline_host_ms": 34.4189,
+    "kge_host_ms": 0.6156,
+    "host_speedup": 55.92,
+    "baseline_e2e_ms": 34.5212,
+    "kge_e2e_ms": 1.0421,
+    "e2e_speedup": 33.13,
     "baseline_validation": {
       "validation_total": 512,
       "validation_ok": 512,
@@ -48,21 +48,21 @@
       "checksum": "11419267396123556739",
       "bad": null
     },
-    "kge_prepare_ms": 1.0465,
+    "kge_prepare_ms": 1.0057,
     "kge_pack_ms": null,
     "kge_scatter_ms": null,
-    "kge_plan_ms": 0.2037,
-    "kge_sync_wait_ms": 0.3892
+    "kge_plan_ms": 0.1969,
+    "kge_sync_wait_ms": 0.4216
   },
   {
     "scenario": "kv_disjoint_sum",
     "baseline_name": "PyTorch/torch_npu eager per-relation index_select + reduce",
-    "baseline_host_ms": 35.157,
-    "kge_host_ms": 1.2442,
-    "host_speedup": 28.26,
-    "baseline_e2e_ms": 35.2593,
-    "kge_e2e_ms": 1.7939,
-    "e2e_speedup": 19.66,
+    "baseline_host_ms": 33.1842,
+    "kge_host_ms": 1.2736,
+    "host_speedup": 26.05,
+    "baseline_e2e_ms": 33.2932,
+    "kge_e2e_ms": 1.6905,
+    "e2e_speedup": 19.69,
     "baseline_validation": {
       "validation_total": 512,
       "validation_ok": 512,
@@ -76,21 +76,21 @@
       "checksum": "1696381891955490053",
       "bad": null
     },
-    "kge_prepare_ms": 19.6,
+    "kge_prepare_ms": 19.694,
     "kge_pack_ms": null,
     "kge_scatter_ms": null,
-    "kge_plan_ms": 0.276,
-    "kge_sync_wait_ms": 0.5433
+    "kge_plan_ms": 0.2721,
+    "kge_sync_wait_ms": 0.4109
   },
   {
     "scenario": "kv_identical_max",
     "baseline_name": "PyTorch/torch_npu eager per-relation index_select + reduce",
-    "baseline_host_ms": 33.8227,
-    "kge_host_ms": 0.6082,
-    "host_speedup": 55.61,
-    "baseline_e2e_ms": 33.9274,
-    "kge_e2e_ms": 0.7793,
-    "e2e_speedup": 43.54,
+    "baseline_host_ms": 33.74,
+    "kge_host_ms": 0.6126,
+    "host_speedup": 55.08,
+    "baseline_e2e_ms": 33.8445,
+    "kge_e2e_ms": 0.6496,
+    "e2e_speedup": 52.1,
     "baseline_validation": {
       "validation_total": 512,
       "validation_ok": 512,
@@ -104,11 +104,11 @@
       "checksum": "3530065161801757571",
       "bad": null
     },
-    "kge_prepare_ms": 1.033,
+    "kge_prepare_ms": 1.0138,
     "kge_pack_ms": null,
     "kge_scatter_ms": null,
-    "kge_plan_ms": 0.1989,
-    "kge_sync_wait_ms": 0.1662
+    "kge_plan_ms": 0.1965,
+    "kge_sync_wait_ms": 0.0317
   },
   {
     "scenario": "moe",
@@ -221,5 +221,33 @@
     "kge_scatter_ms": 55.8037,
     "kge_plan_ms": 0.0001,
     "kge_sync_wait_ms": 57.5374
+  },
+  {
+    "scenario": "moe_shared",
+    "baseline_name": "PyTorch/torch_npu eager per-expert loop (host input/output boundary)",
+    "baseline_host_ms": 0.5188,
+    "kge_host_ms": 0.4151,
+    "host_speedup": 1.25,
+    "baseline_e2e_ms": 2.5864,
+    "kge_e2e_ms": 1.1626,
+    "e2e_speedup": 2.22,
+    "baseline_validation": {
+      "validation_total": 1024,
+      "validation_ok": 1024,
+      "max_abs_err": 0.0,
+      "valid": 1
+    },
+    "kge_validation": {
+      "validation_total": 5120,
+      "validation_ok": 5120,
+      "max_abs_err": 0.001953125,
+      "checksum": "303011403178918927",
+      "bad": null
+    },
+    "kge_prepare_ms": 2.219,
+    "kge_pack_ms": 0.2496,
+    "kge_scatter_ms": 0.1509,
+    "kge_plan_ms": 0.0014,
+    "kge_sync_wait_ms": 0.0653
   }
 ]

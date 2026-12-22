@@ -88,6 +88,21 @@ Shared-weight merging is now verified beyond MoE on the multi-tower dense path (
 - Delivery before/after: this change promoted the existing shared-weight relation merge/physical group path to the multi-tower workload and validation; no separate old multi-tower shared performance number exists, and other scenarios are unchanged (1.00×);
 - KV/Beam have no multi-dense-weight sharing semantics and are marked not applicable in the support matrix.
 
+## 2.4 Latest Delivered Feature: KV/Beam Unified Backend Contract
+
+This delivery adds KV/Beam capability/`--backend`, `--dump-backend-plan`, `--artifact-cache-dir`, `--backend-budget-bytes` without changing the ACLNN execution path; the validation focus is no performance/correctness regression.
+
+| Scenario | Baseline E2E (Host) | KGE before delivery E2E (Host) | KGE after delivery E2E (Host) | vs Baseline | Before→After | Validation |
+|---|---:|---:|---:|---:|---:|---|
+| Beam 256 branches | 2.601 (0.244) | 2.665 (0.197) | 2.673 (0.201) | 0.97× | 0.997× | pass, bad=0 |
+| KV identical sum | 34.521 (34.419) | 1.018 (0.624) | 1.042 (0.616) | 33.13× | 0.977× | 512/512 pass |
+| KV disjoint sum | 33.293 (33.184) | 1.794 (1.244) | 1.690 (1.274) | 19.69× | 1.061× | 512/512 pass |
+| KV identical max | 33.845 (33.740) | 0.779 (0.608) | 0.650 (0.613) | 52.10× | 1.20× | 512/512 pass |
+
+- Functional validation: KV `backend=aclnn` / `fallback_aclnn:unsupported op reduce_sum`; Beam `backend=aclnn` / `fallback_aclnn:unsupported dtype bf16`; explicit `--backend ge` fails closed;
+- `--dump-backend-plan` emits 1 command for KV / 256 commands for Beam; `--artifact-cache-dir` persistent cache hits; `--backend-budget-bytes` fails closed over budget;
+- Performance variation is within session noise (KV max 1.20× is session variation; Beam 0.997× no material regression); no correctness regression.
+
 ## 3. Optimizations in this round
 
 Keeping relation-centric orchestration intact, only execution-layer data movement and constraint planning were optimized:

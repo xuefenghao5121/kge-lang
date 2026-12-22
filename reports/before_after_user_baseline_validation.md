@@ -88,6 +88,21 @@
 - 交付前后：本特性主要是将已有共享权重关系决策/物理分组推广到多塔 workload 并补充验证，未修改该路径的既有执行算法，因此没有独立旧版多塔共享性能数字；其他场景前后不变（1.00×）；
 - KV/Beam 无多 dense 权重共享语义，支持矩阵中明确标注不适用。
 
+## 2.4 最近交付特性：KV/Beam 统一 backend contract
+
+本特性为 KV/Beam 补齐 capability/`--backend`、`--dump-backend-plan`、`--artifact-cache-dir`、`--backend-budget-bytes`，不改变原有 ACLNN 执行路径；因此重点验证**无性能和正确性回归**。
+
+| 场景 | Baseline E2E (Host) | 交付前 KGE E2E (Host) | 交付后 KGE E2E (Host) | vs Baseline | 交付前后 | 校验 |
+|---|---:|---:|---:|---:|---:|---|
+| Beam 256 branches | 2.601 (0.244) | 2.665 (0.197) | 2.673 (0.201) | 0.97× | 0.997× | 通过，bad=0 |
+| KV identical sum | 34.521 (34.419) | 1.018 (0.624) | 1.042 (0.616) | 33.13× | 0.977× | 512/512，通过 |
+| KV disjoint sum | 33.293 (33.184) | 1.794 (1.244) | 1.690 (1.274) | 19.69× | 1.061× | 512/512，通过 |
+| KV identical max | 33.845 (33.740) | 0.779 (0.608) | 0.650 (0.613) | 52.10× | 1.20× | 512/512，通过 |
+
+- 功能验证：KV `backend=aclnn` / `fallback_aclnn:unsupported op reduce_sum`，Beam `backend=aclnn` / `fallback_aclnn:unsupported dtype bf16`，`--backend ge` 显式 fail-closed；
+- `--dump-backend-plan` 输出 KV 1 commands / Beam 256 commands；`--artifact-cache-dir` 持久 cache 可命中；`--backend-budget-bytes` 超限 fail-closed；
+- 性能变化均在会话波动范围内（KV max 1.20× 为会话波动；Beam 0.997× 无实质回退）；无正确性回归。
+
 ## 3. 本轮优化
 
 保持关系中心编排不变，只优化执行层的数据搬运与约束规划：

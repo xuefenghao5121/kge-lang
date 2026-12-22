@@ -4,21 +4,21 @@
   "pattern": "identical",
   "op": "sum",
   "baseline": {
-   "host_ms": 33.46562199294567,
-   "e2e_ms": 33.5807241499424,
+   "host_ms": 34.418930765241385,
+   "e2e_ms": 34.5211923122406,
    "host_samples_ms": [
-    34.2666,
-    33.4656,
-    33.5714,
-    33.3515,
-    33.3918
+    30.5296,
+    33.2037,
+    34.4586,
+    34.4189,
+    34.5212
    ],
    "e2e_samples_ms": [
-    34.395,
-    33.5807,
-    33.692,
-    33.4554,
-    33.4938
+    30.6361,
+    33.3097,
+    34.5623,
+    34.5212,
+    34.6242
    ],
    "validation": {
     "validation_total": 512,
@@ -54,7 +54,7 @@
     "--seed",
     "123",
     "--json-out",
-    "/tmp/kge_before_after_kol6ly1y.json"
+    "/tmp/kge_before_after_l4yi8zso.json"
    ],
    "raw_last": {
     "scenario": "kv_device",
@@ -63,6 +63,12 @@
     "kv_strategy_reason": "kv_auto",
     "op": "sum",
     "binding_mode": "prepared",
+    "backend": "aclnn",
+    "backend_reason": "fallback_aclnn:unsupported op reduce_sum",
+    "backend_plan_commands": 1,
+    "backend_plan_cache_hit": 0,
+    "backend_budget_ok": 1,
+    "backend_artifact_bytes": 193,
     "workers": 8,
     "relations": 512,
     "groups": 1,
@@ -71,33 +77,33 @@
     "direct_groups": 0,
     "read_rows": 256,
     "output_rows": 131072,
-    "plan_ms": 1.018377,
-    "h2d_kv_ms": 7.64363,
-    "prepare_ms": 1.046518,
-    "binding_ms": 8.2e-05,
+    "plan_ms": 0.984287,
+    "h2d_kv_ms": 7.367089,
+    "prepare_ms": 1.005748,
+    "binding_ms": 0.000106,
     "binding_rebuild_ms": 0,
     "binding_rebuilds": 0,
     "binding_checks": 6,
     "binding_hits": 6,
     "binding_invalidations": 0,
     "binding_binds": 1,
-    "launch_ms": 3.1181792,
-    "sync_wait_ms": 1.9459292,
-    "d2h_ms": 0.0252326,
-    "e2e_ms": 5.089423,
+    "launch_ms": 3.0776636,
+    "sync_wait_ms": 2.107909,
+    "d2h_ms": 0.0249084,
+    "e2e_ms": 5.210587,
     "validation_ok": 512,
     "validation_total": 512,
     "max_abs_err": 1.14440918e-05,
     "checksum": "11419267396123556739",
     "valid": 1
    },
-   "plan_ms": 0.2036754,
-   "binding_ms": 1.64e-05,
-   "launch_ms": 0.62363584,
-   "sync_wait_ms": 0.38918584,
-   "d2h_ms": 0.0050465200000000005,
-   "e2e_ms": 1.0178846,
-   "prepare_ms": 1.046518,
+   "plan_ms": 0.19685740000000002,
+   "binding_ms": 2.12e-05,
+   "launch_ms": 0.61553272,
+   "sync_wait_ms": 0.42158179999999995,
+   "d2h_ms": 0.0049816800000000005,
+   "e2e_ms": 1.0421174,
+   "prepare_ms": 1.005748,
    "validation_total": 512,
    "validation_ok": 512,
    "max_abs_err": 1.14440918e-05,
@@ -105,7 +111,7 @@
    "valid": 1,
    "strategy": "auto",
    "kv_strategy_reason": "kv_auto",
-   "host_span_ms": 0.6236522400000001
+   "host_span_ms": 0.6155539200000001
   }
  }
 ]
