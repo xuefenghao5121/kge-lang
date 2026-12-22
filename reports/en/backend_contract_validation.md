@@ -156,3 +156,18 @@ GE uses FP32 (`MatMulV2`/`Swish`/`Mul`); plan/groups/row mapping match the BF16 
 - Beam adapter (`scripts/ge_beam_adapter.py`) consumes the 256-command Beam BackendPlan and builds FP32 `MatMulV2`:
   - validation 705536/705536, bad=0, max_abs_err 0.002437; e2e 107.854 ms; graph load 84.377 s (large FP32 weight compilation, reported separately);
 - Validation shows KV/Beam BackendPlans can execute through GE adapters with full validation; adapters are out-of-process Python bridges and their performance is not claimed as ACLNN main-path gain.
+
+
+## 10. ACLNN vs CANN GE Backend Performance Comparison
+
+| Scenario | ACLNN main path E2E (Host) | GE adapter E2E (Host submit / load) | Comparison | Notes |
+|---|---:|---:|---|---|
+| Short MoE 1024 (111 relations) | 1.214 ms (0.408 ms, BF16) | 7.355 ms (0.235 ms / load 10.157 s, FP32) | GE ~6.1× slower | GE FP32 `MatMulV2/Swish/Mul`; validation 1024/1024, max_err 0.009891 |
+| Constrained Beam (256 branches) | 2.674 ms (0.200 ms, BF16) | 107.854 ms (107.806 ms / load 84.377 s, FP32) | GE ~40× slower | GE FP32 `MatMulV2`; validation 705536/705536, bad=0 |
+| KV identical sum (512/topk256/kv131072/width64) | 1.043 ms (0.618 ms, FP32) | 0.209 ms (0.152 ms / load 2.073 s, FP32) | GE ~5× faster in steady state | GE batch `Gather+ReduceSum` single graph; ACLNN relation/shared plan; validation 512/512, max_err 3.81e-6 |
+
+Caveats:
+- GE is currently an out-of-process Python adapter; graph load/compile is reported separately and excluded from steady-state E2E. ACLNN is the C++ runner path with its prepare cost reported separately.
+- MoE/Beam GE adapters use FP32 for the compilable `MatMulV2` path while ACLNN main path is BF16; not a strict same-precision A/B.
+- KV GE adapter and ACLNN are both FP32, but GE executes a batched direct gather graph while ACLNN uses its shared/tiled/direct relation plan; measurements also span separate processes/sessions.
+- Current C++ BackendCostModel/Registry still selects ACLNN for BF16/unsupported ops; GE KV/Beam adapters need capability/lowering integration before runner `--backend ge` can select them directly.

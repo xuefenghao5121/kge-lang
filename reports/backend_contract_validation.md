@@ -141,3 +141,18 @@ GE 图使用 FP32（MatMulV2/Swish/Mul），与 BF16 ACLNN 保持计划/分组/�
 - Beam adapter（`scripts/ge_beam_adapter.py`）：消费 Beam 256-command BackendPlan，构造 FP32 `MatMulV2`；
   - validation 705536/705536，bad=0，max_abs_err 0.002437；e2e 107.854ms；图加载 84.377s（大 FP32 权重编译耗时，单列）；
 - 功能验证表明 KV/Beam BackendPlan 已可交给 GE adapter 执行并通过全量校验；该 adapter 为 out-of-process Python bridge，性能数值不作为 ACLNN 主路径收益声明。
+
+
+## 10. ACLNN vs CANN GE Backend 性能对比
+
+| 场景 | ACLNN 主路径 E2E (Host) | GE adapter E2E (Host submit / load) | 对比 | 说明 |
+|---|---:|---:|---|---|
+| 短 MoE 1024（111 关系） | 1.214 ms (0.408 ms, BF16) | 7.355 ms (0.235 ms / load 10.157s, FP32) | GE 约慢 6.1× | GE FP32 `MatMulV2/Swish/Mul`；output validation 1024/1024，max_err 0.009891 |
+| 约束 Beam（256 分支） | 2.674 ms (0.200 ms, BF16) | 107.854 ms (107.806 ms / load 84.377s, FP32) | GE 约慢 40× | GE FP32 `MatMulV2`；validation 705536/705536，bad=0 |
+| KV identical sum（512/topk256/kv131072/width64） | 1.043 ms (0.618 ms, FP32) | 0.209 ms (0.152 ms / load 2.073s, FP32) | GE 稳态约快 5× | GE 单图批量 `Gather+ReduceSum` 执行；ACLNN 为关系/共享计划路径；validation 512/512，max_err 3.81e-6 |
+
+口径与边界：
+- 当前 GE 为 out-of-process Python adapter，图加载/编译成本单列（不计入稳态 E2E）；ACLNN 为 C++ runner 主路径，prepared 准备成本单列；
+- MoE/Beam 的 GE adapter 使用 FP32 以匹配可编译的 `MatMulV2` 路径，ACLNN 主路径为 BF16，**不是同精度严格 A/B**；
+- KV GE adapter 与 ACLNN 均 FP32，但 GE adapter 当前图执行方式为批量直接 gather，ACLNN 为 shared/tiled/direct 关系决策路径，且跨进程/会话测量；
+- 当前 C++ `BackendCostModel`/Registry 对 BF16/不支持 op 仍选择 ACLNN；GE KV/Beam adapter 仍需 capability/lowering 接入后才能由 runner 内 `--backend ge` 直接选择。
