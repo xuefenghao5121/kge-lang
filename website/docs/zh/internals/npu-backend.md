@@ -64,7 +64,7 @@ bash cpp/qwen_host_orch/build_kv_runner.sh
 | 技术点 | 做法 | 影响 | 状态 |
 |---|---|---|---|
 | Backend-aware CostModel | 估算 ACLNN vs GE prepare/launch/reuse/warm-cache 成本 | 避免不划算的 GE 冷启动 | header + 单测 |
-| 持久化 artifact cache | 进程内 LRU `ArtifactCache` 接入 prepared `MoEDeviceBinding`；`DiskArtifactCache` 缓存 lowered backend plan | binding/plan artifact 统一复用 | 真机 artifact_cache entries=1/bytes=704，Disk hit 0→1，校验 5120/5120 |
+| 持久化 artifact cache | 进程内 LRU `ArtifactCache` 接入 MoE prepared binding、KV DeviceBinding、Beam BackendPlan；`DiskArtifactCache` 缓存 lowered backend plan | 三类场景 artifact 统一复用 | MoE/KV/Beam 校验通过；Disk hit 0→1 |
 | BackendPlan IR | `lower_backend_plan`、JSON/DOT、`--dump-backend-plan` | 明确 planner→backend 边界 | 已实现 |
 | Buffer slot / 异步 | schedule slot；distinct-expert 与同 expert 多组均异步单次 sync；重复 expert 分配 ExtraSlot（≤4/专家、≤512MB，超限回退同步） | 去掉每 group sync | 已实现；共享权重 full reference check 3072/3072 通过 |
 | 多 stream/event | schedule 分配 group→stream；`--execution-streams N` 创建 aux stream 并统一 join | 更多 Host/Device 重叠基础 | 已实现 stream 分配/join；reused-slot event 依赖待扩展 |

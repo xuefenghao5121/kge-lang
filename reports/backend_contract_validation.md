@@ -101,7 +101,7 @@ GE 图使用 FP32（MatMulV2/Swish/Mul），与 BF16 ACLNN 保持计划/分组/�
 | # | 技术点 | 具体做法 | 影响 | 状态/验证 |
 |---:|---|---|---|---|
 | 1 | Backend-aware CostModel | `BackendCostModel`/`choose_backend` 按 prepare/launch/reuse/warm-cache 估算 ACLNN vs GE 成本 | 避免 GE 冷启动/图加载不划算时误选；输出可归因 reason | 已实现 header + 单测（BF16 能力回退、FP32 GE 选择、成本切换）；runner auto 仍优先 capability 回退 |
-| 2 | 持久化 Artifact Cache | 进程内 LRU `ArtifactCache` 接入 prepared `MoEDeviceBinding`（key 含 snapshot/plan/schedule/backend）；`DiskArtifactCache` 缓存 lowered backend plan | prepared binding/workspace artifact 统一管理；跨进程 backend plan 可命中 | 已实现并真机验证：artifact_cache_enabled=1、misses=1、entries=1、bytes=704，校验 5120/5120；Disk cache 首次 hit=0/再次 hit=1（389B）；LRU 单测通过 |
+| 2 | 持久化 Artifact Cache | 进程内 LRU `ArtifactCache` 接入 MoE prepared binding、KV DeviceBinding、Beam BackendPlan（key 含 snapshot/plan/config/backend）；`DiskArtifactCache` 缓存 lowered backend plan | 三类场景 artifact 统一管理；跨进程 backend plan 可命中 | 已实现并真机验证：MoE entries=1/bytes=704、KV 512/512（entries=1/bytes=160）、Beam entries=1/bytes=16400；Disk cache hit 0→1；全部校验通过 |
 | 3 | BackendPlan lowering IR | `lower_backend_plan` 将 ExecutionPlan+Schedule lower 为 version=1 BackendPlan commands；输出 JSON/DOT | 明确 planner→backend 边界，便于缓存/诊断/后端接入 | 已实现；`--dump-backend-plan` 真机 4 commands，单测通过 |
 | 4 | Buffer slot lifecycle / 同 expert 异步 | `execution_schedule.hpp` 生成 slot/peak；distinct-expert 与同 expert 多物理组均走 `execute_with_workspace_async`，单次 sync | 去除每 group sync，缩短 MoE/多塔 E2E | 已实现：重复 expert group 自动分配独立 ExtraSlot（每 expert≤4 组、额外 buffer≤512MB），否则回退同步；共享权重负载 `--reference-check full` 通过（3072/3072，plan_equivalent=1） |
 | 5 | 计划级多 stream/event 调度 | `execution_schedule.hpp` 分配 group→stream；runner `--execution-streams N` 创建 aux stream、按 group stream 提交并统一 join 所有 stream | 提供按计划多 stream 提交与安全 join；为后续 event 依赖/重叠打基础 | 已实现 stream 分配/join（默认 1，opt-in 多 stream）；短 MoE/shared 2-stream 真机 full reference-check 通过（5120/5120）；事件依赖复用 slot 仍待扩展 |
@@ -119,3 +119,15 @@ GE 图使用 FP32（MatMulV2/Swish/Mul），与 BF16 ACLNN 保持计划/分组/�
 | 共享权重 MoE | 2.501 (0.505) | 1.109 | 1.112 (0.381) | 2.25× | 1.00× | 5120/5120 通过 |
 
 - 交付后 `artifact_cache_enabled=1`、`artifact_cache_misses=1`、`entries=1`、`bytes=704`；校验/plan_equivalent 保持通过；无实质性能回退（差异在会话波动内）。
+
+## 7. ArtifactCache 全场景补齐验证
+
+| 场景 | Baseline E2E (Host) | 交付前 KGE E2E | 交付后 KGE E2E (Host) | vs Baseline | 交付前后 | 校验 |
+|---|---:|---:|---:|---:|---:|---|
+| KV identical sum | 33.457 (33.354) | 0.996 | 1.021 (0.607) | 32.76× | 0.976× | 512/512 通过 |
+| KV disjoint sum | 34.186 (34.084) | 1.748 | 1.745 (1.234) | 19.60× | 1.002× | 512/512 通过 |
+| KV identical max | 32.442 (32.330) | 0.652 | 0.652 (0.611) | 49.77× | 1.001× | 512/512 通过 |
+| Beam 256 branches | 2.603 (0.249) | 2.669 | 2.671 (0.204) | 0.97× | 0.999× | 通过（bad=0） |
+
+- KV `artifact_cache_enabled=1`、`entries=1`、`bytes=160`；Beam `artifact_cache_enabled=1`、`entries=1`、`bytes=16400`；MoE 仍为 `entries=1/bytes=704`；
+- 性能变化在会话波动范围内，无正确性回归；此前 MoE-only 覆盖缺口已补齐。

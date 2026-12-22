@@ -65,7 +65,7 @@ For custom AscendC kernels in the repository, use `--npu-arch=dav-2201`; see the
 | Point | Approach | Impact | Status |
 |---|---|---|---|
 | Backend-aware CostModel | estimate ACLNN vs GE prepare/launch/reuse/warm-cache cost | avoid unprofitable GE cold start | header + tests |
-| Persistent artifact cache | In-process LRU `ArtifactCache` wired into prepared `MoEDeviceBinding`; `DiskArtifactCache` caches lowered backend plan | unified binding/plan artifact reuse | NPU artifact_cache entries=1/bytes=704; Disk hit 0→1; validation 5120/5120 |
+| Persistent artifact cache | In-process LRU `ArtifactCache` wired into MoE prepared binding, KV DeviceBinding, Beam BackendPlan; `DiskArtifactCache` caches lowered backend plan | unified artifact reuse across all three runners | MoE/KV/Beam validations pass; Disk hit 0→1 |
 | BackendPlan IR | `lower_backend_plan`, JSON/DOT, `--dump-backend-plan` | explicit planner→backend boundary | implemented |
 | Buffer slots / async | schedule slots; distinct-expert and same-expert multi-group async with one sync; ExtraSlot per duplicate expert (≤4/expert, ≤512MB, sync fallback) | remove per-group sync | Implemented; shared-weight full reference check 3072/3072 passes |
 | Multi-stream/event | schedule assigns group→stream; `--execution-streams N` creates aux streams and joins all | foundation for more Host/Device overlap | stream assignment/join implemented; reused-slot event dependencies pending |

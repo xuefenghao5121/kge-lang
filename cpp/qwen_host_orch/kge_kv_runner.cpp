@@ -544,7 +544,19 @@ int main(int argc, char** argv) try {
 
   const auto binding_key =
       make_binding_key(relations, plan, kv, args.kv_len, args.width, is_max, args);
-  std::unique_ptr<DeviceBinding> binding;
+  kge::backend::ArtifactKey artifact_key;
+  artifact_key.backend = bsel.chosen;
+  artifact_key.route_version = binding_key.route_version;
+  artifact_key.weight_version = binding_key.weight_version;
+  artifact_key.kv_version = binding_key.kv_version;
+  artifact_key.plan_hash = plan_hash;
+  artifact_key.config_hash = binding_key.config_hash;
+  artifact_key.data_ptr = binding_key.data_ptr;
+  artifact_key.data_bytes = binding_key.data_bytes;
+  artifact_key.rows = static_cast<uint64_t>(binding_key.rows);
+  artifact_key.cols = static_cast<uint64_t>(binding_key.cols);
+  std::shared_ptr<DeviceBinding> binding;
+  kge::backend::ArtifactCache<std::shared_ptr<DeviceBinding>> artifact_cache(prepared_mode, 8, 0);
   kge::cache::BindingGuard guard;
   int64_t prepare_ns = 0;
   int64_t binding_ns = 0;
@@ -553,7 +565,7 @@ int main(int argc, char** argv) try {
   std::vector<float> host_out(static_cast<size_t>(R * F));
 
   auto build_binding = [&]() {
-    return std::make_unique<DeviceBinding>(relations, plan, d_kv, args.kv_len,
+    return std::make_shared<DeviceBinding>(relations, plan, d_kv, args.kv_len,
                                            args.width, dims, is_max);
   };
   auto d2h_output = [&]() {
@@ -564,7 +576,12 @@ int main(int argc, char** argv) try {
 
   if (prepared_mode) {
     const int64_t t0 = now_ns();
-    binding = build_binding();
+    std::shared_ptr<DeviceBinding> cached;
+    if (!artifact_cache.get(artifact_key, cached)) {
+      cached = build_binding();
+      artifact_cache.put(artifact_key, cached, sizeof(DeviceBinding));
+    }
+    binding = cached;
     prepare_ns = now_ns() - t0;
     guard.bind(binding_key);
     if (guard.validate(binding_key)) {
@@ -584,8 +601,13 @@ int main(int argc, char** argv) try {
       if (args.invalidate_binding_at == it) guard.invalidate();
       if (!guard.validate(binding_key)) {
         const int64_t rb0 = now_ns();
-        binding.reset();
-        binding = build_binding();
+        artifact_cache.invalidate(artifact_key);
+        std::shared_ptr<DeviceBinding> rebuilt;
+        if (!artifact_cache.get(artifact_key, rebuilt)) {
+          rebuilt = build_binding();
+          artifact_cache.put(artifact_key, rebuilt, sizeof(DeviceBinding));
+        }
+        binding = rebuilt;
         rebuild_ns += now_ns() - rb0;
         ++binding_rebuilds;
         guard.bind(binding_key);
@@ -662,6 +684,12 @@ int main(int argc, char** argv) try {
        << ",\"backend_plan_cache_hit\":" << (backend_plan_cache_hit ? 1 : 0)
        << ",\"backend_budget_ok\":" << (backend_budget.within_budget ? 1 : 0)
        << ",\"backend_artifact_bytes\":" << backend_artifact_bytes
+       << ",\"artifact_cache_enabled\":" << (prepared_mode ? 1 : 0)
+       << ",\"artifact_cache_hits\":" << artifact_cache.stats().hits
+       << ",\"artifact_cache_misses\":" << artifact_cache.stats().misses
+       << ",\"artifact_cache_invalidations\":" << artifact_cache.stats().invalidations
+       << ",\"artifact_cache_entries\":" << artifact_cache.stats().entries
+       << ",\"artifact_cache_bytes\":" << artifact_cache.stats().bytes
        << ",\"workers\":" << args.workers
        << ",\"relations\":" << R
        << ",\"groups\":" << plan.groups.size()

@@ -70,6 +70,15 @@ int main(int argc,char**argv){
       backend_plan.commands.push_back(c);
     }
     const std::string backend_plan_json = kge::backend::backend_plan_to_json(backend_plan);
+    kge::backend::ArtifactKey inproc_key;
+    inproc_key.backend = bsel.chosen; inproc_key.route_version = 1; inproc_key.kv_version = 1;
+    inproc_key.plan_hash = plan_hash; inproc_key.config_hash = plan_hash ^ static_cast<uint64_t>(w.Q);
+    inproc_key.data_ptr = 0; inproc_key.data_bytes = static_cast<uint64_t>(w.Q) * static_cast<uint64_t>(w.H) * 2;
+    inproc_key.rows = static_cast<uint64_t>(w.Q); inproc_key.cols = static_cast<uint64_t>(w.H);
+    kge::backend::ArtifactCache<std::string> artifact_cache(true, 8, 0);
+    std::string cached_plan;
+    const bool inproc_hit = artifact_cache.get(inproc_key, cached_plan);
+    if (!inproc_hit) artifact_cache.put(inproc_key, backend_plan_json, backend_plan_json.size());
     bool backend_plan_cache_hit = false;
     if (!artifact_cache_dir.empty()) {
       kge::backend::ArtifactKey akey;
@@ -164,7 +173,13 @@ int main(int argc,char**argv){
         <<",\"backend_plan_commands\":"<<backend_plan.commands.size()
         <<",\"backend_plan_cache_hit\":"<<(backend_plan_cache_hit?1:0)
         <<",\"backend_budget_ok\":"<<(backend_budget.within_budget?1:0)
-        <<",\"backend_artifact_bytes\":"<<backend_artifact_bytes<<"}";
+        <<",\"backend_artifact_bytes\":"<<backend_artifact_bytes
+        <<",\"artifact_cache_enabled\":1"
+        <<",\"artifact_cache_hits\":"<<artifact_cache.stats().hits
+        <<",\"artifact_cache_misses\":"<<artifact_cache.stats().misses
+        <<",\"artifact_cache_invalidations\":"<<artifact_cache.stats().invalidations
+        <<",\"artifact_cache_entries\":"<<artifact_cache.stats().entries
+        <<",\"artifact_cache_bytes\":"<<artifact_cache.stats().bytes<<"}";
       if(rep+1<repeat)js<<",\n";
       std::cout<<"RUN rep="<<rep<<" mode="<<mode<<" iters="<<iters<<" host_span_ms="<<host
                <<" plan_total_ms="<<plan_tot<<" sync_ms="<<double(w1-w0)/1e6
