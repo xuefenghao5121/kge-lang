@@ -63,55 +63,6 @@ class GeWorkerClient {
     return y;
   }
 
-  std::vector<float> moe_bind(const std::string& key, int K, int NE, int E,
-                                const std::vector<std::pair<int, int>>& groups,
-                                const std::vector<float>& x_packed,
-                                const std::vector<float>& weights) {
-    std::string gjs = "[";
-    size_t x_elems = 0;
-    for (size_t i = 0; i < groups.size(); ++i) {
-      if (i) gjs += ",";
-      gjs += "{\"expert\":" + std::to_string(groups[i].first) +
-             ",\"rows\":" + std::to_string(groups[i].second) + "}";
-      x_elems += static_cast<size_t>(groups[i].second) * K;
-    }
-    gjs += "]";
-    std::string hdr = "{\"cmd\":\"moe_bind\",\"key\":\"" + key +
-                      "\",\"K\":" + std::to_string(K) + ",\"NE\":" + std::to_string(NE) +
-                      ",\"E\":" + std::to_string(E) + ",\"groups\":" + gjs + "}";
-    size_t w_elems = static_cast<size_t>(E) * (K * NE + K * NE + NE * K);
-    if (x_packed.size() != x_elems || weights.size() != w_elems)
-      throw std::runtime_error("moe_bind shape mismatch");
-    uint32_t hl = static_cast<uint32_t>(hdr.size());
-    uint32_t pl = static_cast<uint32_t>((x_packed.size() + weights.size()) * sizeof(float));
-    send_all(&hl, 4); send_all(&pl, 4); send_all(hdr.data(), hl);
-    send_all(x_packed.data(), x_packed.size() * sizeof(float));
-    send_all(weights.data(), weights.size() * sizeof(float));
-    uint32_t rh = 0, rp = 0; recv_all(&rh, 4); recv_all(&rp, 4);
-    std::string rhdr(rh, '\0'); recv_all(rhdr.data(), rh);
-    if (rp) { std::vector<char> tmp(rp); recv_all(tmp.data(), rp); }
-    if (rhdr.find("\"ok\": true") == std::string::npos &&
-        rhdr.find("\"ok\":true") == std::string::npos)
-      throw std::runtime_error("ge worker bind error: " + rhdr);
-    return {};
-  }
-
-  std::vector<float> moe_run(const std::string& key, size_t out_elems) {
-    std::string hdr = "{\"cmd\":\"moe_run\",\"key\":\"" + key + "\"}";
-    uint32_t hl = static_cast<uint32_t>(hdr.size()), pl = 0;
-    send_all(&hl, 4); send_all(&pl, 4); send_all(hdr.data(), hl);
-    uint32_t rh = 0, rp = 0; recv_all(&rh, 4); recv_all(&rp, 4);
-    std::string rhdr(rh, '\0'); recv_all(rhdr.data(), rh);
-    if (rhdr.find("\"ok\": true") == std::string::npos &&
-        rhdr.find("\"ok\":true") == std::string::npos)
-      throw std::runtime_error("ge worker run error: " + rhdr);
-    if (rp != static_cast<uint32_t>(out_elems * sizeof(float)))
-      throw std::runtime_error("ge worker run payload size mismatch");
-    std::vector<float> y(out_elems);
-    recv_all(y.data(), rp);
-    return y;
-  }
-
   std::vector<float> moe_plan(int K, int NE, int E,
                                const std::vector<std::pair<int, int>>& groups,
                                const std::vector<float>& x_packed,

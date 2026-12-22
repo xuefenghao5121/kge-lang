@@ -41,7 +41,6 @@ class Worker:
         acl.init(); acl.rt.set_device(0)
         GeApi.ge_initialize({"ge.exec.deviceId": "0"})
         self.graphs = {}
-        self.bindings = {}
 
     def get_graph(self, m, n, k):
         key = (m, n, k)
@@ -85,44 +84,6 @@ class Worker:
         assert sess.add_graph(0, graph) == 0
         self.graphs[key] = sess
         return sess, False
-
-    def bind_moe(self, key, k, ne, e, specs, payload):
-        sess, hit = self.get_moe_graph(k, ne, e, specs)
-        off = 0
-        def take(shape):
-            nonlocal off
-            n = int(np.prod(shape))
-            a = np.frombuffer(payload, dtype=np.float32, count=n, offset=off).reshape(shape).copy()
-            off += n * 4
-            return a
-        xlist = [take((int(sp["rows"]), k)) for sp in specs]
-        wlist = [(take((k, ne)), take((k, ne)), take((ne, k))) for _ in range(e)]
-        def host(a):
-            t = Tensor(data=np.ascontiguousarray(a).reshape(-1).tolist(),
-                       data_type=DataType.DT_FLOAT, format=Format.FORMAT_ND,
-                       shape=list(a.shape), placement=Placement.PLACEMENT_HOST)
-            return t.to_device()
-        dev_inputs = [host(a) for a in xlist]
-        for ex in range(e):
-            dev_inputs.extend([host(a) for a in wlist[ex]])
-        self.bindings[key] = (sess, dev_inputs, [int(sp["rows"]) for sp in specs], k)
-        return hit
-
-    def run_moe_bound(self, key):
-        if key not in self.bindings:
-            raise RuntimeError("moe binding not found: " + key)
-        sess, dev_inputs, rows, k = self.bindings[key]
-        stream = torch.npu.Stream()
-        out = sess.run_graph_with_stream_async(0, stream.npu_stream, dev_inputs)
-        stream.synchronize()
-        chunks = []
-        for ov, r in zip(out, rows):
-            if hasattr(ov, "to_host"):
-                try: ov = ov.to_host()
-                except Exception: pass
-            a = np.asarray(ov.data if hasattr(ov, "data") else ov, dtype=np.float32).reshape(r, k)
-            chunks.append(a.tobytes())
-        return b"".join(chunks)
 
     def run_moe(self, k, ne, e, specs, payload):
         sess, hit = self.get_moe_graph(k, ne, e, specs)
@@ -209,12 +170,6 @@ def main():
                 k, ne, e = int(req["K"]), int(req["NE"]), int(req["E"])
                 y, hit = w.run_moe(k, ne, e, req["groups"], payload)
                 send_msg(conn, {"ok": True, "graph_cache_hit": int(hit)}, y)
-            elif cmd == "moe_bind":
-                hit = w.bind_moe(req["key"], int(req["K"]), int(req["NE"]), int(req["E"]),
-                                 req["groups"], payload)
-                send_msg(conn, {"ok": True, "graph_cache_hit": int(hit)})
-            elif cmd == "moe_run":
-                send_msg(conn, {"ok": True}, w.run_moe_bound(req["key"]))
             elif cmd == "close":
                 send_msg(conn, {"ok": True}); break
             else:

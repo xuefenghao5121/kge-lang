@@ -2022,17 +2022,13 @@ int run_ge_worker_path(const std::string& workload_dir, int experts, i64 row_lim
       add(w.wup[static_cast<size_t>(e)]);
       add(w.wdown[static_cast<size_t>(e)]);
     }
-    std::string bind_key = "moe_" + std::to_string(w.total) + "_" + std::to_string(w.K);
-    i64 bind0 = now_ns();
-    client->moe_bind(bind_key, w.K, w.NE, w.E, groups, xpack, weights);
-    i64 bind_ns = now_ns() - bind0;
     i64 host_ns = 0, e2e_ns = 0;
     std::vector<float> last_out;
-    int last_hit = 1;
-    int run_iters = std::max(1, std::min(iters, 5));
+    int last_hit = 0;
+    int run_iters = std::max(1, std::min(iters, 2));
     for (int it = 0; it < run_iters; ++it) {
       i64 t0 = now_ns();
-      last_out = client->moe_run(bind_key, xpack.size());
+      last_out = client->moe_plan(w.K, w.NE, w.E, groups, xpack, weights, &last_hit);
       i64 t1 = now_ns();
       host_ns += t1 - t0; e2e_ns += t1 - t0;
     }
