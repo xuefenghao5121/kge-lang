@@ -306,6 +306,8 @@ struct OptionsArgs {
   std::string dump_backend_plan;
   std::string artifact_cache_dir;
   size_t backend_budget_bytes = 0;
+  size_t backend_reuse_count = 1;
+  bool backend_warm_cache = false;
 };
 
 OptionsArgs parse_args(int argc, char** argv) {
@@ -334,6 +336,8 @@ OptionsArgs parse_args(int argc, char** argv) {
     else if (k == "--dump-backend-plan") a.dump_backend_plan = need();
     else if (k == "--artifact-cache-dir") a.artifact_cache_dir = need();
     else if (k == "--backend-budget-bytes") a.backend_budget_bytes = std::stoull(need());
+    else if (k == "--backend-reuse-count") a.backend_reuse_count = std::stoull(need());
+    else if (k == "--backend-warm-cache") a.backend_warm_cache = true;
     else throw std::invalid_argument("unknown argument " + k);
   }
   if (a.workers <= 0 || a.relations == 0 || a.topk <= 0 || a.kv_len <= 0 ||
@@ -467,11 +471,25 @@ int main(int argc, char** argv) try {
   breq.cols = static_cast<size_t>(args.width);
   breq.needs_async = true;
   breq.wants_graph_cache = true;
-  auto bsel = backend_registry.select(breq, kge::backend::Kind::Aclnn);
-  if (!bsel.ok || (args.backend == "ge" && bsel.chosen != kge::backend::Kind::GE))
-    throw std::runtime_error("backend capability error: " + bsel.reason);
-  const std::string backend_name = kge::backend::kind_name(bsel.chosen);
-  const std::string backend_reason = bsel.reason;
+  kge::backend::BackendCostModel bcm;
+  bcm.reuse_count = args.backend_reuse_count;
+  kge::backend::Kind chosen_kind = kge::backend::Kind::Aclnn;
+  std::string backend_reason;
+  double backend_cost_ns = 0.0;
+  if (args.backend == "auto") {
+    auto ch = kge::backend::choose_backend(backend_registry, breq, bcm, args.backend_warm_cache);
+    if (!ch.ok) throw std::runtime_error("backend capability error: " + ch.reason);
+    chosen_kind = ch.kind; backend_reason = ch.reason; backend_cost_ns = ch.estimated_ns;
+  } else {
+    kge::backend::Kind pk = args.backend == "aclnn" ? kge::backend::Kind::Aclnn : kge::backend::Kind::GE;
+    std::string why;
+    if (!backend_registry.supports(pk, breq, &why))
+      throw std::runtime_error("backend capability error: " + why);
+    chosen_kind = pk; backend_reason = std::string("forced_") + kge::backend::kind_name(pk);
+    backend_cost_ns = kge::backend::estimate_backend_ns(pk, bcm, args.backend_warm_cache);
+  }
+  const std::string backend_name = kge::backend::kind_name(chosen_kind);
+  struct BSel { kge::backend::Kind chosen; } bsel{chosen_kind};
   kge::backend::BackendPlan backend_plan;
   backend_plan.backend = bsel.chosen;
   backend_plan.version = 1;
@@ -680,6 +698,7 @@ int main(int argc, char** argv) try {
        << ",\"binding_mode\":\"" << args.binding_mode << "\""
        << ",\"backend\":\"" << backend_name << "\""
        << ",\"backend_reason\":\"" << backend_reason << "\""
+       << ",\"backend_cost_ns\":" << backend_cost_ns
        << ",\"backend_plan_commands\":" << backend_plan.commands.size()
        << ",\"backend_plan_cache_hit\":" << (backend_plan_cache_hit ? 1 : 0)
        << ",\"backend_budget_ok\":" << (backend_budget.within_budget ? 1 : 0)

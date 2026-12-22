@@ -100,7 +100,7 @@ GE 图使用 FP32（MatMulV2/Swish/Mul），与 BF16 ACLNN 保持计划/分组/�
 
 | # | 技术点 | 具体做法 | 影响 | 状态/验证 |
 |---:|---|---|---|---|
-| 1 | Backend-aware CostModel | `BackendCostModel`/`choose_backend` 按 prepare/launch/reuse/warm-cache 估算 ACLNN vs GE 成本 | 避免 GE 冷启动/图加载不划算时误选；输出可归因 reason | 已实现 header + 单测（BF16 能力回退、FP32 GE 选择、成本切换）；runner auto 仍优先 capability 回退 |
+| 1 | Backend-aware CostModel | `BackendCostModel`/`choose_backend` 按 prepare/launch/reuse/warm-cache 估算 ACLNN vs GE 成本 | 避免不划算的 GE 冷启动；输出可归因 reason/cost | 已接入 MoE/KV/Beam `--backend auto`：输出 `backend_cost_ns` + capability reason（BF16 GE/不支持 op 显式回退 ACLNN）；单测通过；全量回归通过 |
 | 2 | 持久化 Artifact Cache | 进程内 LRU `ArtifactCache` 接入 MoE prepared binding、KV DeviceBinding、Beam BackendPlan（key 含 snapshot/plan/config/backend）；`DiskArtifactCache` 缓存 lowered backend plan | 三类场景 artifact 统一管理；跨进程 backend plan 可命中 | 已实现并真机验证：MoE entries=1/bytes=704、KV 512/512（entries=1/bytes=160）、Beam entries=1/bytes=16400；Disk cache hit 0→1；全部校验通过 |
 | 3 | BackendPlan lowering IR | `lower_backend_plan` 将 ExecutionPlan+Schedule lower 为 version=1 BackendPlan commands；输出 JSON/DOT | 明确 planner→backend 边界，便于缓存/诊断/后端接入 | 已实现；`--dump-backend-plan` 真机 4 commands，单测通过 |
 | 4 | Buffer slot lifecycle / 同 expert 异步 | `execution_schedule.hpp` 生成 slot/peak；distinct-expert 与同 expert 多物理组均走 `execute_with_workspace_async`，单次 sync | 去除每 group sync，缩短 MoE/多塔 E2E | 已实现：重复 expert group 自动分配独立 ExtraSlot（每 expert≤4 组、额外 buffer≤512MB），否则回退同步；共享权重负载 `--reference-check full` 通过（3072/3072，plan_equivalent=1） |

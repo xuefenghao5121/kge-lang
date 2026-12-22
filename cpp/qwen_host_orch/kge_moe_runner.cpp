@@ -912,6 +912,7 @@ struct BackendInfo {
   size_t budget_bytes = 0;
   std::string profile;
   size_t streams = 2;
+  double cost_ns = 0.0;
 };
 
 struct BackendArtifactInfo {
@@ -1239,6 +1240,7 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
         << ",\"row_limit\":" << row_limit
         << ",\"backend\":\"" << backend.name << "\""
         << ",\"backend_reason\":\"" << backend.reason << "\""
+        << ",\"backend_cost_ns\":" << backend.cost_ns
         << ",\"policy_profile\":\"" << backend.profile << "\""
         << ",\"backend_plan_commands\":" << backend_artifact.commands
         << ",\"backend_plan_cache_hit\":" << (backend_artifact.cache_hit ? 1 : 0)
@@ -1822,6 +1824,7 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
         << ",\"physical_group_rows\":" << opt.physical_group_rows
         << ",\"backend\":\"" << backend.name << "\""
         << ",\"backend_reason\":\"" << backend.reason << "\""
+        << ",\"backend_cost_ns\":" << backend.cost_ns
         << ",\"policy_profile\":\"" << backend.profile << "\""
         << ",\"backend_plan_commands\":" << backend_artifact.commands
         << ",\"backend_plan_cache_hit\":" << (backend_artifact.cache_hit ? 1 : 0)
@@ -1996,6 +1999,8 @@ int main(int argc, char** argv) {
   std::string dump_backend_plan_path;
   std::string artifact_cache_dir;
   size_t backend_budget_bytes = kge::policy::get_u64(profile, "backend_budget_bytes", 0);
+  size_t backend_reuse_count = kge::policy::get_u64(profile, "backend_reuse_count", 1);
+  bool backend_warm_cache = kge::policy::get_bool(profile, "backend_warm_cache", false);
   size_t execution_streams = kge::policy::get_u64(profile, "execution_streams", 1);
   bool kv_flags_set = false;
   i64 validate_rows = 0;
@@ -2056,6 +2061,8 @@ int main(int argc, char** argv) {
     else if (a == "--artifact-cache-dir") artifact_cache_dir = need("--artifact-cache-dir");
     else if (a == "--backend-budget-bytes") backend_budget_bytes = std::stoull(need("--backend-budget-bytes"));
     else if (a == "--execution-streams") execution_streams = std::stoull(need("--execution-streams"));
+    else if (a == "--backend-reuse-count") backend_reuse_count = std::stoull(need("--backend-reuse-count"));
+    else if (a == "--backend-warm-cache") backend_warm_cache = true;
     else if (a == "--policy-profile") (void)need("--policy-profile");
     else { std::cerr << "unknown arg " << a << "\n"; return 2; }
   }
@@ -2116,23 +2123,30 @@ int main(int argc, char** argv) {
   kge::backend::Registry backend_registry;
   kge::backend::Request breq;
   breq.preferred = backend_flag == "aclnn" ? kge::backend::Kind::Aclnn : kge::backend::Kind::GE;
-  breq.op = "matmul";
-  breq.dtype = "bf16";
-  breq.needs_async = true;
-  breq.wants_graph_cache = true;
-  auto bsel = backend_registry.select(breq, kge::backend::Kind::Aclnn);
-  if (!bsel.ok || (backend_flag == "ge" && bsel.chosen != kge::backend::Kind::GE)) {
-    std::cerr << "backend capability error: " << bsel.reason << "\n";
-    return 2;
+  breq.op = "matmul"; breq.dtype = "bf16";
+  breq.needs_async = true; breq.wants_graph_cache = true;
+  kge::backend::BackendCostModel bcm;
+  bcm.reuse_count = backend_reuse_count;
+  kge::backend::Kind chosen_kind = kge::backend::Kind::Aclnn;
+  std::string chosen_reason;
+  double chosen_cost_ns = 0.0;
+  if (backend_flag == "auto") {
+    auto ch = kge::backend::choose_backend(backend_registry, breq, bcm, backend_warm_cache);
+    if (!ch.ok) { std::cerr << "backend capability error: " << ch.reason << "\n"; return 2; }
+    chosen_kind = ch.kind; chosen_reason = ch.reason; chosen_cost_ns = ch.estimated_ns;
+  } else {
+    kge::backend::Kind pk = backend_flag == "aclnn" ? kge::backend::Kind::Aclnn : kge::backend::Kind::GE;
+    std::string why;
+    if (!backend_registry.supports(pk, breq, &why)) {
+      std::cerr << "backend capability error: " << why << "\n"; return 2;
+    }
+    chosen_kind = pk; chosen_reason = std::string("forced_") + kge::backend::kind_name(pk);
+    chosen_cost_ns = kge::backend::estimate_backend_ns(pk, bcm, backend_warm_cache);
   }
-  BackendInfo backend_info{backend_flag == "auto"
-                               ? std::string("aclnn")
-                               : std::string(kge::backend::kind_name(bsel.chosen)),
-                           backend_flag == "auto" ? bsel.reason
-                                                  : std::string(bsel.reason),
-                           backend_flag == "auto" ? kge::backend::Kind::Aclnn : bsel.chosen,
+  BackendInfo backend_info{std::string(kge::backend::kind_name(chosen_kind)),
+                           chosen_reason, chosen_kind,
                            dump_backend_plan_path, artifact_cache_dir, backend_budget_bytes,
-                           policy_profile_path, execution_streams};
+                           policy_profile_path, execution_streams, chosen_cost_ns};
   if (experts <= 0 || iters <= 0 || repeat <= 0 || row_limit < 0 || !std::isfinite(tol) || tol < 0 ||
       (!online && row_limit) || (online && (validate_rows || force_parallel_plan))) {
     std::cerr << "invalid arguments: --row-limit is online only; online modes require full validation "

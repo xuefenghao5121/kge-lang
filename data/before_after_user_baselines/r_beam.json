@@ -3,21 +3,21 @@
   "scenario": "beam",
   "workdir": "/mnt/workspace/models/onerec_beam_workload",
   "baseline": {
-   "host_ms": 0.23864395916461945,
-   "e2e_ms": 2.6048249565064907,
+   "host_ms": 0.2566240727901459,
+   "e2e_ms": 2.594124060124159,
    "host_samples_ms": [
-    0.2597,
-    0.2401,
-    0.2386,
-    0.2332,
-    0.2324
+    0.2622,
+    0.2629,
+    0.2521,
+    0.2479,
+    0.2566
    ],
    "e2e_samples_ms": [
-    2.6048,
-    2.5944,
-    2.6084,
-    2.5888,
-    2.6067
+    2.6127,
+    2.5941,
+    2.6012,
+    2.5887,
+    2.5921
    ],
    "validation": {
     "validation_total": 705536,
@@ -41,32 +41,39 @@
     "--repeat",
     "1",
     "--json-out",
-    "/tmp/kge_before_after_k02i5w3h.json"
+    "/tmp/kge_before_after_mvdquy9w.json"
    ],
    "raw_last": {
     "repeat": 0,
     "mode": "relation",
     "iters": 5,
     "branches": 256,
-    "plan_total_ms": 0.378585,
-    "launch_total_ms": 0.608,
-    "host_span_ms": 0.986585,
-    "sync_wait_ms": 12.3572,
-    "e2e_ms": 13.3446,
+    "plan_total_ms": 0.376756,
+    "launch_total_ms": 0.62235,
+    "host_span_ms": 0.999106,
+    "sync_wait_ms": 12.3719,
+    "e2e_ms": 13.3718,
     "max_abs_err": 0,
     "bad": 0,
     "backend": "aclnn",
-    "backend_reason": "fallback_aclnn:unsupported dtype bf16",
+    "backend_reason": "aclnn_only_capable:unsupported dtype bf16",
+    "backend_cost_ns": 205000,
     "backend_plan_commands": 256,
     "backend_plan_cache_hit": 0,
     "backend_budget_ok": 1,
-    "backend_artifact_bytes": 16400
+    "backend_artifact_bytes": 16400,
+    "artifact_cache_enabled": 1,
+    "artifact_cache_hits": 0,
+    "artifact_cache_misses": 1,
+    "artifact_cache_invalidations": 0,
+    "artifact_cache_entries": 1,
+    "artifact_cache_bytes": 16400
    },
-   "plan_total_ms": 0.075717,
-   "launch_total_ms": 0.1216,
-   "host_span_ms": 0.19731700000000002,
-   "sync_wait_ms": 2.4714400000000003,
-   "e2e_ms": 2.66892,
+   "plan_total_ms": 0.0753512,
+   "launch_total_ms": 0.12447,
+   "host_span_ms": 0.1998212,
+   "sync_wait_ms": 2.47438,
+   "e2e_ms": 2.67436,
    "max_abs_err": 0,
    "bad": 0
   }

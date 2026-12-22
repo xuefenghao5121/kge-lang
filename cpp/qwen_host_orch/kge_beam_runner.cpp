@@ -23,14 +23,16 @@ static std::vector<uint16_t> rd16(const std::string&p,size_t n){std::ifstream f(
 int main(int argc,char**argv){
   std::string dir="/mnt/workspace/models/onerec_beam_workload", mode="relation", out;
   std::string backend_flag="auto", dump_backend_plan, artifact_cache_dir;
-  size_t backend_budget_bytes=0;
+  size_t backend_budget_bytes=0, backend_reuse_count=1; bool backend_warm_cache=false;
   int iters=4, threads=8, repeat=1;
   for(int i=1;i<argc;i++){std::string a=argv[i];auto nx=[&]()->const char*{if(i+1>=argc)std::exit(2);return argv[++i];};
     if(a=="--workload-dir")dir=nx(); else if(a=="--mode")mode=nx(); else if(a=="--iters")iters=atoi(nx());
     else if(a=="--planner-threads")threads=atoi(nx()); else if(a=="--repeat")repeat=atoi(nx()); else if(a=="--json-out")out=nx();
     else if(a=="--backend")backend_flag=nx(); else if(a=="--dump-backend-plan")dump_backend_plan=nx();
     else if(a=="--artifact-cache-dir")artifact_cache_dir=nx();
-    else if(a=="--backend-budget-bytes")backend_budget_bytes=std::stoull(nx());}
+    else if(a=="--backend-budget-bytes")backend_budget_bytes=std::stoull(nx());
+    else if(a=="--backend-reuse-count")backend_reuse_count=std::stoull(nx());
+    else if(a=="--backend-warm-cache")backend_warm_cache=true;}
   try{
     aclInit(nullptr); aclrtSetDevice(0);
     Work w; w.Q=256; w.H=2048; w.V=176384; w.S=4;
@@ -51,11 +53,25 @@ int main(int argc,char**argv){
     breq.op = "matmul"; breq.dtype = "bf16";
     breq.rows = static_cast<size_t>(w.Q); breq.cols = static_cast<size_t>(w.H);
     breq.needs_async = true; breq.wants_graph_cache = true;
-    auto bsel = backend_registry.select(breq, kge::backend::Kind::Aclnn);
-    if (!bsel.ok || (backend_flag == "ge" && bsel.chosen != kge::backend::Kind::GE))
-      throw std::runtime_error("backend capability error: " + bsel.reason);
-    const std::string backend_name = kge::backend::kind_name(bsel.chosen);
-    const std::string backend_reason = bsel.reason;
+    kge::backend::BackendCostModel bcm;
+    bcm.reuse_count = backend_reuse_count;
+    kge::backend::Kind chosen_kind = kge::backend::Kind::Aclnn;
+    std::string backend_reason;
+    double backend_cost_ns = 0.0;
+    if (backend_flag == "auto") {
+      auto ch = kge::backend::choose_backend(backend_registry, breq, bcm, backend_warm_cache);
+      if (!ch.ok) throw std::runtime_error("backend capability error: " + ch.reason);
+      chosen_kind = ch.kind; backend_reason = ch.reason; backend_cost_ns = ch.estimated_ns;
+    } else {
+      kge::backend::Kind pk = backend_flag == "aclnn" ? kge::backend::Kind::Aclnn : kge::backend::Kind::GE;
+      std::string why;
+      if (!backend_registry.supports(pk, breq, &why))
+        throw std::runtime_error("backend capability error: " + why);
+      chosen_kind = pk; backend_reason = std::string("forced_") + kge::backend::kind_name(pk);
+      backend_cost_ns = kge::backend::estimate_backend_ns(pk, bcm, backend_warm_cache);
+    }
+    const std::string backend_name = kge::backend::kind_name(chosen_kind);
+    struct BSel { kge::backend::Kind chosen; } bsel{chosen_kind};
     kge::backend::BackendPlan backend_plan;
     backend_plan.backend = bsel.chosen; backend_plan.version = 1;
     uint64_t plan_hash = 1469598103934665603ULL;
@@ -170,6 +186,7 @@ int main(int argc,char**argv){
         <<",\"host_span_ms\":"<<host<<",\"sync_wait_ms\":"<<double(w1-w0)/1e6
         <<",\"e2e_ms\":"<<e2e<<",\"max_abs_err\":"<<maxerr<<",\"bad\":"<<bad
         <<",\"backend\":\""<<backend_name<<"\",\"backend_reason\":\""<<backend_reason<<"\""
+        <<",\"backend_cost_ns\":"<<backend_cost_ns
         <<",\"backend_plan_commands\":"<<backend_plan.commands.size()
         <<",\"backend_plan_cache_hit\":"<<(backend_plan_cache_hit?1:0)
         <<",\"backend_budget_ok\":"<<(backend_budget.within_budget?1:0)

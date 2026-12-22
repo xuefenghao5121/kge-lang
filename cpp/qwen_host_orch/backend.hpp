@@ -305,10 +305,10 @@ inline BackendChoice choose_backend(const Registry& reg, const Request& req,
     out.reason = warm_cache ? "ge_warm_cache_cheaper" : "ge_cheaper";
   } else {
     std::string why;
-    if (!reg.supports(req.preferred, req, &why)) { /* keep typed reason below */ }
+    if (!can_ge) reg.supports(Kind::GE, req, &why);
     out.ok = true; out.kind = Kind::Aclnn;
     out.estimated_ns = acl_cost;
-    out.reason = can_ge ? "aclnn_cheaper" : "aclnn_only_capable";
+    out.reason = can_ge ? "aclnn_cheaper" : ("aclnn_only_capable:" + why);
   }
   return out;
 }
