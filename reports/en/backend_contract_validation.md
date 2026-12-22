@@ -193,3 +193,14 @@ Validation and boundaries:
 - **KV**: both FP32; plan-driven graphs reduce execution time (sum 0.209→0.153 ms, max 0.206→0.161 ms; disjoint 512 groups 0.223 ms), but KGE `plan_ms` is reported separately and must be included for fair totals;
 - **Beam**: KGE GE adapter validates 256 `beam_lm_head` plan commands; GE executes one lm_head MatMul, so branch/Trie Host planning does not change GE execution graph and execution E2E equals GE baseline;
 - **1M GE**: FP32 1M graph/weight compilation and memory are infeasible; marked not measured, not fabricated; requires a dedicated sparse/tiled GE baseline.
+
+
+## 13. KGE→GE Lowering v2 (relation-plan driven)
+
+Added `scripts/kge_ge_lowering.py`: consumes the KGE `ExecutionPlan` as the single source of truth and emits an explicit `GELoweringPlan` (graph inputs/outputs, per-group op sequence, deduplicated per-expert weight bindings). `ge_backend_adapter.py` now consumes this lowering:
+
+- lowers all relation groups into one graph instead of duplicating weight inputs per group;
+- relation groups sharing an expert reuse the same `wg/wu/wd` GE input nodes and device tensors;
+- real-NPU shared MoE: `lowering_weight_bindings=1`, `weight_groups e0=[0,1,2,3]`;
+- KGE+GE shared MoE improved 9.487→**7.175 ms** (GE baseline 7.619 ms, ~5.8% faster), validation 1024/1024, max_err 0.013169;
+- short MoE: 7.321 ms, validation 1024/1024, max_err 0.009891, weight bindings 4.

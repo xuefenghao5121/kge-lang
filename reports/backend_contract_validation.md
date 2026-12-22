@@ -178,3 +178,14 @@ GE 图使用 FP32（MatMulV2/Swish/Mul），与 BF16 ACLNN 保持计划/分组/�
 - **KV**：GE 均为 FP32，plan-driven 图显著降低执行时间（sum 0.209→0.153ms，max 0.206→0.161ms；disjoint 512 组 0.223ms），但 KGE plan_ms 单列，不能只看执行时间；
 - **Beam**：KGE GE adapter 已校验 plan commands（256 个 `beam_lm_head`），但 GE 执行是单个 lm_head MatMul，branch/Trie Host 规划不改变 GE 执行图，故执行 E2E 与 GE 基线相同；
 - **1M GE**：FP32 1M 图/权重编译与内存不可行，明确标记未测，不用伪造数字；需要专用稀疏/分块 GE 基线。
+
+
+## 13. KGE→GE Lowering v2（关系计划驱动）
+
+新增 `scripts/kge_ge_lowering.py`：以 KGE `ExecutionPlan` 为唯一输入，生成显式 `GELoweringPlan`（graph inputs/outputs、逐 group 算子序列、按 expert 去重的 weight bindings）。`ge_backend_adapter.py` 改为消费该 lowering：
+
+- 单图降低所有 relation groups，而非按 group 复制权重输入；
+- 同一 expert 的关系组共享同一组 `wg/wu/wd` GE input 节点与 device tensor；
+- shared MoE 真机：`lowering_weight_bindings=1`，`weight_groups e0=[0,1,2,3]`；
+- KGE+GE shared MoE 由 9.487ms 降至 **7.175ms**（GE baseline 7.619ms，约快 5.8%），validation 1024/1024，max_err 0.013169；
+- short MoE：7.321ms，validation 1024/1024，max_err 0.009891，weight bindings 4。

@@ -23,6 +23,7 @@ from ge.ge_global import GeApi
 from ge.es import GraphBuilder, nn as es_nn, math as es_math
 from ge.graph import Graph, Tensor, DataType, Format, Placement
 from ge.session import Session
+from kge_ge_lowering import lower_moe_plan
 
 
 def bf16_to_f32(path, shape=None):
@@ -75,9 +76,11 @@ def main():
     acl.init()
     acl.rt.set_device(0)
     GeApi.ge_initialize({"ge.exec.deviceId": "0"})
+    lowering = lower_moe_plan(plan, K, NE)
     key_basis = {
         "plan_fingerprint": plan.get("schedule", {}).get("fingerprint"),
         "K": K, "NE": NE, "total": total,
+        "lowering_version": lowering["version"],
         "groups": [[int(g["expert"]), int(g["rows"])] for g in groups],
     }
     cache_key = hashlib.sha1(json.dumps(key_basis, sort_keys=True).encode()).hexdigest()
@@ -92,38 +95,40 @@ def main():
             graph_cache_hit = 1
         except Exception:
             graph = None
-    b = None
-    xs, ws, refs = [], [], []
+
+    # Load each expert weight once; binding is shared across all relation groups
     weights = {}
+    for wb in lowering["weight_bindings"]:
+        expert = int(wb["expert"])
+        ed = os.path.join(wdir, f"expert_{expert}")
+        weights[expert] = (
+            bf16_to_f32(os.path.join(ed, "gate.bin"), (K, NE)),
+            bf16_to_f32(os.path.join(ed, "up.bin"), (K, NE)),
+            bf16_to_f32(os.path.join(ed, "down.bin"), (NE, K)),
+        )
+    xs = {}
     for gi, g in enumerate(groups):
-        expert = int(g["expert"])
-        reads = g["reads"]
-        rows = len(reads)
-        assert rows == int(g["rows"]) and rows > 0
-        x = inp[np.asarray(reads, dtype=np.int64)]
-        if expert not in weights:
-            ed = os.path.join(wdir, f"expert_{expert}")
-            weights[expert] = (
-                bf16_to_f32(os.path.join(ed, "gate.bin"), (K, NE)),
-                bf16_to_f32(os.path.join(ed, "up.bin"), (K, NE)),
-                bf16_to_f32(os.path.join(ed, "down.bin"), (NE, K)),
-            )
-        wg, wu, wdown = weights[expert]
-        if graph is None:
-            if b is None:
-                b = GraphBuilder("kge_moe_ge_backend")
-            tx = b.create_input(gi * 4 + 0, name=f"x{gi}", data_type=DataType.DT_FLOAT, shape=[rows, K])
-            twg = b.create_input(gi * 4 + 1, name=f"wg{gi}", data_type=DataType.DT_FLOAT, shape=[K, NE])
-            twu = b.create_input(gi * 4 + 2, name=f"wu{gi}", data_type=DataType.DT_FLOAT, shape=[K, NE])
-            twd = b.create_input(gi * 4 + 3, name=f"wd{gi}", data_type=DataType.DT_FLOAT, shape=[NE, K])
+        xs[gi] = inp[np.asarray(g["reads"], dtype=np.int64)]
+
+    if graph is None:
+        b = GraphBuilder("kge_moe_ge_backend")
+        input_tensors = {}
+        for idx, spec in enumerate(lowering["graph_inputs"]):
+            t = b.create_input(idx, name=spec["name"], data_type=DataType.DT_FLOAT,
+                               shape=list(spec["shape"]))
+            input_tensors[spec["name"]] = t
+        refs = []
+        for lg in lowering["groups"]:
+            expert = lg["expert"]
+            tx = input_tensors[lg["x_input"]]
+            twg = input_tensors[f"wg_e{expert}"]
+            twu = input_tensors[f"wu_e{expert}"]
+            twd = input_tensors[f"wd_e{expert}"]
             gate = es_nn.MatMulV2(tx, twg)
             up = es_nn.MatMulV2(tx, twu)
             act = es_math.Mul(es_nn.Swish(gate), up)
             y = es_nn.MatMulV2(act, twd)
             refs.append(y)
-        xs.append((None, x))
-        ws.append((None, wg, None, wu, None, wdown))
-    if graph is None:
         graph = b.build_and_reset(refs)
         if air_path:
             os.makedirs(args.artifact_cache_dir, exist_ok=True)
@@ -133,10 +138,13 @@ def main():
     assert sess.add_graph(0, graph) == 0
     load_t0 = time.perf_counter()
     dev_inputs = []
-    for gi in range(len(groups)):
-        tx, x = xs[gi]
-        twg, wg, twu, wu, twd, wdown = ws[gi]
-        dev_inputs.extend([host_tensor(x), host_tensor(wg), host_tensor(wu), host_tensor(wdown)])
+    for spec in lowering["graph_inputs"]:
+        role = spec["role"]
+        if role == "x":
+            dev_inputs.append(host_tensor(xs[int(spec["group"])]))
+        else:
+            wg, wu, wd = weights[int(spec["expert"])]
+            dev_inputs.append(host_tensor({"wg": wg, "wu": wu, "wd": wd}[role]))
     load_ms = (time.perf_counter() - load_t0) * 1e3
 
     stream = torch.npu.Stream()
@@ -204,6 +212,10 @@ def main():
         "workload_dir": wdir,
         "plan_fingerprint": plan.get("schedule", {}).get("fingerprint"),
         "groups": len(groups),
+        "lowering_version": lowering["version"],
+        "lowering_weight_bindings": lowering["num_weight_bindings"],
+        "lowering_weight_inputs_deduplicated": True,
+        "lowering_reused_weight_groups": lowering["reuse"]["relation_groups_reusing_weight"],
         "rows": sum(int(g["rows"]) for g in groups),
         "iters": args.iters,
         "graph_cache_key": cache_key,
