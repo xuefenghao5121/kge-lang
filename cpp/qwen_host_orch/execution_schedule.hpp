@@ -16,6 +16,7 @@ struct GroupSchedule {
   size_t rows = 0;
   size_t buffer_slot = 0;
   size_t wave = 0;
+  size_t stream = 0;
 };
 
 struct BufferSlot {
@@ -31,6 +32,7 @@ struct PlanSchedule {
   size_t peak_rows = 0;
   size_t peak_bytes = 0;
   size_t double_buffered_groups = 0;
+  size_t stream_count = 0;
   uint64_t fingerprint = 0;
 };
 
@@ -48,8 +50,10 @@ inline uint64_t plan_fingerprint(const ExecutionPlan& plan) {
 }
 
 inline PlanSchedule build_schedule(const ExecutionPlan& plan, size_t width,
-                                   size_t elem_bytes = 2, bool double_buffer = true) {
+                                   size_t elem_bytes = 2, bool double_buffer = true,
+                                   size_t streams = 1) {
   PlanSchedule out;
+  if (!streams) streams = 1;
   auto expert_ix = [&](int e) -> size_t {
     return e >= 0 ? static_cast<size_t>(e) : 0;
   };
@@ -78,6 +82,7 @@ inline PlanSchedule build_schedule(const ExecutionPlan& plan, size_t width,
     gs.rows = g.reads.size();
     gs.buffer_slot = slot_id;
     gs.wave = out.groups.size();
+    gs.stream = out.groups.size() % streams;
     out.groups.push_back(gs);
     out.slots[slot_id].max_rows = std::max(out.slots[slot_id].max_rows, gs.rows);
     out.slots[slot_id].groups++;
@@ -86,9 +91,11 @@ inline PlanSchedule build_schedule(const ExecutionPlan& plan, size_t width,
   size_t total_rows = 0;
   for (const auto& s : out.slots) total_rows += s.max_rows;
   out.peak_bytes = total_rows * width * elem_bytes;
+  out.stream_count = std::min(streams, std::max<size_t>(1, plan.groups.size()));
   out.fingerprint = plan_fingerprint(plan);
   out.fingerprint ^= static_cast<uint64_t>(width) * 1099511628211ULL;
   out.fingerprint ^= static_cast<uint64_t>(elem_bytes) * 1099511628211ULL;
+  out.fingerprint ^= static_cast<uint64_t>(streams) * 1099511628211ULL;
   return out;
 }
 
@@ -98,6 +105,7 @@ inline std::string schedule_to_json(const PlanSchedule& s) {
      << ",\"peak_rows\":" << s.peak_rows
      << ",\"peak_bytes\":" << s.peak_bytes
      << ",\"double_buffered_groups\":" << s.double_buffered_groups
+     << ",\"stream_count\":" << s.stream_count
      << ",\"slots\":[";
   for (size_t i = 0; i < s.slots.size(); ++i) {
     if (i) os << ",";
@@ -111,7 +119,7 @@ inline std::string schedule_to_json(const PlanSchedule& s) {
     const auto& g = s.groups[i];
     os << "{\"group\":" << g.group_index << ",\"expert\":" << g.expert
        << ",\"rows\":" << g.rows << ",\"slot\":" << g.buffer_slot
-       << ",\"wave\":" << g.wave << "}";
+       << ",\"stream\":" << g.stream << ",\"wave\":" << g.wave << "}";
   }
   os << "]}";
   return os.str();
@@ -124,7 +132,8 @@ inline std::string plan_to_dot(const ExecutionPlan& plan, const PlanSchedule* sc
     const auto& g = plan.groups[i];
     os << "  g" << i << " [label=\"group " << i << "\\nexpert=" << g.expert
        << " rows=" << g.reads.size() << "\\nmembers=" << g.members.size();
-    if (sched && i < sched->groups.size()) os << "\\nslot=" << sched->groups[i].buffer_slot;
+    if (sched && i < sched->groups.size()) os << "\\nslot=" << sched->groups[i].buffer_slot
+        << " stream=" << sched->groups[i].stream;
     os << "\"];\n";
   }
   for (size_t i = 0; i + 1 < plan.groups.size(); ++i)

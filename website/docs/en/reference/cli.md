@@ -44,6 +44,7 @@ source /home/developer/Ascend/cann-9.2.0/set_env.sh
 | `--artifact-cache-dir DIR` | — | Persistent lowered backend-plan cache directory |
 | `--backend-budget-bytes N` | `0` | Fail-closed metadata+artifact budget |
 | `--policy-profile PATH` | — | Load host policy profile defaults (`key=value`); CLI flags override |
+| `--execution-streams N` | `1` | Plan-level stream count for async groups (opt-in multi-stream) |
 | `--cost-shared-group-rows N` | `256` | CostModel physical tile for shared-weight dense groups |
 | `--experts` | `4` | Expert count |
 | `--repeat` | `1` | Repetitions (each includes warmup) |

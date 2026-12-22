@@ -68,7 +68,7 @@ For custom AscendC kernels in the repository, use `--npu-arch=dav-2201`; see the
 | Persistent artifact cache | LRU `ArtifactCache` + `DiskArtifactCache`; `--artifact-cache-dir` | reuse lowered backend plans | NPU hit 0→1 validated |
 | BackendPlan IR | `lower_backend_plan`, JSON/DOT, `--dump-backend-plan` | explicit planner→backend boundary | implemented |
 | Buffer slots / async | schedule slots; distinct-expert and same-expert multi-group async with one sync; ExtraSlot per duplicate expert (≤4/expert, ≤512MB, sync fallback) | remove per-group sync | Implemented; shared-weight full reference check 3072/3072 passes |
-| Multi-stream/event | stream/event assignment from schedule | more Host/Device overlap | pending |
+| Multi-stream/event | schedule assigns group→stream; `--execution-streams N` creates aux streams and joins all | foundation for more Host/Device overlap | stream assignment/join implemented; reused-slot event dependencies pending |
 | KV/Beam contract | KV/Beam capability/backend plan/dump/artifact cache/budget; explicit GE capability fallback | backend pluggability all workloads | Contract implemented; KV/Beam GE execution adapter pending |
 | Shape specialization cache | fingerprint cache of lowered backend plan and GE AIR graph | avoid repeated graph build/specialization | AIR graph cache implemented (hit 0→1, build 43→34 ms); persistent session compile/load cache pending (load ~10 s) |
 | Artifact budget | metadata+artifact bytes fail-closed | bounded backend memory | `--backend-budget-bytes` validated |

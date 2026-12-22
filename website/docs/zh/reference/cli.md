@@ -44,6 +44,7 @@ source /home/developer/Ascend/cann-9.2.0/set_env.sh
 | `--artifact-cache-dir DIR` | — | 持久化 backend plan 缓存目录 |
 | `--backend-budget-bytes N` | `0` | metadata+artifact 超预算 fail-closed |
 | `--policy-profile PATH` | — | 加载 Host policy profile 默认值（`key=value`）；CLI 参数覆盖 |
+| `--execution-streams N` | `1` | 异步 group 的计划级 stream 数（可选多 stream） |
 | `--cost-shared-group-rows N` | `256` | CostModel 对共享权重 dense 组的物理 tile 大小 |
 | `--experts` | `4` | 专家数 |
 | `--repeat` | `1` | 重复次数（每次含 warmup） |

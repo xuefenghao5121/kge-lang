@@ -432,6 +432,7 @@ aclTensor* make_tensor(void* ptr, i64 rows, i64 cols, aclDataType dt) {
 struct ModeCtx {
   bool padded = false;
   aclrtStream stream = nullptr;
+  std::vector<aclrtStream> aux_streams;
   std::vector<ExpertCtx> experts;
 };
 
@@ -523,7 +524,9 @@ void ensure_ws(OpWs& slot, u64 need, const char* what) {
 
 void submit_expert_with_tensors(ExpertCtx& ec, ModeCtx& ctx, aclTensor* tx,
                                 aclTensor* tgate, aclTensor* tup, aclTensor* tsilu,
-                                aclTensor* tact, aclTensor* tout, OpWs* ws_override = nullptr) {
+                                aclTensor* tact, aclTensor* tout, OpWs* ws_override = nullptr,
+                                aclrtStream stream_override = nullptr) {
+  aclrtStream stream = stream_override ? stream_override : ctx.stream;
   OpWs* slots = ws_override ? ws_override : ec.ws;
   auto& ws0 = slots[0]; auto& ws1 = slots[1]; auto& ws2 = slots[2];
   auto& ws3 = slots[3]; auto& ws4 = slots[4];
@@ -531,37 +534,37 @@ void submit_expert_with_tensors(ExpertCtx& ec, ModeCtx& ctx, aclTensor* tx,
   int ret = aclnnMatmulGetWorkspaceSize(tx, ec.t_wg, tgate, 0, &ws, &ex);
   if (ret != 0) throw std::runtime_error("matmul gate ws ret=" + std::to_string(ret));
   ensure_ws(ws0, ws, "malloc ws0");
-  ret = aclnnMatmul(ws ? ec.ws[0].d : nullptr, ws, ex, ctx.stream);
+  ret = aclnnMatmul(ws ? ec.ws[0].d : nullptr, ws, ex, stream);
   if (ret != 0) throw std::runtime_error("matmul gate ret=" + std::to_string(ret));
   ws = 0; ex = nullptr;
   ret = aclnnMatmulGetWorkspaceSize(tx, ec.t_wu, tup, 0, &ws, &ex);
   if (ret != 0) throw std::runtime_error("matmul up ws ret=" + std::to_string(ret));
   ensure_ws(ws1, ws, "malloc ws1");
-  ret = aclnnMatmul(ws ? ec.ws[1].d : nullptr, ws, ex, ctx.stream);
+  ret = aclnnMatmul(ws ? ec.ws[1].d : nullptr, ws, ex, stream);
   if (ret != 0) throw std::runtime_error("matmul up ret=" + std::to_string(ret));
   ws = 0; ex = nullptr;
   ret = aclnnSiluGetWorkspaceSize(tgate, tsilu, &ws, &ex);
   if (ret != 0) throw std::runtime_error("silu ws ret=" + std::to_string(ret));
   ensure_ws(ws2, ws, "malloc ws2");
-  ret = aclnnSilu(ws ? ec.ws[2].d : nullptr, ws, ex, ctx.stream);
+  ret = aclnnSilu(ws ? ec.ws[2].d : nullptr, ws, ex, stream);
   if (ret != 0) throw std::runtime_error("silu ret=" + std::to_string(ret));
   ws = 0; ex = nullptr;
   ret = aclnnMulGetWorkspaceSize(tsilu, tup, tact, &ws, &ex);
   if (ret != 0) throw std::runtime_error("mul ws ret=" + std::to_string(ret));
   ensure_ws(ws3, ws, "malloc ws3");
-  ret = aclnnMul(ws ? ec.ws[3].d : nullptr, ws, ex, ctx.stream);
+  ret = aclnnMul(ws ? ec.ws[3].d : nullptr, ws, ex, stream);
   if (ret != 0) throw std::runtime_error("mul ret=" + std::to_string(ret));
   ws = 0; ex = nullptr;
   ret = aclnnMatmulGetWorkspaceSize(tact, ec.t_wd, tout, 0, &ws, &ex);
   if (ret != 0) throw std::runtime_error("matmul down ws ret=" + std::to_string(ret));
   ensure_ws(ws4, ws, "malloc ws4");
-  ret = aclnnMatmul(ws ? ec.ws[4].d : nullptr, ws, ex, ctx.stream);
+  ret = aclnnMatmul(ws ? ec.ws[4].d : nullptr, ws, ex, stream);
   if (ret != 0) throw std::runtime_error("matmul down ret=" + std::to_string(ret));
 }
 
-void submit_expert(ExpertCtx& ec, ModeCtx& ctx, int out_slot) {
+void submit_expert(ExpertCtx& ec, ModeCtx& ctx, int out_slot, aclrtStream stream = nullptr) {
   aclTensor* tout = out_slot ? ec.t_out2 : ec.t_out;
-  submit_expert_with_tensors(ec, ctx, ec.t_x, ec.t_gate, ec.t_up, ec.t_silu, ec.t_act, tout);
+  submit_expert_with_tensors(ec, ctx, ec.t_x, ec.t_gate, ec.t_up, ec.t_silu, ec.t_act, tout, nullptr, stream);
 }
 
 struct MoEGroupBinding {
@@ -627,9 +630,9 @@ struct MoEDeviceBinding {
     groups.clear();
   }
 
-  void submit_group(size_t index, ExpertCtx& ec, ModeCtx& ctx) const {
+  void submit_group(size_t index, ExpertCtx& ec, ModeCtx& ctx, aclrtStream stream = nullptr) const {
     const auto& b = groups.at(index);
-    submit_expert_with_tensors(ec, ctx, b.t_x, b.t_gate, b.t_up, b.t_silu, b.t_act, b.t_out, b.ws);
+    submit_expert_with_tensors(ec, ctx, b.t_x, b.t_gate, b.t_up, b.t_silu, b.t_act, b.t_out, b.ws, stream);
   }
 };
 
@@ -666,6 +669,18 @@ void run_submit(const WorkloadData& w, ModeCtx& ctx, int out_slot) {
 
 void run_sync(ModeCtx& ctx) {
   check_acl(aclrtSynchronizeStream(ctx.stream), "sync");
+}
+aclrtStream stream_for(ModeCtx& ctx, size_t id) {
+  if (id == 0) return ctx.stream;
+  if (ctx.aux_streams.size() < id) ctx.aux_streams.resize(id, nullptr);
+  if (!ctx.aux_streams[id - 1])
+    check_acl(aclrtCreateStream(&ctx.aux_streams[id - 1]), "create aux stream");
+  return ctx.aux_streams[id - 1];
+}
+
+void run_sync_all(ModeCtx& ctx) {
+  run_sync(ctx);
+  for (auto s : ctx.aux_streams) if (s) check_acl(aclrtSynchronizeStream(s), "sync aux stream");
 }
 
 struct ValResult {
@@ -883,6 +898,7 @@ struct BackendInfo {
   std::string artifact_cache_dir;
   size_t budget_bytes = 0;
   std::string profile;
+  size_t streams = 2;
 };
 
 struct BackendArtifactInfo {
@@ -992,7 +1008,7 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
     cp.plan = planner.build(w.req_lengths, w.route, limits, cp.stats);
     const auto key = make_online_cache_key(w, mode, row_limit, w.E, w.chunk_size);
     workspace.prepare(cp.plan, w.K);
-    last_schedule = kge::moe::build_schedule(cp.plan, w.K, 2, false);
+    last_schedule = kge::moe::build_schedule(cp.plan, w.K, 2, false, backend.streams);
     group_slots = prepare_group_slots(ctx, w, cp.plan);
     write_plan_dump(dump_plan_path, cp.plan, last_schedule);
     plan_dumped = true;
@@ -1061,15 +1077,17 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
               auto t0 = now_ns();
               check_acl(aclrtMemcpy(h2d_dst, bytes, src, bytes, ACL_MEMCPY_HOST_TO_DEVICE), "pack H2D");
               auto t1 = now_ns();
-              if (use_bound) moe_binding->submit_group(gi, ec, ctx);
-              else submit_expert(ec, ctx, 0);
+              size_t sid = gi < last_schedule.groups.size() ? last_schedule.groups[gi].stream : 0;
+              aclrtStream st = stream_for(ctx, sid);
+              if (use_bound) moe_binding->submit_group(gi, ec, ctx, st);
+              else submit_expert(ec, ctx, 0, st);
               auto t2 = now_ns();
               h2d_ns += t1 - t0;
               launch_ns += t2 - t1;
             },
             [&]() {
               auto t0 = now_ns();
-              run_sync(ctx);
+              run_sync_all(ctx);
               sync_ns += now_ns() - t0;
             },
             [&](size_t gi, int expert, size_t rows, uint16_t* dst) {
@@ -1121,7 +1139,7 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
       }
       plan_ns += now_ns() - start;
       relations = cp->plan.relations;
-      last_schedule = kge::moe::build_schedule(cp->plan, w.K, 2, false);
+      last_schedule = kge::moe::build_schedule(cp->plan, w.K, 2, false, backend.streams);
       if (!plan_dumped && !dump_plan_path.empty()) {
         write_plan_dump(dump_plan_path, cp->plan, last_schedule);
         plan_dumped = true;
@@ -1492,7 +1510,7 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
     cp.execution = to_execution_plan(cp.decision, cp.workload, w.E);
     const auto key = make_decision_cache_key(w, row_limit, opt);
     workspace.prepare(cp.execution, w.K);
-    last_schedule = kge::moe::build_schedule(cp.execution, w.K, 2, false);
+    last_schedule = kge::moe::build_schedule(cp.execution, w.K, 2, false, backend.streams);
     group_slots = prepare_group_slots(ctx, w, cp.execution);
     write_plan_dump(dump_plan_path, cp.execution, last_schedule);
     plan_dumped = true;
@@ -1574,15 +1592,17 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
               auto t0 = now_ns();
               check_acl(aclrtMemcpy(h2d_dst, bytes, src, bytes, ACL_MEMCPY_HOST_TO_DEVICE), "pack H2D");
               auto t1 = now_ns();
-              if (use_bound) moe_binding->submit_group(gi, ec, ctx);
-              else submit_expert(ec, ctx, 0);
+              size_t sid = gi < last_schedule.groups.size() ? last_schedule.groups[gi].stream : 0;
+              aclrtStream st = stream_for(ctx, sid);
+              if (use_bound) moe_binding->submit_group(gi, ec, ctx, st);
+              else submit_expert(ec, ctx, 0, st);
               auto t2 = now_ns();
               h2d_ns += t1 - t0;
               launch_ns += t2 - t1;
             },
             [&]() {
               auto t0 = now_ns();
-              run_sync(ctx);
+              run_sync_all(ctx);
               sync_ns += now_ns() - t0;
             },
             [&](size_t gi, int expert, size_t rows, uint16_t* dst) {
@@ -1668,7 +1688,7 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
         explained = true;
       }
       plan_ns += now_ns() - start;
-      last_schedule = kge::moe::build_schedule(cp->execution, w.K, 2, false);
+      last_schedule = kge::moe::build_schedule(cp->execution, w.K, 2, false, backend.streams);
       if (!plan_dumped && !dump_plan_path.empty()) {
         write_plan_dump(dump_plan_path, cp->execution, last_schedule);
         plan_dumped = true;
@@ -1919,6 +1939,7 @@ int main(int argc, char** argv) {
   std::string dump_backend_plan_path;
   std::string artifact_cache_dir;
   size_t backend_budget_bytes = kge::policy::get_u64(profile, "backend_budget_bytes", 0);
+  size_t execution_streams = kge::policy::get_u64(profile, "execution_streams", 1);
   bool kv_flags_set = false;
   i64 validate_rows = 0;
   i64 row_limit = kge::policy::get_i64(profile, "row_limit", 0);
@@ -1977,6 +1998,7 @@ int main(int argc, char** argv) {
     else if (a == "--dump-backend-plan") dump_backend_plan_path = need("--dump-backend-plan");
     else if (a == "--artifact-cache-dir") artifact_cache_dir = need("--artifact-cache-dir");
     else if (a == "--backend-budget-bytes") backend_budget_bytes = std::stoull(need("--backend-budget-bytes"));
+    else if (a == "--execution-streams") execution_streams = std::stoull(need("--execution-streams"));
     else if (a == "--policy-profile") (void)need("--policy-profile");
     else { std::cerr << "unknown arg " << a << "\n"; return 2; }
   }
@@ -2053,7 +2075,7 @@ int main(int argc, char** argv) {
                                                   : std::string(bsel.reason),
                            backend_flag == "auto" ? kge::backend::Kind::Aclnn : bsel.chosen,
                            dump_backend_plan_path, artifact_cache_dir, backend_budget_bytes,
-                           policy_profile_path};
+                           policy_profile_path, execution_streams};
   if (experts <= 0 || iters <= 0 || repeat <= 0 || row_limit < 0 || !std::isfinite(tol) || tol < 0 ||
       (!online && row_limit) || (online && (validate_rows || force_parallel_plan))) {
     std::cerr << "invalid arguments: --row-limit is online only; online modes require full validation "

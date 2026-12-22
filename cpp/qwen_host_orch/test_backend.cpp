@@ -64,6 +64,10 @@ int main() {
   assert(sched.peak_rows == 3);
   auto sched2 = kge::moe::build_schedule(plan, 16, 2, true);
   assert(sched.fingerprint == sched2.fingerprint);
+  auto sched_ms = kge::moe::build_schedule(plan, 16, 2, true, 2);
+  assert(sched_ms.stream_count == 2 && sched_ms.groups[1].stream == 1);
+  auto sched_ms2 = kge::moe::build_schedule(plan, 16, 2, true, 2);
+  assert(sched_ms.fingerprint == sched_ms2.fingerprint);
   auto dot = kge::moe::plan_to_dot(plan, &sched);
   assert(dot.find("group 0") != std::string::npos && dot.find("g0 -> g1") != std::string::npos);
   auto js = kge::moe::plan_to_json(plan, sched);
