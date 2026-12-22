@@ -403,6 +403,41 @@ sample_relations            = 64
 - 不相交场景各显式策略能正确回退 direct，不错误共享；
 - `--kv-strategy/--kv-tile-*` 已接入 runner decision 路径并输出策略原因与 tiled 组数；没有 KV 关系的 dense handler 也正确输出 kv strategy reason。
 
+### 5.12 KV 设备执行内核对接（真实 NPU）
+
+新增 `kge_kv_runner.cpp` + `build_kv_runner.sh`，把 `DecisionPlan` 的 KV shared/tiled/direct 组真正落到 NPU：
+
+- `shared_union/tiled_union` 组：
+  - `aclnnIndexSelect` 从 KV 表 gather union 行；
+  - 成员关系如 inverse 为恒等且长度等于 union 长度，直接对 union 结果归约；
+  - 否则用成员 inverse 经 `aclnnIndexSelect` 取局部行；
+  - `aclnnReduceSum`（sum）或 `aclnnAmax`（max）沿 dim=0 归约，`keepDims=true` 输出 `[1, F]`；
+- `direct` 组：
+  - `aclnnIndexSelect` 按关系 indices 直接从 KV 表 gather，再归约；
+- 支持 `--pattern identical|disjoint`、`--strategy auto|shared|tiled|direct`、`--workers`、`--tile-relations`、`--op sum|max`；
+- 输出 `plan_ms/h2d_kv_ms/prepare_ms/launch_ms/sync_wait_ms/d2h_ms/e2e_ms` 与 `read_rows/output_rows/validation/max_abs_err/checksum`；
+- CPU 参考按原关系 indices 逐元素归约，校验全部输出。
+
+真实 NPU 结果（512 关系 × 256 indices，F=64，KV=131072×64 float32，`op=sum`，3 iters 平均）：
+
+| 场景 | 策略 | workers | 组数 | 读取行 | plan_ms | launch_ms | sync_ms | e2e_ms | 校验 / maxerr | checksum |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|
+| identical | auto | 1 | 1 | 256 | 0.747 | 3.061 | 2.133 | 5.220 | 512/512，1.1e-5 | `11419267396123556739` |
+| identical | shared | 1 | 1 | 256 | 0.538 | 3.045 | 2.138 | 5.210 | 512/512，1.1e-5 | 同上 |
+| identical | tiled | 4 | 16 | 4096 | 0.511 | 3.120 | 2.133 | 5.280 | 512/512，1.1e-5 | 同上 |
+| identical | direct | 1 | 512 | 131072 | 0.426 | 6.275 | 2.655 | 8.958 | 512/512，1.1e-5 | 同上 |
+| disjoint | auto | 1 | 512 | 131072 | 1.355 | 6.246 | 2.440 | 8.714 | 512/512，2.7e-5 | `1696381891955490053` |
+| disjoint | shared | 1 | 512 | 131072 | 0.617 | 6.352 | 2.602 | 8.982 | 512/512，2.7e-5 | 同上 |
+| disjoint | tiled | 1 | 512 | 131072 | 0.451 | 6.253 | 2.428 | 8.709 | 512/512，2.7e-5 | 同上 |
+| disjoint | direct | 1 | 512 | 131072 | 0.432 | 6.268 | 2.413 | 8.709 | 512/512，2.7e-5 | 同上 |
+
+`op=max` 小负载（8 关系 ×32 indices，F=16，KV=4096）：1 组 shared、8/8 校验通过，`max_abs_err=0`。
+
+- identical 场景：shared/tiled 的读取行远低于 direct（256/4096 vs 131072），launch 3.0 vs 6.2ms（约 2×），e2e 5.0–5.3 vs 9.0ms（约 1.7×）；
+- tiled 与 shared 设备时间接近，但 tiled 多 16 组、读取 4096 行，Host 规划在 W4 下更快，体现策略权衡；
+- disjoint 场景所有策略正确回退到 direct，checksum 一致、无错误共享；
+- KV 设备执行与 Host 策略/计划已端到端打通。
+
 ## 6. 回归与测试
 
 - `test_relation_plan`：mapping、corruption、CPU expert outputs 通过；

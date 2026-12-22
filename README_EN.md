@@ -55,6 +55,7 @@ See [reports/en/consolidated_results.md](reports/en/consolidated_results.md) and
 | Hot-path diagnostics isolation | `collect_diagnostics` off by default; reason/fallback/load_imbalance only with `--explain`/`--explain-json`; validation/checksum unchanged |
 | Multi-entry LRU cache + prepared/regular | `--plan-cache-entries/bytes` enable LRU eviction/byte budget/oversized handling; `--prepared` prebuilds plan and preallocates workspace with separate `prepare_ms`; 1M prepared prepare 221.7 ms, measured host_span 0.397 ms |
 | KV decision parallelization + strategy matrix | `auto/shared/tiled/direct` plus tile options; 512×256 identical indices TiledUnion W1→W8 642.8→265.0 us (2.43×); disjoint correctly falls back direct; emits `kv_tiled_groups/kv_strategy_reason` |
+| KV device kernel integration | `kge_kv_runner` executes shared/tiled/direct plans with `aclnnIndexSelect` + `aclnnReduceSum/aclnnAmax`; identical: shared launch 3.0 vs direct 6.2 ms, e2e 5.2 vs 9.0 ms; full validation passes |
 
 Full details: [reports/en/relation_decision_validation.md](reports/en/relation_decision_validation.md)
 (Chinese version: [reports/relation_decision_validation.md](reports/relation_decision_validation.md)).

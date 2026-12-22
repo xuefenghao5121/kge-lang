@@ -420,6 +420,41 @@ Real-NPU KV scan (512 relations × 256 indices, p50 us):
 - Disjoint scenarios correctly fall back to direct without erroneous sharing;
 - `--kv-strategy/--kv-tile-*` are wired into the runner decision path with strategy reason and tiled group count; dense handlers without KV relations also report the configured KV strategy reason.
 
+### 5.12 KV Device Kernel Integration (Real NPU)
+
+Added `kge_kv_runner.cpp` + `build_kv_runner.sh` to execute KV DecisionPlan shared/tiled/direct groups on NPU:
+
+- `shared_union/tiled_union` groups:
+  - `aclnnIndexSelect` gathers union rows from the KV table;
+  - if a member's inverse is identity and length equals union length, reduction reads the union result directly;
+  - otherwise `aclnnIndexSelect` uses the member inverse slice;
+  - `aclnnReduceSum` (sum) or `aclnnAmax` (max) reduces along dim=0 with `keepDims=true` to `[1, F]`;
+- `direct` groups:
+  - `aclnnIndexSelect` gathers a relation's indices directly from the KV table, then reduces;
+- CLI supports `--pattern identical|disjoint`, `--strategy auto|shared|tiled|direct`, `--workers`, `--tile-relations`, `--op sum|max`;
+- Emits `plan_ms/h2d_kv_ms/prepare_ms/launch_ms/sync_wait_ms/d2h_ms/e2e_ms` and `read_rows/output_rows/validation/max_abs_err/checksum`;
+- CPU reference independently reduces per relation indices and validates all outputs.
+
+Real-NPU results (512 relations × 256 indices, F=64, KV=131072×64 float32, `op=sum`, 3 iters average):
+
+| Scenario | Strategy | workers | Groups | Read rows | plan_ms | launch_ms | sync_ms | e2e_ms | Validation / maxerr | checksum |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|
+| identical | auto | 1 | 1 | 256 | 0.747 | 3.061 | 2.133 | 5.220 | 512/512, 1.1e-5 | `11419267396123556739` |
+| identical | shared | 1 | 1 | 256 | 0.538 | 3.045 | 2.138 | 5.210 | 512/512, 1.1e-5 | same |
+| identical | tiled | 4 | 16 | 4096 | 0.511 | 3.120 | 2.133 | 5.280 | 512/512, 1.1e-5 | same |
+| identical | direct | 1 | 512 | 131072 | 0.426 | 6.275 | 2.655 | 8.958 | 512/512, 1.1e-5 | same |
+| disjoint | auto | 1 | 512 | 131072 | 1.355 | 6.246 | 2.440 | 8.714 | 512/512, 2.7e-5 | `1696381891955490053` |
+| disjoint | shared | 1 | 512 | 131072 | 0.617 | 6.352 | 2.602 | 8.982 | 512/512, 2.7e-5 | same |
+| disjoint | tiled | 1 | 512 | 131072 | 0.451 | 6.253 | 2.428 | 8.709 | 512/512, 2.7e-5 | same |
+| disjoint | direct | 1 | 512 | 131072 | 0.432 | 6.268 | 2.413 | 8.709 | 512/512, 2.7e-5 | same |
+
+`op=max` small workload (8 relations ×32 indices, F=16, KV=4096): 1 shared group, 8/8 validated, `max_abs_err=0`.
+
+- Identical scenario: shared/tiled read far fewer rows (256/4096 vs 131072); launch 3.0 vs 6.2 ms (~2×) and e2e 5.0–5.3 vs 9.0 ms (~1.7×);
+- Tiled matches shared device time with 16 groups/4096 read rows while its host plan is faster at W4, showing the strategy trade-off;
+- Disjoint scenarios correctly fall back to direct with identical checksums and no erroneous sharing;
+- KV device execution is now wired end-to-end with host decision plans.
+
 ## 6. Regression and Tests
 
 - `test_relation_plan`: mapping, corruption, and CPU expert output checks pass;

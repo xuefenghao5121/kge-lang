@@ -49,6 +49,7 @@
 | 热路径诊断隔离 | `collect_diagnostics` 默认关闭；仅 `--explain`/`--explain-json` 开启 reason/fallback/load_imbalance，校验/checksum 不变 |
 | 多条目 LRU 缓存 + prepared/regular | `--plan-cache-entries/bytes` 支持 LRU 淘汰/bytes 预算/oversized；`--prepared` 预建计划并预分配 workspace，`prepare_ms` 单独输出；1M prepared prepare 221.7ms、测量 host_span 0.397ms |
 | KV 决策并行化 + 策略矩阵 | `auto/shared/tiled/direct` + tile 参数；512×256 相同索引 TiledUnion W1→W8 642.8→265.0us（2.43×）；不相交正确回退 direct；输出 `kv_tiled_groups/kv_strategy_reason` |
+| KV 设备执行内核对接 | `kge_kv_runner` 用 `aclnnIndexSelect` + `aclnnReduceSum/aclnnAmax` 执行 shared/tiled/direct 计划；identical 下 shared launch 3.0 vs direct 6.2ms、e2e 5.2 vs 9.0ms；全量校验通过 |
 
 完整说明见 [reports/relation_decision_validation.md](reports/relation_decision_validation.md)（英文版见
 [reports/en/relation_decision_validation.md](reports/en/relation_decision_validation.md)）。
