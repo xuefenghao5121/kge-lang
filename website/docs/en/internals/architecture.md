@@ -181,3 +181,18 @@ Current FP32 validation conclusions:
 - Backend runners: `kge_moe_runner.cpp`, `kge_kv_runner.cpp`, `kge_beam_runner.cpp`
 - GE lowering/adapters: `scripts/kge_ge_lowering.py`, `ge_backend_adapter.py`, `ge_kv_adapter.py`, `ge_beam_adapter.py`, `ge_host_tensor.py`
 - Benchmarks/reports: `scripts/bench_before_after_npu.py`, `reports/backend_contract_validation*.md`
+
+
+## 25. TIGA-inspired changes: rewrite pipeline / backend-agnostic fusion / cost calibration and incremental cache foundation
+
+1. **Explicit relation rewrite pass pipeline**: added `cpp/qwen_host_orch/relation_rewrite.hpp`
+   - canonicalize read/write pairs (when no members);
+   - fuse_same_expert: merge same-expert/shared-weight groups with member start offsets fixed;
+   - deterministic group ordering + stats.
+2. **Move expert-batch fusion into shared ExecutionPlan**
+   - `to_execution_plan` applies `rewrite_execution_plan`, so ACLNN and GE share the fused plan;
+   - shared MoE plan: 4 groups -> **1 group**; KGE+ACLNN FP32 launch_ms 0.045->0.040ms, e2e 2.122ms, validation 1024/1024;
+   - same fused plan consumed by GE lowering: groups=1, expert_batches=1, e2e **4.499ms**, validation 1024/1024; proves relation fusion is a backend-agnostic Host planning result.
+3. **Cost calibration and incremental cache foundation**
+   - `BackendCostModel` adds measured prepare/launch calibration fields and `calibrate()`; estimates prefer measured values;
+   - existing snapshot PlanCache/BindingGuard plus new `IncrementalGroupCache` (group content-fingerprint reuse) provide the basis for multi-snapshot incremental reuse.

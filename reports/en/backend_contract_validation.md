@@ -352,3 +352,18 @@ All Host gains come from relation-centric orchestration:
 - steady E2E gains are limited by device execution/D2H, so Host speedups are clearer than E2E speedups (3.6-12.7x vs 1.1-1.4x).
 
 Next work stays on the Host orchestration track: relation planning/decision cost, group/launch merging, cache/binding hits, KV plan amortization, Beam active-relation pruning; GE 1M backend throughput is not an acceptance metric.
+
+
+## 25. TIGA-inspired changes: rewrite pipeline / backend-agnostic fusion / cost calibration and incremental cache foundation
+
+1. **Explicit relation rewrite pass pipeline**: added `cpp/qwen_host_orch/relation_rewrite.hpp`
+   - canonicalize read/write pairs (when no members);
+   - fuse_same_expert: merge same-expert/shared-weight groups with member start offsets fixed;
+   - deterministic group ordering + stats.
+2. **Move expert-batch fusion into shared ExecutionPlan**
+   - `to_execution_plan` applies `rewrite_execution_plan`, so ACLNN and GE share the fused plan;
+   - shared MoE plan: 4 groups -> **1 group**; KGE+ACLNN FP32 launch_ms 0.045->0.040ms, e2e 2.122ms, validation 1024/1024;
+   - same fused plan consumed by GE lowering: groups=1, expert_batches=1, e2e **4.499ms**, validation 1024/1024; proves relation fusion is a backend-agnostic Host planning result.
+3. **Cost calibration and incremental cache foundation**
+   - `BackendCostModel` adds measured prepare/launch calibration fields and `calibrate()`; estimates prefer measured values;
+   - existing snapshot PlanCache/BindingGuard plus new `IncrementalGroupCache` (group content-fingerprint reuse) provide the basis for multi-snapshot incremental reuse.

@@ -6,6 +6,7 @@
 #include "parallel_plan.hpp"
 #include "relation_decision.hpp"
 #include "backend.hpp"
+#include "relation_rewrite.hpp"
 #include "execution_schedule.hpp"
 #include "policy_profile.hpp"
 #include "plan_cache.hpp"
@@ -1406,7 +1407,7 @@ kge::moe::ExecutionPlan to_execution_plan(const kge::decision::DecisionPlan& dp,
     g.writes = g.reads;
     ep.groups.push_back(std::move(g));
   }
-  return ep;
+  return kge::moe::rewrite_execution_plan(ep);
 }
 
 struct CachedDecisionPlan {

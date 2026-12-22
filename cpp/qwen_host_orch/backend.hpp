@@ -270,6 +270,35 @@ struct BackendCostModel {
   double ge_prepare_ns = 10000000.0;
   double ge_launch_ns = 400.0;
   size_t reuse_count = 1;
+  // Optional measured calibration; when >0 these override the defaults.
+  double measured_aclnn_prepare_ns = 0.0;
+  double measured_aclnn_launch_ns = 0.0;
+  double measured_ge_prepare_ns = 0.0;
+  double measured_ge_launch_ns = 0.0;
+  bool calibrated = false;
+
+  void calibrate(Kind kind, double prepare_ns, double launch_ns) {
+    if (prepare_ns > 0.0 && launch_ns > 0.0) {
+      if (kind == Kind::GE) {
+        measured_ge_prepare_ns = prepare_ns;
+        measured_ge_launch_ns = launch_ns;
+      } else {
+        measured_aclnn_prepare_ns = prepare_ns;
+        measured_aclnn_launch_ns = launch_ns;
+      }
+      calibrated = true;
+    }
+  }
+  double prepare_ns(Kind kind) const {
+    if (kind == Kind::GE)
+      return measured_ge_prepare_ns > 0.0 ? measured_ge_prepare_ns : ge_prepare_ns;
+    return measured_aclnn_prepare_ns > 0.0 ? measured_aclnn_prepare_ns : aclnn_prepare_ns;
+  }
+  double launch_ns(Kind kind) const {
+    if (kind == Kind::GE)
+      return measured_ge_launch_ns > 0.0 ? measured_ge_launch_ns : ge_launch_ns;
+    return measured_aclnn_launch_ns > 0.0 ? measured_aclnn_launch_ns : aclnn_launch_ns;
+  }
 };
 
 struct BackendChoice {
@@ -282,10 +311,10 @@ struct BackendChoice {
 inline double estimate_backend_ns(Kind kind, const BackendCostModel& cm, bool warm_cache) {
   const double launches = 5.0 * static_cast<double>(std::max<size_t>(1, cm.reuse_count));
   if (kind == Kind::GE) {
-    double prepare = warm_cache ? cm.ge_prepare_ns * 0.05 : cm.ge_prepare_ns;
-    return prepare + launches * cm.ge_launch_ns;
+    double prepare = warm_cache ? cm.prepare_ns(Kind::GE) * 0.05 : cm.prepare_ns(Kind::GE);
+    return prepare + launches * cm.launch_ns(Kind::GE);
   }
-  return cm.aclnn_prepare_ns + launches * cm.aclnn_launch_ns;
+  return cm.prepare_ns(Kind::Aclnn) + launches * cm.launch_ns(Kind::Aclnn);
 }
 
 inline BackendChoice choose_backend(const Registry& reg, const Request& req,

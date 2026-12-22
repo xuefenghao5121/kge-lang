@@ -190,3 +190,18 @@ ACLNN 和 GE 共享全部 Host 关系编排资产：
 - 后端 runner：`kge_moe_runner.cpp`、`kge_kv_runner.cpp`、`kge_beam_runner.cpp`
 - GE lowering/adapter：`scripts/kge_ge_lowering.py`、`ge_backend_adapter.py`、`ge_kv_adapter.py`、`ge_beam_adapter.py`、`ge_host_tensor.py`
 - 性能脚本与报告：`scripts/bench_before_after_npu.py`、`reports/backend_contract_validation*.md`
+
+
+## 25. TIGA 借鉴改造落地：关系重写管线 / 后端无关融合 / 成本校准与增量缓存基础
+
+1. **显式关系重写 Pass Pipeline**：新增 `cpp/qwen_host_orch/relation_rewrite.hpp`
+   - canonicalize：按 read/write 对排序（无 member 时）；
+   - fuse_same_expert：同 expert/共享权重 groups 合并（members start 偏移修正）；
+   - deterministic group order + stats（groups_before/after/fused/canonicalized）。
+2. **将 expert batch 融合上移到共享 ExecutionPlan**
+   - `to_execution_plan` 末尾统一执行 `rewrite_execution_plan`，ACLNN 与 GE 共享融合后计划；
+   - shared MoE 计划从 4 groups → **1 group**，KGE+ACLNN FP32 launch_ms 0.045→0.040ms，e2e 2.122ms，validation 1024/1024；
+   - 融合后的同一 plan 交给 GE lowering：groups=1、expert_batches=1、e2e **4.499ms**、validation 1024/1024；证明关系融合是后端无关的 Host 规划结果。
+3. **成本模型校准与增量缓存基础**
+   - `BackendCostModel` 增加 measured prepare/launch 校准字段与 `calibrate()`，estimate 优先使用实测值；
+   - `plan_cache.hpp` 现有 snapshot PlanCache/BindingGuard + 新增 `IncrementalGroupCache`（按 group 内容 fingerprint 复用未变化 group），为后续多 snapshot 请求循环提供增量复用基础。
