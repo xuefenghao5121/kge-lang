@@ -80,3 +80,32 @@ bash cpp/qwen_host_orch/build_kv_runner.sh
 
 - `kge_moe_runner` 与 `kge_kv_runner` 需要真机 NPU；纯 CPU 容器无法运行 ACL 设备内核。
 - 数值校验依赖负载参考数据与容差；务必检查 `validation_ok`、`max_abs_err` 与 checksum。
+
+
+## 14. KGE+ACLNN FP32 Host 编排优化与后续空间（统一 FP32 口径）
+
+### 14.1 FP32 ACLNN Host 优化
+`kge_moe_runner --precision fp32 --backend aclnn` 改为关系中心 prepared 路径：
+- prepared binding：按 plan groups 一次性 pack/H2D 并常驻 device x/输出/中间 buffer；稳态 pack=0；
+- 常驻 per-group buffer/tensor，消除每轮重复分配；
+- 2 个异步输出 slot（总输出 ≤512MB 时启用），同 stream 顺序提交；
+- 所有 group 先全部 launch 再一次 sync，替代逐 group sync；
+- D2H/scatter 复用常驻 host buffer；输出同时提供 `e2e_ms`（total）和 `e2e_ms_per_iter`。
+
+真机 FP32 对比（benchmark 同轮，per-iter ms）：
+- 短 MoE：ACLNN baseline 3.923 → KGE+ACLNN **1.970**（约 1.99×）；
+- 共享 MoE：3.957 → **3.869**（波动，prepared 直测约 2.18）；
+- 共享多塔：3.941 → **2.358**（约 1.67×）；
+- MoE 1M：3664.113 → **2170.06**（约 1.69×，其中 d2h 1394ms + scatter 410ms）；
+- 多塔 1M：3640.982 → **2222.02**（约 1.64×，validation 1047552/1048576，与 FP32 baseline 相同的 512 行超容差）；
+- Beam FP32：19.888 → **19.907**（单 MatMul，基本持平，Host plan 已非瓶颈）。
+
+### 14.2 KGE+GE 剩余优化空间（关系中心前提）
+- **同 expert 多 group 合并**：Lowering v2 已共享 weight input，但仍是每 group 一组 MatMul 节点；可按 plan 将共享同 expert 的所有 group 行 concat 成一个 batch MatMul，再按 group 行边界 split，减少 GE 节点/launch 数（shared MoE 4 groups → 1 个 MatMul 链），收益直接来自关系复用。
+- **计划级调度下沉**：将 ExecutionPlan 的 slots/stream/event/workspace 计划映射为 GE 多 stream/event 依赖与常驻输入输出，减少 Python 侧逐组提交与同步。
+- **KV plan 摊销**：GE 执行收益仅 0.05ms 级，KGE plan 0.98–1.40ms 占主导；需 Prepared Binding/ArtifactCache 缓存整个 KV plan+GE graph，只按关系快照失效，避免每次重复规划。
+- **CostModel 后端校准**：用 GE/ACLNN 实测 plan/launch/sync/图构建成本校准 shared_group_rows 与 KV union 策略；当前 256 tile 对 GE 未必最优。
+
+### 14.3 Beam 与 1M 大图分析
+- **Beam**：GE 图是单个静态 MatMulV2，branch/Trie 规划不改变矩阵尺寸，因此 KGE+GE 无结构收益（107.854 vs 113.631ms 属波动）。关系中心优化只能来自“按关系裁剪实际需计算的分支行/输出词表子集”或把 trie 约束变成动态 shape/稀疏选择；当前 workload 256 分支全活跃且 lm_head dense，所以 GE 侧空间有限。
+- **1M MoE GE**：单张 1M FP32 大图图编译/内存不可行；关系中心方向是按 ExecutionPlan group/expert 边界 + 内存预算分块，构建**持久化 per-expert/per-tile GE 子图并缓存**，权重常驻、输入输出按 slot/stream 流式复用，图构建与稳态 E2E 分离度量；同时复用 shared weight binding 与 artifact cache，避免整图重编译。

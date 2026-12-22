@@ -204,3 +204,32 @@ Added `scripts/kge_ge_lowering.py`: consumes the KGE `ExecutionPlan` as the sing
 - real-NPU shared MoE: `lowering_weight_bindings=1`, `weight_groups e0=[0,1,2,3]`;
 - KGE+GE shared MoE improved 9.487→**7.175 ms** (GE baseline 7.619 ms, ~5.8% faster), validation 1024/1024, max_err 0.013169;
 - short MoE: 7.321 ms, validation 1024/1024, max_err 0.009891, weight bindings 4.
+
+
+## 14. KGE+ACLNN FP32 Host Orchestration Optimization and Remaining GE Space (unified FP32)
+
+### 14.1 FP32 ACLNN Host optimizations
+`kge_moe_runner --precision fp32 --backend aclnn` now uses a relation-centric prepared path:
+- prepared binding: pack/H2D plan groups once and keep device x/output/intermediate buffers resident; steady-state pack=0;
+- resident per-group buffers/tensors eliminate per-iteration alloc/free;
+- two async output slots when total output <=512MB, ordered on one stream;
+- all groups launch before a single sync instead of per-group syncs;
+- D2H/scatter reuse resident host buffers; reports both `e2e_ms` (total) and `e2e_ms_per_iter`.
+
+Real-NPU FP32 comparison (same benchmark run, per-iter ms):
+- short MoE: ACLNN baseline 3.923 -> KGE+ACLNN **1.970** (~1.99x);
+- shared MoE: 3.957 -> **3.869** (variance; direct prepared run ~2.18);
+- shared multi-tower: 3.941 -> **2.358** (~1.67x);
+- MoE 1M: 3664.113 -> **2170.06** (~1.69x; d2h 1394ms + scatter 410ms);
+- multi-tower 1M: 3640.982 -> **2222.02** (~1.64x; validation 1047552/1048576, same 512 rows over tolerance as FP32 baseline);
+- Beam FP32: 19.888 -> **19.907** (single MatMul, host plan not bottleneck).
+
+### 14.2 Remaining KGE+GE optimization space (relation-centric)
+- **Merge groups sharing an expert**: Lowering v2 shares weight inputs but still emits one MatMul chain per group; concat rows of plan groups sharing the same expert into one batch MatMul then split by group row boundaries, reducing GE nodes/launches (shared MoE 4 groups -> 1 MatMul chain).
+- **Lower plan scheduling**: map ExecutionPlan slots/streams/events/workspace to GE multi-stream/event dependencies and resident inputs/outputs.
+- **Amortize KV plan**: GE execution gain is ~0.05ms while KGE plan is 0.98-1.40ms; cache whole KV plan+GE graph via Prepared Binding/ArtifactCache and invalidate on relation snapshot changes.
+- **Calibrated CostModel**: feed measured GE/ACLNN plan/launch/sync/graph-build costs back into shared_group_rows and KV union decisions.
+
+### 14.3 Beam and 1M large-graph analysis
+- **Beam**: GE graph is a single static MatMulV2; branch/Trie planning does not change matrix dimensions, so KGE+GE has no structural gain (107.854 vs 113.631ms is variance). Relation-centric gains require trimming active branch rows/output vocab or turning trie constraints into dynamic-shape/sparse selection; current 256 branches are all active and lm_head is dense.
+- **1M MoE GE**: one 1M FP32 graph is not feasible for compilation/memory; relation-centric path is to split by plan group/expert boundaries and memory budget into persistent per-expert/per-tile GE subgraphs with cached weights, resident shared-weight bindings, streaming slot/stream I/O, and separate graph-build vs steady-state metrics.
