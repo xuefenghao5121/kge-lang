@@ -20,7 +20,7 @@
 | 场景 | 未用 KGE-LANG 的一般实现（before） | 使用 KGE-LANG（after） | Host 加速 | E2E 加速 | 校验 |
 |---|---|---:|---:|---:|---|
 | MoE 1024 tokens（4 experts，111 关系） | PyTorch eager per-expert loop：0.517 / 2.321 ms | KGE `relation_exec --planner decision --prepared`：0.413 / 1.232 ms | 1.25× | 1.88× | 1024/1024 vs 5120/5120，通过 |
-| MoE 共享权重 1024 tokens | PyTorch eager per-expert loop（共享权重）：0.517 / 2.525 ms | KGE decision（权重合并 + CostModel 物理分组 256）：0.404 / 1.285 ms | 1.28× | **1.96×** | 1024/1024 vs 5120/5120，通过 |
+| MoE 共享权重 1024 tokens | PyTorch eager per-expert loop（共享权重）：0.509 / 2.438 ms | KGE decision（权重合并 + CostModel 物理分组 256）：0.369 / 1.089 ms | 1.38× | **2.24×** | 1024/1024 vs 5120/5120，通过 |
 | MoE 1M tokens（2048 关系） | PyTorch eager per-expert loop：0.550 / 1892.127 ms | KGE parallel + prepared：200.884 / 1747.485 ms | 0.00× | **1.08×** | 1048576/1048576 vs 2097152/2097152，通过 |
 | 多塔 1M tokens（3 towers，6144 关系） | PyTorch eager per-tower loop：0.455 / 1888.426 ms | KGE parallel + prepared：214.579 / 1825.076 ms | 0.00× | **1.03×** | 1048576/1048576 vs 2097152/2097152，通过 |
 | 约束 Beam（256 branches，OneRec SID Trie） | PyTorch batched lm_head + Python trie traversal：0.242 / 2.598 ms | KGE beam runner：0.197 / 2.665 ms | 1.23× | 0.97× | 705536/705536 vs 705536/705536，通过 |
@@ -39,7 +39,7 @@
 | 场景 | S0 初始 (`c3dc761`) | S1 并行 pack/scatter + 稀疏 Beam (`6dc05a0`) | S2 共享权重物理分组 (`420d8d7`) | S3 计划级异步/当前 (`3212508`) | S0→当前 E2E 改善 |
 |---|---:|---:|---:|---:|---:|
 | 短 MoE 1024 | 5.145 (0.396) | 1.516 (0.424) | 1.516 (0.424) | 1.232 (0.413) | **4.18×** |
-| 共享权重 MoE | 6.265 (0.264) | 2.927 (0.245) | 1.232 (0.378) | 1.285 (0.404) | **4.88×** |
+| 共享权重 MoE | 6.265 (0.264) | 2.927 (0.245) | 1.232 (0.378) | 1.089 (0.369) | **5.75×** |
 | MoE 1M | 2100.700 (316.129) | 1760.316 (98.522) | 1760.316 (98.522) | 1747.485 (200.884) | **1.20×** |
 | 多塔 1M | 2065.960 (317.757) | 1722.550 (97.773) | 1722.550 (97.773) | 1825.076 (214.579) | **1.13×** |
 | 约束 Beam | 26.463 (25.278) | 2.665 (0.197) | 2.665 (0.197) | 2.665 (0.197) | **9.93×** |
@@ -64,7 +64,7 @@
 2. **Beam 约束规划稀疏化（`kge_beam_runner.cpp`）**：`plan_one` 不再构造/校验全词表 dense mask，只做 Trie 前缀校验并枚举当前节点允许的 token 集合；Q<2048 不再创建并行线程，避免线程启动开销。
    - Beam E2E 26.46→2.67 ms，Host 25.28→0.20 ms；相对一般 PyTorch 基线 E2E 0.18×→0.97×（基本持平），Host 快 1.23×。
 3. **共享权重：关系决策合并与物理分组解耦（`relation_decision.hpp`）**：保留权重共享关系合并，同时引入 `physical_group_rows` 物理分组上限；CostModel 新增 `shared_group_rows`（默认 256），仅在存在共享权重时自动施加物理 tile，关系语义与缓存/reference-check 保持一致。
-   - 共享权重 MoE E2E 从 2.525→1.285 ms（1.96× 优于 PyTorch 基线），Host 0.404 ms（1.28×）；`--reference-check full` 通过。
+   - 共享权重 MoE E2E 从 2.438→1.089 ms（2.24× 优于 PyTorch 基线），Host 0.369 ms（1.38×）；`--reference-check full` 通过。
 4. **计划级异步提交（`relation_plan.hpp: execute_with_workspace_async`）**：当 `ExecutionPlan` 的 groups 使用互不冲突的 expert buffer slot 时，按计划完成所有 group 的 Host pack + H2D + launch，仅执行一次 `run_sync`，再统一 D2H + scatter；同 expert 多 group（如共享权重物理 tile）自动回退同步路径，保持缓冲安全。
    - 短 MoE E2E 1.516→1.232 ms（1.88× 优于 PyTorch），sync 等待约 0.413→0.146 ms；MoE 1M sync 等待约 125.8→28.2 ms，E2E 1.08×；多塔 1.03×。
 5. **保持关系中心边界**：规划/合并/决策/映射仍在 Host CPU，worker 不调用 ACL；执行层仍按计划分组聚合提交。

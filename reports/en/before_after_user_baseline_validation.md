@@ -20,7 +20,7 @@ Script: `scripts/bench_before_after_npu.py`; raw results: `data/before_after_use
 | Scenario | Typical user implementation without KGE-LANG (before) | With KGE-LANG (after) | Host speedup | E2E speedup | Validation |
 |---|---|---:|---:|---:|---|
 | MoE 1024 tokens (4 experts, 111 relations) | PyTorch eager per-expert loop: 0.517 / 2.321 ms | KGE `relation_exec --planner decision --prepared`: 0.413 / 1.232 ms | 1.25× | 1.88× | 1024/1024 vs 5120/5120 pass |
-| Shared-weight MoE 1024 tokens | PyTorch eager per-expert loop (shared weights): 0.517 / 2.525 ms | KGE decision (weight merge + CostModel physical grouping 256): 0.404 / 1.285 ms | 1.28× | **1.96×** | 1024/1024 vs 5120/5120 pass |
+| Shared-weight MoE 1024 tokens | PyTorch eager per-expert loop (shared weights): 0.509 / 2.438 ms | KGE decision (weight merge + CostModel physical grouping 256): 0.369 / 1.089 ms | 1.38× | **2.24×** | 1024/1024 vs 5120/5120 pass |
 | MoE 1M tokens (2048 relations) | PyTorch eager per-expert loop: 0.550 / 1892.127 ms | KGE parallel + prepared: 200.884 / 1747.485 ms | 0.00× | **1.08×** | 1048576/1048576 vs 2097152/2097152 pass |
 | Multi-tower 1M tokens (3 towers, 6144 relations) | PyTorch eager per-tower loop: 0.455 / 1888.426 ms | KGE parallel + prepared: 214.579 / 1825.076 ms | 0.00× | **1.03×** | 1048576/1048576 vs 2097152/2097152 pass |
 | Constrained Beam (256 branches, OneRec SID Trie) | PyTorch batched lm_head + Python trie traversal: 0.242 / 2.598 ms | KGE beam runner: 0.197 / 2.665 ms | 1.23× | 0.97× | 705536/705536 vs 705536/705536 pass |
@@ -39,7 +39,7 @@ Aggregated from stored raw JSON per commit (`data/before_after_user_baselines/`)
 | Scenario | S0 initial (`c3dc761`) | S1 parallel pack/scatter + sparse Beam (`6dc05a0`) | S2 shared-weight physical grouping (`420d8d7`) | S3 plan-level async/current (`3212508`) | S0→current E2E gain |
 |---|---:|---:|---:|---:|---:|
 | Short MoE 1024 | 5.145 (0.396) | 1.516 (0.424) | 1.516 (0.424) | 1.232 (0.413) | **4.18×** |
-| Shared-weight MoE | 6.265 (0.264) | 2.927 (0.245) | 1.232 (0.378) | 1.285 (0.404) | **4.88×** |
+| Shared-weight MoE | 6.265 (0.264) | 2.927 (0.245) | 1.232 (0.378) | 1.089 (0.369) | **5.75×** |
 | MoE 1M | 2100.700 (316.129) | 1760.316 (98.522) | 1760.316 (98.522) | 1747.485 (200.884) | **1.20×** |
 | Multi-tower 1M | 2065.960 (317.757) | 1722.550 (97.773) | 1722.550 (97.773) | 1825.076 (214.579) | **1.13×** |
 | Constrained Beam | 26.463 (25.278) | 2.665 (0.197) | 2.665 (0.197) | 2.665 (0.197) | **9.93×** |
@@ -50,7 +50,7 @@ Aggregated from stored raw JSON per commit (`data/before_after_user_baselines/`)
 Stage attribution:
 
 - **S0→S1**: parallel Host pack/scatter reduced MoE 1M/multi-tower Host from 316→98.5 ms and 318→97.8 ms; sparse Beam planning cut E2E from 26.46→2.67 ms.
-- **S1→S2**: keeping relation merge but adding CostModel physical grouping (256 rows) cut shared MoE E2E from 2.927→1.232 ms; Host slightly increased (0.245→0.378 ms) but device execution improved enough to win.
+- **S1→S2**: keeping relation merge but adding CostModel physical grouping (256 rows) cut shared MoE E2E from 2.927→1.089 ms; Host slightly increased (0.245→0.378 ms) but device execution improved enough to win.
 - **S2→S3**: plan-level async execution (distinct-expert groups, one sync) cut short MoE E2E 1.516→1.232 ms; long/multi-tower vary ±5% across sessions but remain 1.08×/1.03× over their same-stage PyTorch baseline; shared-weight same-expert groups still take the sync fallback.
 - **Caveat**: cross-commit measurements are not same-session strict A/B; short/KV absolute values are highly session-sensitive. Prefer within-stage baseline ratios for publication, or rerun old/new binaries in one NPU session for strict attribution.
 
@@ -64,7 +64,7 @@ Keeping relation-centric orchestration intact, only execution-layer data movemen
 2. **Sparse Beam constraint planning (`kge_beam_runner.cpp`)**: `plan_one` no longer builds/checks a full-vocabulary dense mask; it validates the Trie prefix and enumerates allowed tokens at the branch node. Q<2048 uses serial planning to avoid thread startup overhead.
    - Beam E2E 25.28→0.20 ms Host, 26.46→2.67 ms E2E; relative to typical PyTorch: E2E 0.18×→0.97× (basically tied), Host 1.23× faster.
 3. **Shared weights: decouple relation merge from physical grouping (`relation_decision.hpp`)**: relation-level weight-sharing merge is preserved, while `physical_group_rows` caps physical group size; CostModel adds `shared_group_rows` (default 256) and applies physical tiling automatically only for shared weights, preserving relation semantics, cache keys, and reference checks.
-   - Shared-weight MoE E2E 2.525→1.285 ms (1.96× over PyTorch baseline), Host 0.404 ms (1.28×); `--reference-check full` passes.
+   - Shared-weight MoE E2E 2.438→1.089 ms (2.24× over PyTorch baseline), Host 0.404 ms (1.28×); `--reference-check full` passes.
 4. **Plan-level async submission (`relation_plan.hpp: execute_with_workspace_async`)**: when `ExecutionPlan` groups use non-conflicting expert buffer slots, all groups run Host pack + H2D + launch, then one `run_sync`, then D2H + scatter; same-expert multi-group plans (e.g., shared-weight physical tiles) fall back to the synchronous path for buffer safety.
    - Short MoE E2E 1.516→1.232 ms (1.88× vs PyTorch), sync wait ~0.413→0.146 ms; MoE 1M sync wait ~125.8→28.2 ms, E2E 1.08×; multi-tower 1.03×.
 5. **Relation-centric boundary preserved**: planning/merge/decision/mapping remain Host CPU; workers never call ACL; execution still aggregates groups from the plan.

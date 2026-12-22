@@ -19,7 +19,7 @@ description: "Ascend910_9362 + CANN 9.2.0 上的一般用户使用 KGE-LANG 前�
 | 场景 | 未使用 KGE-LANG 的一般实现（before） | 使用 KGE-LANG（after） | Host 加速 | E2E 加速 | 校验 |
 |---|---|---:|---:|---:|---|
 | MoE 1024 tokens（4 experts，111 关系） | PyTorch eager per-expert loop：Host 0.517 ms / E2E 2.321 ms | KGE `relation_exec --planner decision --prepared`：0.413 / 1.232 ms | 1.25× | **1.88×** | 1024/1024 vs 5120/5120 通过 |
-| 共享权重 MoE 1024 tokens | PyTorch eager per-expert loop（共享权重）：0.517 / 2.525 ms | KGE decision（权重合并 + CostModel 物理分组 256）：0.404 / 1.285 ms | 1.28× | **1.96×** | 1024/1024 vs 5120/5120 通过 |
+| 共享权重 MoE 1024 tokens | PyTorch eager per-expert loop（共享权重）：0.509 / 2.438 ms | KGE decision（权重合并 + CostModel 物理分组 256）：0.369 / 1.089 ms | 1.38× | **2.24×** | 1024/1024 vs 5120/5120 通过 |
 | MoE 1M tokens（2048 关系） | PyTorch eager per-expert loop：0.550 / 1892.127 ms | KGE parallel + prepared：200.884 / 1747.485 ms | 0.00× | **1.08×** | 1048576/1048576 vs 2097152/2097152 通过 |
 | 多塔 1M tokens（3 towers，6144 关系） | PyTorch eager per-tower loop：0.455 / 1888.426 ms | KGE parallel + prepared：214.579 / 1825.076 ms | 0.00× | **1.03×** | 1048576/1048576 vs 2097152/2097152 通过 |
 | 约束 Beam（256 branches，OneRec SID Trie） | PyTorch batched lm_head + Python trie traversal：0.242 / 2.598 ms | KGE beam runner：0.197 / 2.665 ms | 1.23× | 0.97× | 705536/705536 vs 705536/705536 通过 |
@@ -36,7 +36,7 @@ KGE 的 `prepare_ms` 独立于稳态指标：短 MoE 0.867ms、共享权重 MoE 
 | 场景 | S0 初始 | S1 pack/Beam | S2 共享 tile | S3 异步/当前 | S0→当前 |
 |---|---:|---:|---:|---:|---:|
 | 短 MoE 1024 | 5.145 | 1.516 | 1.516 | 1.232 | 4.18× |
-| 共享权重 MoE | 6.265 | 2.927 | 1.232 | 1.285 | 4.88× |
+| 共享权重 MoE | 6.265 | 2.927 | 1.232 | 1.089 | 5.75× |
 | MoE 1M | 2100.700 | 1760.316 | 1760.316 | 1747.485 | 1.20× |
 | 多塔 1M | 2065.960 | 1722.550 | 1722.550 | 1825.076 | 1.13× |
 | 约束 Beam | 26.463 | 2.665 | 2.665 | 2.665 | 9.93× |
@@ -48,7 +48,7 @@ KGE 的 `prepare_ms` 独立于稳态指标：短 MoE 0.867ms、共享权重 MoE 
 
 1. **KV 收益最大且稳定**：KGE 规划/共享/预绑定相对逐关系 Python 循环，Host 提升 28–56×，E2E 提升 20–44×。
 2. **短 MoE E2E 已提升 1.88×**（Host 1.25×）；并行 Host pack/scatter 后，**MoE 1M E2E 提升 1.08×，多塔 1M 提升 1.03×**。Host 行打包/回填仍约 98/92ms 与 97/56ms，但已不再压过节省的编排/设备开销。
-3. **共享权重 MoE 现 E2E 提升 1.96×**（Host 1.28×）：保留关系级权重共享合并，同时用 CostModel 物理分组（`shared_group_rows=256`）解耦物理 tile。
+3. **共享权重 MoE 现 E2E 提升 2.24×**（Host 1.38×）：保留关系级权重共享合并，同时用 CostModel 物理分组（`shared_group_rows=256`）解耦物理 tile。
 4. **Beam 已转为基本持平**（E2E 0.97×，Host 1.23×）：用稀疏 Trie allowed-token 规划替换全词表 dense mask 后，E2E 由设备主导。
 5. **旧内部 grouped/bucketed 与 CANN GE 结果**保留为消融/参考，不能替代一般用户前后对比。
 
