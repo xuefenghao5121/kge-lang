@@ -86,16 +86,16 @@ ExecutionPlan(groups, members, reads, writes, expert, reducer, mapping)
 
 | 场景 | 一般用户（before） | KGE-LANG（after） | E2E 加速 |
 |---|---|---:|---:|
-| KV identical，sum（512 关系） | 33.144 ms | **1.589 ms** | **20.86×** |
-| KV disjoint，sum | 33.138 ms | **2.225 ms** | **14.89×** |
-| KV identical，max | 33.112 ms | **0.823 ms** | **40.21×** |
-| MoE 1024 tokens（111 关系） | 4.968 ms | 5.145 ms | 0.97× |
-| 共享权重 MoE 1024 tokens | 4.997 ms | 6.265 ms | 0.80× |
-| MoE 1M tokens（2048 关系） | 1891.031 ms | 2100.700 ms | 0.90× |
-| 多塔 1M tokens | 1877.449 ms | 2065.960 ms | 0.91× |
-| 约束 Beam（256 branches） | 4.815 ms | 26.463 ms | 0.18× |
+| KV identical，sum（512 关系） | 33.581 ms | **1.018 ms** | **32.99×** |
+| KV disjoint，sum | 35.259 ms | **1.794 ms** | **19.66×** |
+| KV identical，max | 33.927 ms | **0.779 ms** | **43.54×** |
+| MoE 1024 tokens（111 关系） | 2.490 ms | **1.516 ms** | **1.64×** |
+| 共享权重 MoE 1024 tokens | 2.760 ms | 2.927 ms | 0.94× |
+| MoE 1M tokens（2048 关系） | 1944.719 ms | **1760.316 ms** | **1.10×** |
+| 多塔 1M tokens | 1921.690 ms | **1722.550 ms** | **1.12×** |
+| 约束 Beam（256 branches） | 2.598 ms | 2.665 ms | 0.97× |
 
-KV 收益明显（Host 也快 26–55×）；短 MoE E2E 接近，大 MoE/多塔当前受 Host 行打包拖累，Beam 受 dense mask 规划拖累。完整表格、瓶颈说明与内部消融/参考见[实测结果](benchmarks/results.md)。
+KV 收益明显（Host 也快 28–56×）。并行 Host pack/scatter 与稀疏 Trie 规划后，短 MoE E2E 提升 1.64×，大 MoE/多塔提升 1.10×/1.12×，Beam 基本持平（0.97×），共享权重 MoE E2E 0.94×（Host 2.18×）。完整表格与剩余瓶颈见[实测结果](benchmarks/results.md)。
 
 ## 这个站点包含什么
 

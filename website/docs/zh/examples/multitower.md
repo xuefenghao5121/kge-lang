@@ -32,10 +32,10 @@ python3 scripts/prepare_qwen_multitower_workload.py
 
 | 实现 | Host | E2E |
 |---|---:|---:|
-| PyTorch/torch_npu eager per-tower loop（一般用户） | 0.454 ms | 1877.449 ms |
-| KGE-LANG parallel + prepared | 317.757 ms | 2065.960 ms |
+| PyTorch/torch_npu eager per-tower loop（一般用户） | 0.457 ms | 1921.690 ms |
+| KGE-LANG parallel + prepared | 97.773 ms | 1722.550 ms |
 
-KGE 当前花约 317ms 做 Host 行打包（`pack_ms`），使 E2E 比一般 PyTorch 实现慢约 9%；旧 13.3× grouped/bucketed 对比属于内部消融，不是一般用户基线。详见[实测结果](../benchmarks/results.md)。
+并行 Host pack/scatter 后，KGE E2E 比一般 PyTorch 实现快 **1.12×**（pack 97ms、scatter 56ms）；旧 13.3× grouped/bucketed 对比属于内部消融，不是一般用户基线。详见[实测结果](../benchmarks/results.md)。
 
 ## 双缓冲异步模型
 

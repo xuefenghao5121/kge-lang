@@ -42,11 +42,11 @@ python3 scripts/prepare_shared_weight_workload.py
 
 | Scenario | Typical user before (Host / E2E) | KGE-LANG after (Host / E2E) | E2E speedup |
 |---|---|---:|---:|
-| MoE 1024 tokens (111 relations) | 0.513 / 4.968 ms | 0.396 / 5.145 ms | 0.97× |
-| Shared-weight MoE 1024 tokens | 0.513 / 4.997 ms | 0.264 / 6.265 ms | 0.80× |
-| MoE 1M tokens (2048 relations) | 0.567 / 1891.031 ms | 316.129 / 2100.700 ms | 0.90× |
+| MoE 1024 tokens (111 relations) | 0.578 / 2.490 ms | 0.424 / 1.516 ms | **1.64×** |
+| Shared-weight MoE 1024 tokens | 0.532 / 2.760 ms | 0.245 / 2.927 ms | 0.94× |
+| MoE 1M tokens (2048 relations) | 0.580 / 1944.719 ms | 98.522 / 1760.316 ms | **1.10×** |
 
-Current findings: short MoE improves Host submission but is near-tied in E2E because device compute dominates; shared-weight merging reduces Host but the single-group E2E is slower; large MoE is currently limited by ~316 ms of Host row packing (`pack_ms`) in the KGE runner. See [Results](../benchmarks/results.md) and `reports/before_after_user_baseline_validation.md`.
+After parallel Host pack/scatter, short MoE wins 1.64× E2E and large MoE wins 1.10× E2E; shared-weight merging reduces Host 2.18× but single-group E2E is 0.94×. See [Results](../benchmarks/results.md) and `reports/before_after_user_baseline_validation.md`.
 
 ## Prepared binding and plan cache
 

@@ -46,10 +46,10 @@ Real OneRec SID Trie workload (256 branches):
 
 | Implementation | Host | E2E |
 |---|---:|---:|
-| PyTorch batched lm_head + Python trie traversal (typical user) | 0.245 ms | 4.815 ms |
-| KGE beam runner | 25.278 ms | 26.463 ms |
+| PyTorch batched lm_head + Python trie traversal (typical user) | 0.242 ms | 2.598 ms |
+| KGE beam runner | 0.197 ms | 2.665 ms |
 
-The current KGE beam runner's `plan_one` scans the full vocabulary per branch to build a dense mask/checksum (~25 ms Host), making E2E ~5.5× slower than the typical batched PyTorch implementation. Constraint planning should be changed to sparse allowed-token planning before it can show a gain. The older 14.7× grouped/bucketed comparison was an internal ablation, not a typical-user baseline. See [Results](../benchmarks/results.md).
+After replacing full-vocab dense-mask planning with sparse Trie allowed-token planning, KGE Host is 1.23× faster (0.197 ms) and E2E is basically tied (0.97×, 2.665 vs 2.598 ms). The older 14.7× grouped/bucketed comparison was an internal ablation, not a typical-user baseline. See [Results](../benchmarks/results.md).
 
 ## How the plan stays correct
 

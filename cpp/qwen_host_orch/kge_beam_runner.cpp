@@ -54,14 +54,19 @@ int main(int argc,char**argv){
       const Branch& b=w.br[i]; int node=0;
       for(int tok:b.pref){auto it=w.adj.find(node);int nxt=-1;if(it!=w.adj.end())for(auto&e:it->second)if(e.first==tok){nxt=e.second;break;}if(nxt<0)throw std::runtime_error("bad trie prefix");node=nxt;}
       auto it=w.adj.find(node); auto* ch=(it==w.adj.end()?nullptr:&it->second);
-      thread_local std::vector<uint8_t> mask; mask.assign(w.V,0);
-      u64 acc=0; int cnt=0;
-      if(ch){for(auto& e:*ch){mask[e.first]=1;acc=(acc*1000003ULL+u64(e.first)+u64(e.second)*131)%((1ULL<<61)-1);cnt++;}}
-      for(int j=0;j<w.V;j++) acc=(acc*1000003ULL+mask[j]+u64(j))%((1ULL<<61)-1);
-      return {cnt,acc};};
+      std::vector<int> allowed;
+      u64 acc=0;
+      if(ch){
+        allowed.reserve(ch->size());
+        for(auto& e:*ch) allowed.push_back(e.first);
+        std::sort(allowed.begin(), allowed.end());
+        for(int tok : allowed)
+          acc=(acc*1000003ULL+u64(tok)+u64(node)*131)%((1ULL<<61)-1);
+      }
+      return {int(allowed.size()),acc};};
     auto run_plan=[&](bool parallel)->double{
       auto t0=ns(); std::vector<std::pair<int,u64>> res(w.Q);
-      if(!parallel){for(int i=0;i<w.Q;i++)res[i]=plan_one(i);}
+      if(!parallel || w.Q < 2048){for(int i=0;i<w.Q;i++)res[i]=plan_one(i);}
       else{std::vector<std::thread> ts;for(int t=0;t<threads;t++)ts.emplace_back([&,t](){for(int i=t;i<w.Q;i+=threads)res[i]=plan_one(i);});for(auto&x:ts)x.join();}
       auto t1=ns(); (void)res; return double(t1-t0)/1e6;};
     // warmup graph

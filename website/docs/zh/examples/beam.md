@@ -46,10 +46,10 @@ g++ -std=c++17 -O2 -pthread -Icpp/qwen_host_orch \
 
 | 实现 | Host | E2E |
 |---|---:|---:|
-| PyTorch 批量 lm_head + Python Trie 遍历（一般用户） | 0.245 ms | 4.815 ms |
-| KGE beam runner | 25.278 ms | 26.463 ms |
+| PyTorch 批量 lm_head + Python Trie 遍历（一般用户） | 0.242 ms | 2.598 ms |
+| KGE beam runner | 0.197 ms | 2.665 ms |
 
-当前 KGE beam runner 的 `plan_one` 对每个 branch 扫描全词表构造 dense mask/checksum（Host 约 25ms），使 E2E 比一般 PyTorch 批量实现慢约 5.5×；需要改为稀疏 allowed-token 规划后才能体现收益。旧 14.7× grouped/bucketed 对比属于内部消融，不是一般用户基线。详见[实测结果](../benchmarks/results.md)。
+改为稀疏 Trie allowed-token 规划后，KGE Host 快 1.23×（0.197ms），E2E 基本持平（0.97×，2.665 vs 2.598ms）。旧 14.7× grouped/bucketed 对比属于内部消融，不是一般用户基线。详见[实测结果](../benchmarks/results.md)。
 
 ## 正确性保障
 

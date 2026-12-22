@@ -3,21 +3,21 @@
   "scenario": "beam",
   "workdir": "/mnt/workspace/models/onerec_beam_workload",
   "baseline": {
-   "host_ms": 0.24546217173337936,
-   "e2e_ms": 4.815163090825081,
+   "host_ms": 0.24236366152763367,
+   "e2e_ms": 2.5982754305005074,
    "host_samples_ms": [
-    0.2606,
+    0.2605,
     0.2455,
-    0.2663,
-    0.2455,
-    0.2387
+    0.2424,
+    0.2376,
+    0.2271
    ],
    "e2e_samples_ms": [
-    4.7938,
-    4.825,
-    4.7896,
-    4.8495,
-    4.8152
+    2.6153,
+    2.5902,
+    2.602,
+    2.5878,
+    2.5983
    ],
    "validation": {
     "validation_total": 705536,
@@ -41,26 +41,26 @@
     "--repeat",
     "1",
     "--json-out",
-    "/tmp/kge_before_after_7ahq8spp.json"
+    "/tmp/kge_before_after_l_ll5w34.json"
    ],
    "raw_last": {
     "repeat": 0,
     "mode": "relation",
     "iters": 5,
     "branches": 256,
-    "plan_total_ms": 125.647,
-    "launch_total_ms": 0.741006,
-    "host_span_ms": 126.388,
-    "sync_wait_ms": 5.92799,
-    "e2e_ms": 132.317,
+    "plan_total_ms": 0.375746,
+    "launch_total_ms": 0.611171,
+    "host_span_ms": 0.986917,
+    "sync_wait_ms": 12.3389,
+    "e2e_ms": 13.3267,
     "max_abs_err": 0,
     "bad": 0
    },
-   "plan_total_ms": 25.1294,
-   "launch_total_ms": 0.1482012,
-   "host_span_ms": 25.2776,
-   "sync_wait_ms": 1.1855980000000002,
-   "e2e_ms": 26.4634,
+   "plan_total_ms": 0.0751492,
+   "launch_total_ms": 0.1222342,
+   "host_span_ms": 0.19738340000000001,
+   "sync_wait_ms": 2.4677800000000003,
+   "e2e_ms": 2.66534,
    "max_abs_err": 0,
    "bad": 0
   }

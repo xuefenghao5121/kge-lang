@@ -25,16 +25,16 @@ Ordinary PyTorch/torch_npu implementation without KGE-LANG (before) vs KGE-LANG 
 
 | Scenario | Before (Host / E2E ms) | After (Host / E2E ms) | E2E speedup |
 |---|---|---:|---:|
-| KV identical sum (512 relations) | 32.860 / 33.144 | 0.608 / **1.589** | **20.86×** |
-| KV disjoint sum | 32.737 / 33.138 | 1.234 / **2.225** | **14.89×** |
-| KV identical max | 32.660 / 33.112 | 0.592 / **0.823** | **40.21×** |
-| MoE 1024 tokens (111 relations) | 0.513 / 4.968 | 0.396 / 5.145 | 0.97× |
-| Shared-weight MoE 1024 tokens | 0.513 / 4.997 | 0.264 / 6.265 | 0.80× |
-| MoE 1M tokens (2048 relations) | 0.567 / 1891.031 | 316.129 / 2100.700 | 0.90× |
-| Multi-tower 1M tokens (3 towers) | 0.454 / 1877.449 | 317.757 / 2065.960 | 0.91× |
-| Constrained Beam (256 branches) | 0.245 / 4.815 | 25.278 / 26.463 | 0.18× |
+| KV identical sum (512 relations) | 33.466 / 33.581 | 0.624 / **1.018** | **32.99×** |
+| KV disjoint sum | 35.157 / 35.259 | 1.244 / **1.794** | **19.66×** |
+| KV identical max | 33.823 / 33.927 | 0.608 / **0.779** | **43.54×** |
+| MoE 1024 tokens (111 relations) | 0.578 / 2.490 | 0.424 / 1.516 | **1.64×** |
+| Shared-weight MoE 1024 tokens | 0.532 / 2.760 | 0.245 / 2.927 | 0.94× |
+| MoE 1M tokens (2048 relations) | 0.580 / 1944.719 | 98.522 / 1760.316 | **1.10×** |
+| Multi-tower 1M tokens (3 towers) | 0.457 / 1921.690 | 97.773 / 1722.550 | **1.12×** |
+| Constrained Beam (256 branches) | 0.242 / 2.598 | 0.197 / 2.665 | 0.97× |
 
-Takeaways: KV wins consistently and strongly; short MoE improves Host but is near-tied in E2E; large MoE/multi-tower currently lose on Host row packing (`pack_ms`), and Beam loses on full-vocab dense-mask planning. Full protocol/raw data/reproduction: [reports/en/before_after_user_baseline_validation.md](reports/en/before_after_user_baseline_validation.md); script `scripts/bench_before_after_npu.py`, raw results `data/before_after_user_baselines/`.
+Takeaways: KV wins 20–44× E2E; after parallel Host pack/scatter, short MoE wins 1.64× and large MoE/multi-tower win 1.10×/1.12× E2E; sparse Trie planning makes Beam basically tied (0.97×); shared-weight MoE is 0.94× E2E (Host 2.18×), with relation-merge vs physical-group decoupling as the next step. Full protocol/raw data/reproduction: [reports/en/before_after_user_baseline_validation.md](reports/en/before_after_user_baseline_validation.md); script `scripts/bench_before_after_npu.py`, raw results `data/before_after_user_baselines/`.
 
 ## Internal Baselines/Ablations and Historical Real-NPU Results (Ascend910_9362, CANN 9.2.0)
 
@@ -57,7 +57,7 @@ See [reports/en/consolidated_results.md](reports/en/consolidated_results.md) and
 |---|---|
 | Optimized `relation_exec` (1024 tokens) | `row_limit=0` plan 0.056–0.064 ms vs grouped 0.050–0.056 ms; `row_limit=128` plan 0.058–0.071 ms vs 0.052–0.058 ms |
 | `relation_exec` 1M long workload | plan 8.293 ms vs grouped 8.309 ms; Host span 8.701 ms vs 8.729 ms |
-| Shared-weight 4 experts (`relation_exec --planner decision`, `row_limit=0`) | Physical groups 4→1; launch 0.808–0.862→0.264–0.274 ms; Host span 0.858–0.918→0.329–0.350 ms (~2.6×) |
+| Shared-weight 4 experts (`relation_exec --planner decision`, `row_limit=0`) | Physical groups 4→1; launch 0.808–0.862→0.242–0.274 ms; Host span 0.858–0.918→0.329–0.350 ms (~2.6×) |
 | Shared-weight 4 experts (`row_limit=512`) | Physical groups 4→2; Host span 0.910–0.994→0.536–0.558 ms (~1.7×) |
 | Relation decision planner (rows=4, p50) | 64 relations `row_limit=0` decide 2.32 us vs full grouped plan 2.51 us; 4096 relations `row_limit=128` decide 101.02 us vs 110.58 us |
 | KV decision (NPU Host) | 512 identical relations read rows 131072→256, plan 0.63 ms; disjoint falls back to direct, plan 1.19 ms |

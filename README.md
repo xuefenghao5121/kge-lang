@@ -19,16 +19,16 @@
 
 | 场景 | Before（Host / E2E ms） | After（Host / E2E ms） | E2E 加速 |
 |---|---|---:|---:|
-| KV identical sum（512 关系） | 32.860 / 33.144 | 0.608 / **1.589** | **20.86×** |
-| KV disjoint sum | 32.737 / 33.138 | 1.234 / **2.225** | **14.89×** |
-| KV identical max | 32.660 / 33.112 | 0.592 / **0.823** | **40.21×** |
-| MoE 1024 tokens（111 关系） | 0.513 / 4.968 | 0.396 / 5.145 | 0.97× |
-| 共享权重 MoE 1024 tokens | 0.513 / 4.997 | 0.264 / 6.265 | 0.80× |
-| MoE 1M tokens（2048 关系） | 0.567 / 1891.031 | 316.129 / 2100.700 | 0.90× |
-| 多塔 1M tokens（3 towers） | 0.454 / 1877.449 | 317.757 / 2065.960 | 0.91× |
-| 约束 Beam（256 branches） | 0.245 / 4.815 | 25.278 / 26.463 | 0.18× |
+| KV identical sum（512 关系） | 33.466 / 33.581 | 0.624 / **1.018** | **32.99×** |
+| KV disjoint sum | 35.157 / 35.259 | 1.244 / **1.794** | **19.66×** |
+| KV identical max | 33.823 / 33.927 | 0.608 / **0.779** | **43.54×** |
+| MoE 1024 tokens（111 关系） | 0.578 / 2.490 | 0.424 / 1.516 | **1.64×** |
+| 共享权重 MoE 1024 tokens | 0.532 / 2.760 | 0.245 / 2.927 | 0.94× |
+| MoE 1M tokens（2048 关系） | 0.580 / 1944.719 | 98.522 / 1760.316 | **1.10×** |
+| 多塔 1M tokens（3 towers） | 0.457 / 1921.690 | 97.773 / 1722.550 | **1.12×** |
+| 约束 Beam（256 branches） | 0.242 / 2.598 | 0.197 / 2.665 | 0.97× |
 
-结论：KV 收益稳定且显著；短 MoE Host 更快但 E2E 接近；当前大 MoE/多塔受 Host 行打包（`pack_ms`）拖累，Beam 受全词表 dense mask 规划拖累，均有明确优化方向。完整协议、原始数据与复现命令见 [reports/before_after_user_baseline_validation.md](reports/before_after_user_baseline_validation.md)；脚本 `scripts/bench_before_after_npu.py`，原始结果 `data/before_after_user_baselines/`。
+结论：KV 收益 20–44×；并行 Host pack/scatter 后短 MoE E2E 提升 1.64×、大 MoE/多塔提升 1.10×/1.12×；稀疏 Trie 规划使 Beam 基本持平（0.97×）；共享权重 MoE E2E 0.94×（Host 2.18×），下一步解耦关系合并与物理分组。完整协议、原始数据与复现命令见 [reports/before_after_user_baseline_validation.md](reports/before_after_user_baseline_validation.md)；脚本 `scripts/bench_before_after_npu.py`，原始结果 `data/before_after_user_baselines/`。
 
 ## 内部基线/消融与历史真机验证（Ascend910_9362，CANN 9.2.0）
 
@@ -51,7 +51,7 @@
 |---|---|
 | `relation_exec` Host 规划优化（1024 token） | `row_limit=0` plan 0.056–0.064ms vs grouped 0.050–0.056ms；`row_limit=128` plan 0.058–0.071ms vs 0.052–0.058ms |
 | `relation_exec` 1M 长负载 | plan 8.293ms vs grouped 8.309ms；Host span 8.701ms vs 8.729ms |
-| 共享权重 4 专家（`relation_exec --planner decision`，`row_limit=0`） | 物理组 4→1；launch 0.808–0.862→0.264–0.274ms；Host span 0.858–0.918→0.329–0.350ms（约 2.6×） |
+| 共享权重 4 专家（`relation_exec --planner decision`，`row_limit=0`） | 物理组 4→1；launch 0.808–0.862→0.242–0.274ms；Host span 0.858–0.918→0.329–0.350ms（约 2.6×） |
 | 共享权重 4 专家（`row_limit=512`） | 物理组 4→2；Host span 0.910–0.994→0.536–0.558ms（约 1.7×） |
 | 关系级决策器（rows=4，p50） | 64 关系 `row_limit=0` decide 2.32us vs 完整 grouped 计划 2.51us；4096 关系 `row_limit=128` decide 101.02us vs 110.58us |
 | KV 决策（NPU Host） | 512 条完全相同关系读取行 131072→256，plan 0.63ms；不相交回退 direct，plan 1.19ms |

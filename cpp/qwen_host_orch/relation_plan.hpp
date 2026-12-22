@@ -5,6 +5,8 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <thread>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -388,18 +390,43 @@ const std::vector<T>& execute_with_workspace(const ExecutionPlan& plan,
     for (size_t i = 0; i < n; ++i) {
       if (g.reads[i] >= plan.tokens || g.writes[i] >= plan.tokens)
         throw std::invalid_argument("out of range token");
-      std::copy_n(input.data() + g.reads[i] * width, width,
-                  workspace.packed.data() + i * width);
     }
+    auto copy_rows = [](const T* src, T* dst, size_t rows, size_t width,
+                        const size_t* idx, bool gather) {
+      const size_t bytes = width * sizeof(T);
+      auto run = [&](size_t begin, size_t end) {
+        for (size_t i = begin; i < end; ++i) {
+          if (gather)
+            std::memcpy(dst + i * width, src + idx[i] * width, bytes);
+          else
+            std::memcpy(dst + idx[i] * width, src + i * width, bytes);
+        }
+      };
+      unsigned hw = std::thread::hardware_concurrency();
+      size_t threads = std::min<size_t>(16, hw ? hw : 1);
+      if (rows < 4096 || width < 64) threads = 1;
+      if (threads <= 1) {
+        run(0, rows);
+        return;
+      }
+      std::vector<std::thread> workers;
+      workers.reserve(threads - 1);
+      for (size_t k = 1; k < threads; ++k) {
+        const size_t begin = rows * k / threads;
+        const size_t end = rows * (k + 1) / threads;
+        workers.emplace_back(run, begin, end);
+      }
+      run(0, rows / threads);
+      for (auto& w : workers) w.join();
+    };
+    copy_rows(input.data(), workspace.packed.data(), n, width, g.reads.data(), true);
     stats.pack_ns += clock_ns() - t;
     stats.peak_row_bytes = std::max(stats.peak_row_bytes, 2 * n * width * sizeof(T));
     stats.rows += n;
     ++stats.submissions;
     compute(g.expert, n, workspace.packed.data(), workspace.result.data());
     t = clock_ns();
-    for (size_t i = 0; i < n; ++i)
-      std::copy_n(workspace.result.data() + i * width, width,
-                  workspace.output.data() + g.writes[i] * width);
+    copy_rows(workspace.result.data(), workspace.output.data(), n, width, g.writes.data(), false);
     stats.scatter_ns += clock_ns() - t;
   }
   return workspace.output;
