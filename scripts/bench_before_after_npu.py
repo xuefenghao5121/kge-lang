@@ -188,6 +188,15 @@ def baseline_moe_like(workdir, warmup, iters, experts=None, weight_groups=None):
 
     res = measure_baseline(step_hold, warmup, iters, pre=pre_input,
                            post=lambda y: y.to("cpu"))
+    # steady-state baseline: input already resident on device; output D2H remains
+    x_dev = x_cpu.to(DEVICE)
+    holder["x"] = x_dev
+    sync()
+    steady = measure_baseline(step_hold, warmup, iters, pre=None,
+                              post=lambda y: y.to("cpu"))
+    res["steady_host_ms"] = steady["host_ms"]
+    res["steady_e2e_ms"] = steady["e2e_ms"]
+    res["steady_e2e_samples_ms"] = steady["e2e_samples_ms"]
     y_last = holder["y"]
     refs = [workdir / f"expert_{e}" / "ref.bin" for e in range(E)]
     val = validate_expert_outputs(y_last, refs, idx_dev)

@@ -292,3 +292,24 @@ Added `lower_moe_plan_tiled` and `ge_backend_adapter.py --tile-rows`:
 - separates graph build/load from steady state.
 
 Real-NPU 1M FP32 test: `--tile-rows 32768/131072` timed out after 240s, so no trustworthy performance number is reported. The bottleneck is the current Python GE adapter's `Tensor(data=list)` host input construction/serialization (converting billions of floats to Python lists per tile), not relation planning or GE graph capability; 1M GE performance must not be fabricated and requires direct C++/shared-memory buffer binding before measurement.
+
+
+## 21. FP32 dual-protocol measurement (Cold / Steady-state)
+
+`bench_before_after_npu.py` now reports baseline steady-state: x pre-uploaded outside timing, compute + output D2H + sync inside; KGE prepared keeps input/weights/bindings resident and times launch+sync+D2H+scatter. Validation stays outside timing, all FP32.
+
+### Steady-state E2E (per-iter ms, FP32, aligned boundary)
+| Scenario | ACLNN baseline steady | KGE+ACLNN steady | KGE+GE steady | baseline -> KGE ACLNN |
+|---|---:|---:|---:|---:|
+| short MoE | 2.563 | **1.804** | 7.321 | 1.42x |
+| shared-weight MoE | 2.370 | **2.136** | **4.545** (v3) | 1.11x |
+| shared-weight multi-tower | 2.528 | **2.288** | **4.554** (v3) | 1.10x |
+| MoE 1M | 2224.009 | **2170.060** | not measured (GE adapter host serialization bottleneck) | 1.02x |
+| multi-tower 1M | 2349.386 | **2222.020** | not measured | 1.06x |
+| Beam | 19.888 | 19.907 | 113.631 | ~1.00x |
+| KV identical sum | — (FP32 eager 33.397 cold) | 1.043 | 0.162 exec + 0.198 amortized plan | — |
+
+### Cold / first-call E2E (FP32)
+- Baseline cold includes per-iteration input H2D + compute + output D2H: short MoE 4.070, shared MoE 3.959, shared multi-tower 4.021, MoE 1M 4107.673, multi-tower 1M 3718.661;
+- KGE without `--prepared` includes pack/H2D in the loop; cold-start comparison must report plan_ms/prepare_ms separately;
+- Conclusion: comparing KGE prepared steady against baseline cold overstates Host gain; aligned steady-state shows ~1.42x for short MoE, ~1.10-1.11x for shared cases, ~1.02-1.06x at 1M.

@@ -168,3 +168,24 @@ bash cpp/qwen_host_orch/build_kv_runner.sh
 - 图构建/加载与稳态分离。
 
 真机 1M FP32 测试结果：`--tile-rows 32768/131072` 运行 240s 超时，未产出可信性能数字。瓶颈已定位为当前 Python GE adapter 的 `Tensor(data=list)` host 输入构造/序列化（每个 tile 需把数十亿 float 转 Python list），不是关系计划或 GE 图能力本身；因此 1M GE 性能不能伪造，需改成 C++/共享内存直接 buffer 绑定后再测。
+
+
+## 21. FP32 双口径性能协议（Cold / Steady-state）
+
+`bench_before_after_npu.py` 已补齐 baseline steady-state：输入预置 device（计时外），仍包含 compute+输出 D2H+sync；KGE prepared 为输入/权重/绑定常驻，计时内 launch+sync+D2H+scatter。validation 均在计时外、全 FP32。
+
+### 稳态 steady-state E2E（per-iter ms，FP32，同边界）
+| 场景 | ACLNN baseline steady | KGE+ACLNN steady | KGE+GE steady | baseline→KGE ACLNN |
+|---|---:|---:|---:|---:|
+| 短 MoE | 2.563 | **1.804** | 7.321 | 1.42× |
+| 共享权重 MoE | 2.370 | **2.136** | **4.545**（v3） | 1.11× |
+| 共享权重多塔 | 2.528 | **2.288** | **4.554**（v3） | 1.10× |
+| MoE 1M | 2224.009 | **2170.060** | 未测（GE adapter host 序列化瓶颈） | 1.02× |
+| 多塔 1M | 2349.386 | **2222.020** | 未测 | 1.06× |
+| Beam | 19.888 | 19.907 | 113.631 | ~1.00× |
+| KV identical sum | — (FP32 eager 33.397 cold) | 1.043 | 0.162 exec + 0.198 amortized plan | — |
+
+### Cold / 首次调用 E2E（FP32）
+- Baseline cold 包含每轮输入 H2D + compute + 输出 D2H：短 MoE 4.070、共享 MoE 3.959、共享多塔 4.021、1M MoE 4107.673、多塔 1M 3718.661；
+- KGE 非 prepared（`--prepared` 关闭）会将 plan/pack/H2D 计入循环，冷启动与 baseline 的差异需要配合 plan_ms/prepare_ms 单独度量；
+- 结论：之前把 KGE prepared steady 对 baseline cold 会高估 Host 收益；稳态同边界下短 MoE Host 编排收益约 1.42×，共享场景约 1.10–1.11×，1M 约 1.02–1.06×。
