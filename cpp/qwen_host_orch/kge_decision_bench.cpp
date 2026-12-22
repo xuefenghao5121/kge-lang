@@ -34,6 +34,7 @@ struct OptionsArgs {
   size_t row_limit = 0;
   bool plan_sweep = false;
   bool worker_scan = false;
+  bool kv_scan = false;
   int64_t K = 1536;
   int64_t N = 2240;
 };
@@ -565,13 +566,21 @@ std::vector<int32_t> range_indices(int32_t start, int32_t count, int32_t stride 
   return v;
 }
 
-void run_kv_planner_bench() {
-  Options opt;
-  opt.min_kv_rows = 256;
-  opt.min_overlap = 0.25;
-  opt.shared_budget = 8u << 20;
-  const auto k = kv_key(3, 131072);
+const char* kv_strategy_name(KvStrategy s) {
+  switch (s) {
+    case KvStrategy::SharedUnion: return "shared_union";
+    case KvStrategy::TiledUnion: return "tiled_union";
+    case KvStrategy::Direct: return "direct";
+    default: return "auto";
+  }
+}
 
+void run_kv_planner_bench(const OptionsArgs& args) {
+  Options base;
+  base.min_kv_rows = 256;
+  base.min_overlap = 0.25;
+  base.shared_budget = 8u << 20;
+  const auto k = kv_key(3, 131072);
   auto make_relations = [&](bool identical) {
     std::vector<Relation> rels;
     auto same = range_indices(0, 256, 8);
@@ -587,23 +596,74 @@ void run_kv_planner_bench() {
     }
     return rels;
   };
+  auto read_rows = [](const DecisionPlan& plan) {
+    size_t rows = 0;
+    for (const auto& g : plan.groups) rows += g.read_rows;
+    return rows;
+  };
+
+  if (args.worker_scan) {
+    const int worker_list[] = {1, 2, 4, 8};
+    const KvStrategy strategies[] = {KvStrategy::Auto, KvStrategy::SharedUnion,
+                                     KvStrategy::TiledUnion, KvStrategy::Direct};
+    for (bool identical : {true, false}) {
+      auto rels = make_relations(identical);
+      for (KvStrategy strategy : strategies) {
+        for (int workers : worker_list) {
+          std::unique_ptr<kge::moe::ThreadPool> pool;
+          if (workers > 1) pool = std::make_unique<kge::moe::ThreadPool>(workers);
+          Options opt = base;
+          opt.kv_strategy = strategy;
+          if (strategy == KvStrategy::TiledUnion) opt.kv_tile_relations = 32;
+          opt.workers = workers;
+          opt.pool = pool.get();
+          const int reps = 7;
+          std::vector<double> plan_us;
+          DecisionPlan plan;
+          for (int rep = -1; rep < reps; ++rep) {
+            auto start = std::chrono::steady_clock::now();
+            auto p = decide(rels, opt);
+            auto end = std::chrono::steady_clock::now();
+            plan = std::move(p);
+            if (rep < 0) continue;
+            plan_us.push_back(std::chrono::duration<double, std::micro>(end - start).count());
+          }
+          verify_plan(rels, plan, opt);
+          std::cout << "{\"scenario\":\"kv_planner\",\"mode\":\""
+                    << (identical ? "kv_identical" : "kv_disjoint")
+                    << "\",\"strategy\":\"" << kv_strategy_name(strategy)
+                    << "\",\"workers\":" << workers
+                    << ",\"relations\":" << rels.size()
+                    << ",\"groups\":" << plan.stats.groups
+                    << ",\"shared_groups\":" << plan.stats.kv_shared_groups
+                    << ",\"tiled_groups\":" << plan.stats.kv_tiled_groups
+                    << ",\"direct_groups\":" << plan.stats.kv_direct_groups
+                    << ",\"read_rows\":" << read_rows(plan)
+                    << ",\"output_rows\":" << plan.stats.kv_output_rows
+                    << ",\"plan_us\":" << median(plan_us) << "}\n";
+        }
+      }
+    }
+    return;
+  }
 
   for (bool identical : {true, false}) {
     auto rels = make_relations(identical);
     const int reps = 5;
     for (int rep = -1; rep < reps; ++rep) {
       auto start = std::chrono::steady_clock::now();
-      auto plan = decide(rels, opt);
-      verify_plan(rels, plan, opt);
+      auto plan = decide(rels, base);
       auto end = std::chrono::steady_clock::now();
+      verify_plan(rels, plan, base);
       if (rep < 0) continue;
       std::cout << "{\"scenario\":\"kv_planner\",\"mode\":\""
                 << (identical ? "kv_identical" : "kv_disjoint")
                 << "\",\"rep\":" << rep << ",\"relations\":" << rels.size()
                 << ",\"groups\":" << plan.stats.groups
                 << ",\"shared_groups\":" << plan.stats.kv_shared_groups
+                << ",\"tiled_groups\":" << plan.stats.kv_tiled_groups
                 << ",\"direct_groups\":" << plan.stats.kv_direct_groups
-                << ",\"read_rows\":" << (plan.stats.kv_direct_rows + plan.stats.kv_shared_rows)
+                << ",\"read_rows\":" << read_rows(plan)
                 << ",\"output_rows\":" << plan.stats.kv_output_rows
                 << ",\"plan_us\":"
                 << std::chrono::duration<double, std::micro>(end - start).count()
@@ -711,6 +771,7 @@ OptionsArgs parse_args(int argc, char** argv) {
     else if (a == "--row-limit") args.row_limit = std::stoull(need());
     else if (a == "--plan-sweep") args.plan_sweep = true;
     else if (a == "--worker-scan") args.worker_scan = true;
+    else if (a == "--kv-scan") args.kv_scan = true;
     else throw std::invalid_argument("unknown argument " + a);
   }
   if (args.experts <= 0 || args.relations_per_expert <= 0 || args.rows <= 0 ||
@@ -723,9 +784,13 @@ OptionsArgs parse_args(int argc, char** argv) {
 
 int main(int argc, char** argv) try {
   OptionsArgs args = parse_args(argc, argv);
+  if (args.kv_scan) {
+    run_kv_planner_bench(args);
+    return 0;
+  }
   if (args.plan_sweep) {
     run_plan_sweep(args);
-    run_kv_planner_bench();
+    run_kv_planner_bench(args);
     return 0;
   }
   if (aclInit(nullptr) != 0) throw std::runtime_error("aclInit");
@@ -742,7 +807,7 @@ int main(int argc, char** argv) try {
   shared_weight.name = "shared_weight_merge";
   run_dense_scenario(args, shared_weight, stream);
 
-  run_kv_planner_bench();
+  run_kv_planner_bench(args);
 
   aclrtDestroyStream(stream);
   aclrtResetDevice(0);

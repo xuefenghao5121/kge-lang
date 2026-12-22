@@ -73,6 +73,7 @@ Validated boundaries:
 - Explicit pass diagnostics: `diagnose_decision()` exposes validate/canonicalize/classify/weight/kv/schedule/physical/verify passes; `--explain-json` emits per-pass timing/counters and per-group reasons while the hot path stays fused.
 - Cost model and auto strategy: `CostModel` estimates serial/parallel cost from relation work and selects a strategy with `strategy_reason/cost_*`; supports `--decision-strategy` and cost calibration flags; 4096 falls back serial, 16384 W4 234.6 us, 65536 W8 710 us.
 - Multi-entry LRU cache and prepared mode: `--plan-cache-entries/bytes` provide LRU eviction and byte budgets; `--prepared` prebuilds plans and preallocates workspace; 1M prepared `prepare_ms=221.7ms`, measured `host_span=0.397ms`, identical validation/checksum.
+- KV decision parallelization and strategy matrix: `--kv-strategy auto|shared|tiled|direct`, `--kv-tile-relations/rows`; parallel tile/shared/direct group construction and union fast paths (ordered disjoint concat, dense seen); 512×256 identical TiledUnion W1→W8 642.8→265.0 us (2.43×), disjoint falls back direct.
 - Hot-path diagnostics isolation: `collect_diagnostics` is off by default and enabled only by `--explain`/`--explain-json`.
 
 ## 5. Build & Run

@@ -244,6 +244,86 @@ static void kv_tests() {
   require(plan.stats.kv_output_rows == 4096);
 }
 
+static void kv_strategy_tests() {
+  Options opt;
+  opt.min_kv_rows = 256;
+  opt.min_overlap = 0.25;
+  opt.shared_budget = 4u << 20;
+  opt.collect_diagnostics = true;
+  const auto k = kvkey(11, 8192, 8);
+  const auto ids = range_indices(0, 512, 2);
+  std::vector<Relation> rels;
+  for (size_t i = 1; i <= 8; ++i) rels.push_back(kv_rel(i, k, ids));
+
+  Options direct_opt = opt;
+  direct_opt.kv_strategy = KvStrategy::Direct;
+  auto direct_plan = decide(rels, direct_opt);
+  verify_plan(rels, direct_plan, direct_opt);
+  require(direct_plan.stats.kv_direct_groups == 8);
+  require(direct_plan.stats.kv_tiled_groups == 0);
+  for (const auto& g : direct_plan.groups) {
+    require(g.reason == GroupReason::KvDirectForced && !g.kv_shared);
+  }
+  require(std::string(direct_plan.stats.kv_strategy_reason) == "kv_direct");
+
+  Options shared_opt = opt;
+  shared_opt.kv_strategy = KvStrategy::SharedUnion;
+  shared_opt.min_kv_rows = 1000000;
+  auto shared_plan = decide(rels, shared_opt);
+  verify_plan(rels, shared_plan, shared_opt);
+  require(shared_plan.stats.kv_shared_groups == 1 && shared_plan.groups.size() == 1);
+  require(shared_plan.groups[0].reason == GroupReason::KvSharedUnion);
+  require(shared_plan.groups[0].read_rows == 512 && shared_plan.groups[0].rows == 4096);
+
+  Options tiled_opt = opt;
+  tiled_opt.kv_strategy = KvStrategy::TiledUnion;
+  tiled_opt.kv_tile_relations = 2;
+  auto tiled_plan = decide(rels, tiled_opt);
+  verify_plan(rels, tiled_plan, tiled_opt);
+  require(tiled_plan.stats.kv_tiled_groups == 4);
+  require(tiled_plan.stats.kv_direct_groups == 0);
+  require(tiled_plan.groups.size() == 4);
+  size_t read_rows = 0;
+  for (const auto& g : tiled_plan.groups) {
+    require(g.reason == GroupReason::KvTiledUnion && g.kv_shared);
+    require(g.read_rows == 512 && g.rows == 1024);
+    read_rows += g.read_rows;
+  }
+  require(read_rows == 2048);
+  require(std::string(tiled_plan.stats.kv_strategy_reason) == "kv_tiled_union");
+
+  std::vector<Relation> disjoint;
+  disjoint.push_back(kv_rel(1, k, range_indices(0, 512)));
+  disjoint.push_back(kv_rel(2, k, range_indices(1024, 512)));
+  Options tiled_disjoint = tiled_opt;
+  auto disjoint_plan = decide(disjoint, tiled_disjoint);
+  verify_plan(disjoint, disjoint_plan, tiled_disjoint);
+  require(disjoint_plan.stats.kv_direct_groups == 2);
+  require(disjoint_plan.stats.fallback_low_overlap > 0);
+
+  auto non_assoc = rels;
+  for (auto& r : non_assoc) r.kv.associative = false;
+  auto non_assoc_plan = decide(non_assoc, shared_opt);
+  verify_plan(non_assoc, non_assoc_plan, shared_opt);
+  require(non_assoc_plan.stats.kv_direct_groups == 8);
+  require(non_assoc_plan.stats.fallback_non_associative > 0);
+  require(non_assoc_plan.groups[0].reason == GroupReason::KvFallbackNonAssociative);
+
+  kge::moe::ThreadPool pool(4);
+  Options ptiled = tiled_opt;
+  ptiled.workers = 4;
+  ptiled.pool = &pool;
+  auto ptiled_plan = decide(rels, ptiled);
+  verify_plan(rels, ptiled_plan, ptiled);
+  require(decision_plan_equivalent(tiled_plan, ptiled_plan));
+  Options pshared = shared_opt;
+  pshared.workers = 4;
+  pshared.pool = &pool;
+  auto pshared_plan = decide(rels, pshared);
+  verify_plan(rels, pshared_plan, pshared);
+  require(decision_plan_equivalent(shared_plan, pshared_plan));
+}
+
 static void dependency_tests() {
   Options opt;
   const auto w = weight(400, 16, 32);
@@ -660,6 +740,7 @@ static void bench() {
 int main() try {
   dense_tests();
   kv_tests();
+  kv_strategy_tests();
   dependency_tests();
   fault_tests();
   parallel_tests();

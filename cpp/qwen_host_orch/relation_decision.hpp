@@ -113,6 +113,7 @@ struct Relation {
 };
 
 enum class Strategy { Auto = 0, Serial = 1, Parallel = 2 };
+enum class KvStrategy { Auto = 0, SharedUnion = 1, TiledUnion = 2, Direct = 3 };
 
 struct CostModel {
   double serial_ns_per_relation = 30.0;
@@ -131,6 +132,9 @@ struct Options {
   kge::moe::ThreadPool* pool = nullptr;
   Strategy strategy = Strategy::Auto;
   CostModel cost_model;
+  KvStrategy kv_strategy = KvStrategy::Auto;
+  size_t kv_tile_relations = 32;
+  size_t kv_tile_rows = 0;
   bool collect_diagnostics = false;
 };
 
@@ -153,7 +157,9 @@ enum class GroupReason {
   KvFallbackBudget = 7,
   KvFallbackLowOverlap = 8,
   KvFallbackNonAssociative = 9,
-  KvFallbackNonDeterministic = 10
+  KvFallbackNonDeterministic = 10,
+  KvTiledUnion = 11,
+  KvDirectForced = 12
 };
 
 inline const char* group_reason_name(GroupReason r) {
@@ -169,6 +175,8 @@ inline const char* group_reason_name(GroupReason r) {
     case GroupReason::KvFallbackLowOverlap: return "kv_fallback_low_overlap";
     case GroupReason::KvFallbackNonAssociative: return "kv_fallback_non_associative";
     case GroupReason::KvFallbackNonDeterministic: return "kv_fallback_non_deterministic";
+    case GroupReason::KvTiledUnion: return "kv_tiled_union";
+    case GroupReason::KvDirectForced: return "kv_direct_forced";
   }
   return "unknown";
 }
@@ -197,6 +205,7 @@ struct DecisionStats {
   size_t kv_relations = 0;
   size_t kv_shared_groups = 0;
   size_t kv_direct_groups = 0;
+  size_t kv_tiled_groups = 0;
   size_t kv_direct_rows = 0;
   size_t kv_shared_rows = 0;
   size_t kv_output_rows = 0;
@@ -215,6 +224,7 @@ struct DecisionStats {
   size_t fallback_non_deterministic = 0;
   size_t load_imbalance = 0;
   const char* strategy_reason = "serial";
+  const char* kv_strategy_reason = "kv_auto";
   double estimated_work_units = 0.0;
   double cost_serial_ns = 0.0;
   double cost_parallel_ns = 0.0;
@@ -240,6 +250,7 @@ struct PassDiagnostic {
   size_t kv_relations = 0;
   size_t kv_shared_groups = 0;
   size_t kv_direct_groups = 0;
+  size_t kv_tiled_groups = 0;
   size_t fallback_small = 0;
   size_t fallback_budget = 0;
   size_t fallback_low_overlap = 0;
@@ -277,6 +288,8 @@ struct DecisionDiagnostics {
        << ",\"kv_relations\":" << stats.kv_relations
        << ",\"kv_shared_groups\":" << stats.kv_shared_groups
        << ",\"kv_direct_groups\":" << stats.kv_direct_groups
+       << ",\"kv_tiled_groups\":" << stats.kv_tiled_groups
+       << ",\"kv_strategy_reason\":\"" << stats.kv_strategy_reason << "\""
        << ",\"kv_direct_rows\":" << stats.kv_direct_rows
        << ",\"kv_shared_rows\":" << stats.kv_shared_rows
        << ",\"kv_output_rows\":" << stats.kv_output_rows
@@ -316,6 +329,7 @@ struct DecisionDiagnostics {
          << ",\"kv_relations\":" << p.kv_relations
          << ",\"kv_shared_groups\":" << p.kv_shared_groups
          << ",\"kv_direct_groups\":" << p.kv_direct_groups
+         << ",\"kv_tiled_groups\":" << p.kv_tiled_groups
          << ",\"fallback_small\":" << p.fallback_small
          << ",\"fallback_budget\":" << p.fallback_budget
          << ",\"fallback_low_overlap\":" << p.fallback_low_overlap
@@ -605,6 +619,289 @@ inline StrategyChoice choose_dense_strategy(const std::vector<Relation>& relatio
       choice.parallel_ns <= choice.serial_ns * options.cost_model.parallel_gain_margin;
   choice.reason = choice.parallel ? "auto_parallel_cost" : "auto_serial_cost";
   return choice;
+}
+
+inline bool kv_parallel_allowed(const Options& options, size_t work) {
+  return options.workers > 1 && options.pool && work >= 2048;
+}
+
+inline void count_kv_fallback(DecisionStats& stats, GroupReason reason) {
+  switch (reason) {
+    case GroupReason::KvFallbackSmall: ++stats.fallback_small; break;
+    case GroupReason::KvFallbackBudget: ++stats.fallback_budget; break;
+    case GroupReason::KvFallbackLowOverlap: ++stats.fallback_low_overlap; break;
+    case GroupReason::KvFallbackNonAssociative: ++stats.fallback_non_associative; break;
+    case GroupReason::KvFallbackNonDeterministic: ++stats.fallback_non_deterministic; break;
+    default: break;
+  }
+}
+
+inline GroupDecision build_shared_kv_group(const ExecutionKey& key,
+                                           const std::vector<Relation>& relations,
+                                           const std::vector<size_t>& rel_ids,
+                                           const std::vector<int32_t>& union_rows,
+                                           GroupReason reason, const Options& options) {
+  GroupDecision g;
+  g.key = key;
+  if (options.collect_diagnostics) g.reason = reason;
+  g.kv_shared = true;
+  g.kv_rows = union_rows;
+  size_t total_rows = 0;
+  std::vector<size_t> offsets(rel_ids.size() + 1, 0);
+  for (size_t i = 0; i < rel_ids.size(); ++i) {
+    offsets[i + 1] = offsets[i] + relation_rows(relations[rel_ids[i]]);
+  }
+  total_rows = offsets.back();
+  g.rows = total_rows;
+  g.read_rows = union_rows.size();
+  g.inverse.resize(total_rows);
+  g.members.resize(rel_ids.size());
+  auto fill = [&](size_t i) {
+    const auto& r = relations[rel_ids[i]];
+    const size_t len = relation_rows(r);
+    const size_t off = offsets[i];
+    MemberDecision m;
+    m.relation_id = r.id;
+    m.start = 0;
+    m.length = len;
+    m.group_offset = off;
+    m.inverse_offset = off;
+    if (len == g.kv_rows.size()) {
+      for (size_t j = 0; j < len; ++j) g.inverse[off + j] = j;
+    } else {
+      for (size_t j = 0; j < len; ++j) {
+        auto it = std::lower_bound(g.kv_rows.begin(), g.kv_rows.end(), r.indices[j]);
+        if (it == g.kv_rows.end() || *it != r.indices[j])
+          throw std::logic_error("kv union missing relation index");
+        g.inverse[off + j] = static_cast<size_t>(it - g.kv_rows.begin());
+      }
+    }
+    g.members[i] = m;
+  };
+  if (kv_parallel_allowed(options, total_rows) && rel_ids.size() > 1) {
+    const size_t tasks = std::min<size_t>(static_cast<size_t>(options.workers), rel_ids.size());
+    options.pool->reset_usage();
+    options.pool->run(tasks, [&](size_t t) {
+      const size_t begin = t * rel_ids.size() / tasks;
+      const size_t end = (t + 1) * rel_ids.size() / tasks;
+      for (size_t i = begin; i < end; ++i) fill(i);
+    });
+  } else {
+    for (size_t i = 0; i < rel_ids.size(); ++i) fill(i);
+  }
+  return g;
+}
+
+inline std::vector<GroupDecision> build_direct_kv_groups(const ExecutionKey& key,
+                                                         const std::vector<Relation>& relations,
+                                                         const std::vector<size_t>& rel_ids,
+                                                         GroupReason reason,
+                                                         const Options& options) {
+  std::vector<GroupDecision> groups(rel_ids.size());
+  size_t total_rows = 0;
+  for (size_t idx : rel_ids) total_rows += relation_rows(relations[idx]);
+  auto fill = [&](size_t i) {
+    const auto& r = relations[rel_ids[i]];
+    GroupDecision& g = groups[i];
+    g.key = key;
+    if (options.collect_diagnostics) g.reason = reason;
+    g.kv_shared = false;
+    g.kv_rows = r.indices;
+    g.rows = detail::relation_rows(r);
+    g.read_rows = g.rows;
+    g.members.resize(1);
+    g.members[0] = MemberDecision{r.id, 0, g.rows, 0, 0};
+  };
+  if (kv_parallel_allowed(options, total_rows) && rel_ids.size() > 1) {
+    const size_t tasks = std::min<size_t>(static_cast<size_t>(options.workers), rel_ids.size());
+    options.pool->reset_usage();
+    options.pool->run(tasks, [&](size_t t) {
+      const size_t begin = t * rel_ids.size() / tasks;
+      const size_t end = (t + 1) * rel_ids.size() / tasks;
+      for (size_t i = begin; i < end; ++i) fill(i);
+    });
+  } else {
+    for (size_t i = 0; i < rel_ids.size(); ++i) fill(i);
+  }
+  return groups;
+}
+
+inline bool kv_ranges_ordered_disjoint(const std::vector<Relation>& relations,
+                                       const std::vector<size_t>& rel_ids) {
+  if (rel_ids.size() <= 1) return true;
+  int32_t last = relations[rel_ids[0]].indices.back();
+  for (size_t i = 1; i < rel_ids.size(); ++i) {
+    const auto& r = relations[rel_ids[i]];
+    if (r.indices.empty() || r.indices.front() <= last) return false;
+    last = r.indices.back();
+  }
+  return true;
+}
+
+inline std::vector<int32_t> union_kv_relations_serial(
+    const std::vector<Relation>& relations, const std::vector<size_t>& rel_ids,
+    int64_t kv_rows = 0) {
+  std::vector<int32_t> out;
+  if (rel_ids.empty()) return out;
+  size_t total = 0;
+  for (size_t idx : rel_ids) total += relations[idx].indices.size();
+  if (kv_ranges_ordered_disjoint(relations, rel_ids)) {
+    out.reserve(total);
+    for (size_t idx : rel_ids) {
+      const auto& v = relations[idx].indices;
+      out.insert(out.end(), v.begin(), v.end());
+    }
+    return out;
+  }
+  constexpr int64_t dense_limit = 1 << 20;
+  if (kv_rows > 0 && kv_rows <= dense_limit &&
+      total >= static_cast<size_t>(kv_rows) / 8) {
+    std::vector<uint8_t> seen(static_cast<size_t>(kv_rows), 0);
+    for (size_t idx : rel_ids)
+      for (int32_t v : relations[idx].indices) seen[static_cast<size_t>(v)] = 1;
+    out.reserve(total);
+    for (int64_t i = 0; i < kv_rows; ++i)
+      if (seen[static_cast<size_t>(i)]) out.push_back(static_cast<int32_t>(i));
+    return out;
+  }
+  out = relations[rel_ids[0]].indices;
+  for (size_t i = 1; i < rel_ids.size(); ++i)
+    out = merge_union(out, relations[rel_ids[i]].indices);
+  return out;
+}
+
+inline std::vector<int32_t> union_kv_relations(const std::vector<Relation>& relations,
+                                               const std::vector<size_t>& rel_ids,
+                                               const Options& options,
+                                               int64_t kv_rows = 0) {
+  size_t work = 0;
+  for (size_t idx : rel_ids) work += relations[idx].indices.size();
+  constexpr int64_t dense_limit = 1 << 20;
+  if (kv_ranges_ordered_disjoint(relations, rel_ids) ||
+      (kv_rows > 0 && kv_rows <= dense_limit &&
+       work >= static_cast<size_t>(kv_rows) / 8) ||
+      !kv_parallel_allowed(options, work) || rel_ids.size() < 2)
+    return union_kv_relations_serial(relations, rel_ids, kv_rows);
+  const size_t parts = std::min<size_t>(
+      static_cast<size_t>(options.workers), rel_ids.size());
+  std::vector<std::vector<int32_t>> local(parts);
+  options.pool->reset_usage();
+  options.pool->run(parts, [&](size_t p) {
+    const size_t begin = p * rel_ids.size() / parts;
+    const size_t end = (p + 1) * rel_ids.size() / parts;
+    if (begin >= end) return;
+    local[p] = relations[rel_ids[begin]].indices;
+    for (size_t i = begin + 1; i < end; ++i)
+      local[p] = merge_union(local[p], relations[rel_ids[i]].indices);
+  });
+  std::vector<int32_t> out = local[0];
+  for (size_t p = 1; p < parts; ++p) out = merge_union(out, local[p]);
+  return out;
+}
+
+inline std::vector<std::vector<size_t>> partition_kv_tiles(
+    const std::vector<Relation>& relations, const std::vector<size_t>& rel_ids,
+    const Options& options) {
+  const size_t max_rel = options.kv_tile_relations ? options.kv_tile_relations : 32;
+  std::vector<std::vector<size_t>> tiles;
+  std::vector<size_t> cur;
+  std::vector<int32_t> cur_union;
+  auto flush = [&]() {
+    if (!cur.empty()) {
+      tiles.push_back(std::move(cur));
+      cur.clear();
+      cur_union.clear();
+    }
+  };
+  for (size_t idx : rel_ids) {
+    const auto& r = relations[idx];
+    if (!cur.empty() && cur.size() >= max_rel) flush();
+    if (!cur.empty() && options.kv_tile_rows > 0) {
+      auto merged = merge_union(cur_union, r.indices);
+      if (merged.size() > options.kv_tile_rows) {
+        flush();
+        cur_union = r.indices;
+      } else {
+        cur_union = std::move(merged);
+      }
+    } else if (cur.empty()) {
+      cur_union = r.indices;
+    } else if (options.kv_tile_rows > 0) {
+      cur_union = merge_union(cur_union, r.indices);
+    }
+    cur.push_back(idx);
+  }
+  flush();
+  return tiles;
+}
+
+struct TileBuildResult {
+  std::vector<GroupDecision> groups;
+  size_t tiled_groups = 0;
+  size_t direct_groups = 0;
+  size_t direct_rows = 0;
+  size_t total_read_rows = 0;
+  size_t fallback_small = 0;
+  size_t fallback_budget = 0;
+  size_t fallback_low_overlap = 0;
+  size_t fallback_non_associative = 0;
+  size_t fallback_non_deterministic = 0;
+};
+
+inline TileBuildResult build_tiled_result(const ExecutionKey& key,
+                                          const std::vector<Relation>& relations,
+                                          const std::vector<size_t>& tile_ids,
+                                          const Options& options) {
+  TileBuildResult result;
+  const auto union_rows = union_kv_relations_serial(relations, tile_ids, key.kv.rows);
+  size_t total_rows = 0;
+  size_t max_rel = 0;
+  for (size_t idx : tile_ids) {
+    const size_t rows = relation_rows(relations[idx]);
+    total_rows += rows;
+    max_rel = std::max(max_rel, rows);
+  }
+  result.total_read_rows = total_rows;
+  GroupReason direct_reason = GroupReason::KvDirectSingle;
+  bool shared = false;
+  if (tile_ids.size() <= 1) {
+    direct_reason = GroupReason::KvDirectSingle;
+  } else if (!key.kv.associative) {
+    direct_reason = GroupReason::KvFallbackNonAssociative;
+  } else if (!key.kv.deterministic) {
+    direct_reason = GroupReason::KvFallbackNonDeterministic;
+  } else if (estimate_shared_bytes(union_rows, total_rows, max_rel, key.kv) >
+             options.shared_budget) {
+    direct_reason = GroupReason::KvFallbackBudget;
+  } else if (total_rows == union_rows.size() ||
+             static_cast<double>(total_rows - union_rows.size()) /
+                     static_cast<double>(total_rows) < options.min_overlap) {
+    direct_reason = GroupReason::KvFallbackLowOverlap;
+  } else {
+    shared = true;
+  }
+  Options serial_opt = options;
+  serial_opt.pool = nullptr;
+  if (shared) {
+    result.groups.push_back(build_shared_kv_group(
+        key, relations, tile_ids, union_rows, GroupReason::KvTiledUnion, serial_opt));
+    result.tiled_groups = 1;
+    result.total_read_rows = union_rows.size();
+  } else {
+    result.groups = build_direct_kv_groups(key, relations, tile_ids, direct_reason, serial_opt);
+    result.direct_groups = result.groups.size();
+    result.direct_rows = total_rows;
+    result.total_read_rows = total_rows;
+    switch (direct_reason) {
+      case GroupReason::KvFallbackSmall: result.fallback_small = 1; break;
+      case GroupReason::KvFallbackBudget: result.fallback_budget = 1; break;
+      case GroupReason::KvFallbackLowOverlap: result.fallback_low_overlap = 1; break;
+      case GroupReason::KvFallbackNonAssociative: result.fallback_non_associative = 1; break;
+      case GroupReason::KvFallbackNonDeterministic: result.fallback_non_deterministic = 1; break;
+      default: break;
+    }
+  }
+  return result;
 }
 
 struct KVState {
@@ -1255,10 +1552,22 @@ inline DecisionPlan decide(const std::vector<Relation>& relations, const Options
     out.stats.estimated_work_units = choice.work_units;
     out.stats.cost_serial_ns = choice.serial_ns;
     out.stats.cost_parallel_ns = choice.parallel_ns;
+    switch (options.kv_strategy) {
+      case KvStrategy::SharedUnion: out.stats.kv_strategy_reason = "kv_shared_union"; break;
+      case KvStrategy::TiledUnion: out.stats.kv_strategy_reason = "kv_tiled_union"; break;
+      case KvStrategy::Direct: out.stats.kv_strategy_reason = "kv_direct"; break;
+      default: out.stats.kv_strategy_reason = "kv_auto"; break;
+    }
     return out;
   }
   DecisionPlan plan;
   plan.stats.relations = n;
+  switch (options.kv_strategy) {
+    case KvStrategy::SharedUnion: plan.stats.kv_strategy_reason = "kv_shared_union"; break;
+    case KvStrategy::TiledUnion: plan.stats.kv_strategy_reason = "kv_tiled_union"; break;
+    case KvStrategy::Direct: plan.stats.kv_strategy_reason = "kv_direct"; break;
+    default: plan.stats.kv_strategy_reason = "kv_auto"; break;
+  }
   detail::IdIndex id_index;
   id_index.build(relations);
   const std::vector<int64_t> stage = detail::stages(relations, id_index);
@@ -1415,6 +1724,90 @@ inline DecisionPlan decide(const std::vector<Relation>& relations, const Options
     key.op = entry.key.op;
     key.kv = entry.key.kv;
     const auto& ids = entry.ids;
+    if (options.kv_strategy == KvStrategy::Direct) {
+      auto groups = detail::build_direct_kv_groups(
+          key, relations, ids, GroupReason::KvDirectForced, options);
+      for (auto& g : groups) {
+        ++plan.stats.kv_direct_groups;
+        plan.stats.kv_direct_rows += g.rows;
+        plan.groups.push_back(std::move(g));
+      }
+      continue;
+    }
+    if (options.kv_strategy == KvStrategy::SharedUnion) {
+      const auto union_rows = detail::union_kv_relations(relations, ids, options, key.kv.rows);
+      size_t total_rows = 0;
+      size_t max_rel = 0;
+      for (size_t idx : ids) {
+        const size_t rows = detail::relation_rows(relations[idx]);
+        total_rows += rows;
+        max_rel = std::max(max_rel, rows);
+      }
+      GroupReason direct_reason = GroupReason::KvDirectSingle;
+      bool shared = false;
+      if (ids.size() <= 1) {
+        direct_reason = GroupReason::KvDirectSingle;
+      } else if (!key.kv.associative) {
+        direct_reason = GroupReason::KvFallbackNonAssociative;
+      } else if (!key.kv.deterministic) {
+        direct_reason = GroupReason::KvFallbackNonDeterministic;
+      } else if (detail::estimate_shared_bytes(union_rows, total_rows, max_rel, key.kv) >
+                 options.shared_budget) {
+        direct_reason = GroupReason::KvFallbackBudget;
+      } else if (total_rows >= union_rows.size() &&
+                 (total_rows == union_rows.size() ||
+                  static_cast<double>(total_rows - union_rows.size()) /
+                          static_cast<double>(total_rows) < options.min_overlap)) {
+        direct_reason = GroupReason::KvFallbackLowOverlap;
+      } else {
+        shared = true;
+      }
+      if (shared) {
+        auto g = detail::build_shared_kv_group(key, relations, ids, union_rows,
+                                               GroupReason::KvSharedUnion, options);
+        ++plan.stats.kv_shared_groups;
+        plan.stats.kv_shared_rows += g.read_rows;
+        plan.groups.push_back(std::move(g));
+      } else {
+        if (options.collect_diagnostics) detail::count_kv_fallback(plan.stats, direct_reason);
+        auto groups = detail::build_direct_kv_groups(key, relations, ids, direct_reason, options);
+        for (auto& g : groups) {
+          ++plan.stats.kv_direct_groups;
+          plan.stats.kv_direct_rows += g.rows;
+          plan.groups.push_back(std::move(g));
+        }
+      }
+      continue;
+    }
+    if (options.kv_strategy == KvStrategy::TiledUnion) {
+      const auto tiles = detail::partition_kv_tiles(relations, ids, options);
+      std::vector<detail::TileBuildResult> results(tiles.size());
+      const bool parallel_tiles =
+          options.workers > 1 && options.pool && tiles.size() > 1;
+      if (parallel_tiles) {
+        options.pool->reset_usage();
+        options.pool->run(tiles.size(), [&](size_t ti) {
+          results[ti] = detail::build_tiled_result(key, relations, tiles[ti], options);
+        });
+      } else {
+        for (size_t ti = 0; ti < tiles.size(); ++ti)
+          results[ti] = detail::build_tiled_result(key, relations, tiles[ti], options);
+      }
+      for (auto& r : results) {
+        plan.stats.kv_tiled_groups += r.tiled_groups;
+        plan.stats.kv_direct_groups += r.direct_groups;
+        plan.stats.kv_direct_rows += r.direct_rows;
+        if (options.collect_diagnostics) {
+          plan.stats.fallback_small += r.fallback_small;
+          plan.stats.fallback_budget += r.fallback_budget;
+          plan.stats.fallback_low_overlap += r.fallback_low_overlap;
+          plan.stats.fallback_non_associative += r.fallback_non_associative;
+          plan.stats.fallback_non_deterministic += r.fallback_non_deterministic;
+        }
+        for (auto& g : r.groups) plan.groups.push_back(std::move(g));
+      }
+      continue;
+    }
     std::vector<detail::KVState> buckets;
     constexpr int64_t dense_owner_limit = 1 << 20;
     const bool use_dense_owner = key.kv.rows > 0 && key.kv.rows <= dense_owner_limit;
@@ -1568,38 +1961,8 @@ inline DecisionPlan decide(const std::vector<Relation>& relations, const Options
         shared = true;
       }
       if (shared) {
-        GroupDecision g;
-        g.key = key;
-        if (options.collect_diagnostics) g.reason = GroupReason::KvSharedUnion;
-        g.kv_shared = true;
-        g.kv_rows = b.union_rows;
-        g.rows = total_rows;
-        g.read_rows = union_rows;
-        g.inverse.resize(total_rows);
-        g.members.reserve(b.relation_indexes.size());
-        size_t offset = 0;
-        for (size_t idx : b.relation_indexes) {
-          const auto& r = relations[idx];
-          const size_t len = detail::relation_rows(r);
-          MemberDecision m;
-          m.relation_id = r.id;
-          m.start = 0;
-          m.length = len;
-          m.group_offset = offset;
-          m.inverse_offset = offset;
-          if (len == g.kv_rows.size()) {
-            for (size_t j = 0; j < len; ++j) g.inverse[offset + j] = j;
-          } else {
-            for (size_t j = 0; j < len; ++j) {
-              auto it = std::lower_bound(g.kv_rows.begin(), g.kv_rows.end(), r.indices[j]);
-              if (it == g.kv_rows.end() || *it != r.indices[j])
-                throw std::logic_error("kv union missing relation index");
-              g.inverse[offset + j] = static_cast<size_t>(it - g.kv_rows.begin());
-            }
-          }
-          g.members.push_back(m);
-          offset += len;
-        }
+        auto g = detail::build_shared_kv_group(key, relations, b.relation_indexes,
+                                               b.union_rows, GroupReason::KvSharedUnion, options);
         ++plan.stats.kv_shared_groups;
         plan.stats.kv_shared_rows += g.read_rows;
         plan.groups.push_back(std::move(g));
@@ -1702,7 +2065,8 @@ inline std::string explain_decision(const DecisionPlan& plan) {
      << " tasks=" << s.tasks << " load_imbalance=" << s.load_imbalance << "\n";
   os << "weights views=" << s.weight_views << " storages=" << s.weight_storages
      << " reuses=" << s.weight_reuses << " merged_groups=" << s.merged_groups
-     << " kv_shared=" << s.kv_shared_groups << " kv_direct=" << s.kv_direct_groups << "\n";
+     << " kv_shared=" << s.kv_shared_groups << " kv_tiled=" << s.kv_tiled_groups
+     << " kv_direct=" << s.kv_direct_groups << "\n";
   os << "fallbacks small=" << s.fallback_small << " budget=" << s.fallback_budget
      << " low_overlap=" << s.fallback_low_overlap
      << " non_associative=" << s.fallback_non_associative
@@ -1747,6 +2111,7 @@ inline bool decision_plan_equivalent(const DecisionPlan& a, const DecisionPlan& 
       sa.dense_groups != sb.dense_groups ||
       sa.kv_shared_groups != sb.kv_shared_groups ||
       sa.kv_direct_groups != sb.kv_direct_groups ||
+      sa.kv_tiled_groups != sb.kv_tiled_groups ||
       sa.kv_direct_rows != sb.kv_direct_rows ||
       sa.kv_shared_rows != sb.kv_shared_rows ||
       sa.kv_output_rows != sb.kv_output_rows ||
@@ -2076,6 +2441,7 @@ inline DecisionDiagnostics diagnose_decision(const std::vector<Relation>& relati
     p.kv_relations = kv_relations;
     p.kv_shared_groups = plan.stats.kv_shared_groups;
     p.kv_direct_groups = plan.stats.kv_direct_groups;
+    p.kv_tiled_groups = plan.stats.kv_tiled_groups;
     p.fallback_small = plan.stats.fallback_small;
     p.fallback_budget = plan.stats.fallback_budget;
     p.fallback_low_overlap = plan.stats.fallback_low_overlap;

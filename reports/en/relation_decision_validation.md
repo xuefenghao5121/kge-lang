@@ -387,6 +387,39 @@ Real-NPU results:
 
 For 1M prepared, `prepare_ms=221.7ms` covers plan construction and workspace preallocation of the large output/packed/result buffers; the measured loop no longer pays that cost, and `host_pre_npu_ms=312.54ms` is dominated by packing.
 
+### 5.11 KV Decision Parallelization and Strategy Matrix
+
+Added a KV strategy matrix:
+
+- `--kv-strategy auto|shared|tiled|direct`
+  - `auto`: keep the original greedy bucketing with thresholds/budget/algebra checks;
+  - `shared`: explicit SharedUnion, ignores `min_kv_rows` but still enforces `associative && deterministic`, overlap, and budget;
+  - `tiled`: contiguous relation tiling by `--kv-tile-relations` / `--kv-tile-rows`, each tile independently shared/direct;
+  - `direct`: force per-relation direct;
+- Reports `kv_tiled_groups` and `kv_strategy_reason` (`kv_auto/kv_shared_union/kv_tiled_union/kv_direct`);
+- Parallelization:
+  - Tiles build union/inverse/members in parallel;
+  - SharedUnion/Direct union/inverse/member work is split into contiguous worker chunks (avoiding per-relation task overhead);
+  - Union fast paths: ordered disjoint ranges concatenate directly; large KV with enough index work uses a dense seen array; only sparse overlapping large-index cases use parallel merge;
+- `GroupReason` adds `kv_tiled_union` and `kv_direct_forced`.
+
+Real-NPU KV scan (512 relations × 256 indices, p50 us):
+
+| Scenario | Strategy | W1 | W4 | W8 | Groups | Read rows | Note |
+|---|---|---:|---:|---:|---:|---:|---|
+| identical | auto | 414.3 | 389.7 | 421.1 | 1 | 256 | keeps shared |
+| identical | shared_union | 288.8 | 284.3 | 303.4 | 1 | 256 | explicit shared |
+| identical | tiled_union | 642.8 | 286.9 | **265.0** | 16 | 4096 | 16 tiles, W8 2.43× |
+| identical | direct | 294.8 | **263.9** | 266.6 | 512 | 131072 | forced direct |
+| disjoint | auto | 1012.7 | 980.0 | 996.6 | 512 | 131072 | keeps fallback |
+| disjoint | shared_union | 336.5 | 283.7 | 293.1 | 512 | 131072 | low-overlap falls back direct |
+| disjoint | tiled_union | 314.2 | 281.2 | 276.2 | 512 | 131072 | tile low-overlap falls back direct |
+| disjoint | direct | 293.4 | 262.0 | 266.9 | 512 | 131072 | forced direct |
+
+- Identical TiledUnion W1→W8: **642.8→265.0us (2.43×)**; read rows grow 256→4096 (trade-off: extra groups/reads for parallelism and lower per-group inverse peak);
+- Disjoint scenarios correctly fall back to direct without erroneous sharing;
+- `--kv-strategy/--kv-tile-*` are wired into the runner decision path with strategy reason and tiled group count; dense handlers without KV relations also report the configured KV strategy reason.
+
 ## 6. Regression and Tests
 
 - `test_relation_plan`: mapping, corruption, and CPU expert output checks pass;

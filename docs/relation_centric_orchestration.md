@@ -79,6 +79,7 @@
 - 显式 pass 诊断：`diagnose_decision()` 拆出 validate/canonicalize/classify/weight/kv/schedule/physical/verify 8 个 pass；`--explain-json` 输出每 pass 耗时/计数与 per-group reason，热路径仍保持 fused 实现。
 - 成本模型与自动策略：`CostModel` 按关系工作量估算 serial/parallel 成本，自动选择策略并输出 `strategy_reason/cost_*`；支持 `--decision-strategy` 与 cost 参数标定；4096 自动串行回退，16384 W4 234.6us，65536 W8 710us。
 - 多条目 LRU 缓存与 prepared：`--plan-cache-entries/bytes` 支持 LRU 淘汰与字节预算，`--prepared` 预建计划并预分配 workspace；1M prepared `prepare_ms=221.7ms`，测量循环 `host_span=0.397ms`，校验/checksum 一致。
+- KV 决策并行化与策略矩阵：`--kv-strategy auto|shared|tiled|direct`、`--kv-tile-relations/rows`；tile/shared/direct 组构建并行，union 支持有序不相交拼接与 dense seen 优化；512×256 相同索引 TiledUnion W1→W8 642.8→265.0us（2.43×），不相交回退 direct。
 - 热路径诊断隔离：`collect_diagnostics` 默认关闭，仅 `--explain`/`--explain-json` 开启详细 reason/fallback/load_imbalance。
 
 注：同构 dense decode 已标记为回退 batching 场景（OneRec 上两级方案 286.9 vs batching 283.4 tok/s），

@@ -370,6 +370,39 @@ sample_relations            = 64
 
 1M prepared 的 `prepare_ms=221.7ms` 包含规划构建与 workspace 预分配（output/packed/result 大缓冲），测量循环中不再承担该开销；`host_pre_npu_ms` 312.54ms 由 pack 主导。
 
+### 5.11 KV 决策并行化与策略矩阵
+
+新增 KV 策略矩阵：
+
+- `--kv-strategy auto|shared|tiled|direct`
+  - `auto`：保留原 greedy bucket + 阈值/预算/代数判断；
+  - `shared`：显式 SharedUnion，忽略 `min_kv_rows`，仍要求 `associative && deterministic`、overlap、预算；
+  - `tiled`：按 `--kv-tile-relations` / `--kv-tile-rows` 连续关系分块，每块独立 shared/direct；
+  - `direct`：强制逐关系 direct；
+- 输出 `kv_tiled_groups`、`kv_strategy_reason`（`kv_auto/kv_shared_union/kv_tiled_union/kv_direct`）；
+- 并行化：
+  - tile 之间并行构建 union/inverse/members；
+  - SharedUnion/Direct 的 union、inverse/member 按 worker 连续分块并行（避免每关系线程任务开销）；
+  - union 优化：有序不相交区间直接拼接；大 KV 且索引规模足够时用 dense seen 数组构造 union；稀疏重叠且大索引规模才走并行 merge；
+- `GroupReason` 增加 `kv_tiled_union`、`kv_direct_forced`。
+
+真实 NPU KV 扫描（512 关系，每关系 256 索引，p50 us）：
+
+| 场景 | 策略 | W1 | W4 | W8 | 组数 | 读取行 | 说明 |
+|---|---|---:|---:|---:|---:|---:|---|
+| identical | auto | 414.3 | 389.7 | 421.1 | 1 | 256 | 保持原共享 |
+| identical | shared_union | 288.8 | 284.3 | 303.4 | 1 | 256 | 显式共享 |
+| identical | tiled_union | 642.8 | 286.9 | **265.0** | 16 | 4096 | 16 tile，W8 2.43× |
+| identical | direct | 294.8 | **263.9** | 266.6 | 512 | 131072 | 强制 direct |
+| disjoint | auto | 1012.7 | 980.0 | 996.6 | 512 | 131072 | 保持原 fallback |
+| disjoint | shared_union | 336.5 | 283.7 | 293.1 | 512 | 131072 | 低重叠回退 direct |
+| disjoint | tiled_union | 314.2 | 281.2 | 276.2 | 512 | 131072 | tile 低重叠回退 direct |
+| disjoint | direct | 293.4 | 262.0 | 266.9 | 512 | 131072 | 强制 direct |
+
+- TiledUnion 相同索引下 W1→W8：**642.8→265.0us（2.43×）**；read_rows 从 256 增至 4096（代价是分组/读取略增，但换并行与更低单组 inverse 峰值）；
+- 不相交场景各显式策略能正确回退 direct，不错误共享；
+- `--kv-strategy/--kv-tile-*` 已接入 runner decision 路径并输出策略原因与 tiled 组数；没有 KV 关系的 dense handler 也正确输出 kv strategy reason。
+
 ## 6. 回归与测试
 
 - `test_relation_plan`：mapping、corruption、CPU expert outputs 通过；

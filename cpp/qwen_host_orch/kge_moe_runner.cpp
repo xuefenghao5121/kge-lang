@@ -636,6 +636,14 @@ inline const char* reference_mode_name(ReferenceCheckMode m) {
   return "off";
 }
 
+inline kge::decision::KvStrategy parse_kv_strategy(const std::string& s) {
+  if (s == "auto") return kge::decision::KvStrategy::Auto;
+  if (s == "shared") return kge::decision::KvStrategy::SharedUnion;
+  if (s == "tiled") return kge::decision::KvStrategy::TiledUnion;
+  if (s == "direct") return kge::decision::KvStrategy::Direct;
+  throw std::invalid_argument("--kv-strategy must be auto|shared|tiled|direct");
+}
+
 inline kge::decision::Strategy parse_decision_strategy(const std::string& s) {
   if (s == "auto") return kge::decision::Strategy::Auto;
   if (s == "serial") return kge::decision::Strategy::Serial;
@@ -1008,6 +1016,9 @@ kge::cache::PlanCacheKey make_decision_cache_key(const WorkloadData& w, i64 row_
   uint64_t overlap_bits = 0;
   std::memcpy(&overlap_bits, &opt.min_overlap, sizeof(overlap_bits));
   kge::cache::hash_mix(h, overlap_bits);
+  kge::cache::hash_mix(h, static_cast<uint64_t>(opt.kv_strategy));
+  kge::cache::hash_mix(h, static_cast<uint64_t>(opt.kv_tile_relations));
+  kge::cache::hash_mix(h, static_cast<uint64_t>(opt.kv_tile_rows));
   key.config_hash = h;
   return key;
 }
@@ -1034,12 +1045,17 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
                  const std::string& explain_json_path,
                  kge::decision::Strategy decision_strategy,
                  const kge::decision::CostModel& cost_model, bool prepared,
-                 int cache_entries, size_t cache_bytes) {
+                 int cache_entries, size_t cache_bytes,
+                 kge::decision::KvStrategy kv_strategy, size_t kv_tile_relations,
+                 size_t kv_tile_rows) {
   kge::decision::Options opt;
   opt.row_limit = static_cast<size_t>(row_limit);
   opt.workers = planner_threads;
   opt.strategy = decision_strategy;
   opt.cost_model = cost_model;
+  opt.kv_strategy = kv_strategy;
+  opt.kv_tile_relations = kv_tile_relations;
+  opt.kv_tile_rows = kv_tile_rows;
   opt.collect_diagnostics = explain || !explain_json_path.empty();
   std::unique_ptr<kge::moe::ThreadPool> planner_pool;
   if (planner_threads > 1) {
@@ -1085,6 +1101,8 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
     size_t decision_workers = 0, decision_tasks = 0;
     i64 decision_classify_ns = 0, decision_group_ns = 0;
     size_t decision_merged = 0, decision_kv_shared = 0, decision_kv_direct = 0;
+    size_t decision_kv_tiled = 0;
+    const char* decision_kv_strategy_reason = "kv_auto";
     size_t decision_fb_small = 0, decision_fb_budget = 0, decision_fb_low_overlap = 0;
     size_t decision_fb_non_assoc = 0, decision_fb_non_det = 0, decision_imbalance = 0;
     size_t cache_hits = 0, cache_misses = 0, cache_invalidations = 0;
@@ -1183,6 +1201,8 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
       decision_merged += dplan.stats.merged_groups;
       decision_kv_shared += dplan.stats.kv_shared_groups;
       decision_kv_direct += dplan.stats.kv_direct_groups;
+      decision_kv_tiled += dplan.stats.kv_tiled_groups;
+      decision_kv_strategy_reason = dplan.stats.kv_strategy_reason;
       decision_fb_small += dplan.stats.fallback_small;
       decision_fb_budget += dplan.stats.fallback_budget;
       decision_fb_low_overlap += dplan.stats.fallback_low_overlap;
@@ -1237,6 +1257,8 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
         << ",\"decision_merged_groups\":" << decision_merged
         << ",\"decision_kv_shared_groups\":" << decision_kv_shared
         << ",\"decision_kv_direct_groups\":" << decision_kv_direct
+        << ",\"decision_kv_tiled_groups\":" << decision_kv_tiled
+        << ",\"decision_kv_strategy_reason\":\"" << decision_kv_strategy_reason << "\""
         << ",\"decision_fallback_small\":" << decision_fb_small
         << ",\"decision_fallback_budget\":" << decision_fb_budget
         << ",\"decision_fallback_low_overlap\":" << decision_fb_low_overlap
@@ -1329,6 +1351,10 @@ int main(int argc, char** argv) {
   std::string decision_strategy_str = "auto";
   std::string explain_json_path;
   kge::decision::CostModel cost_model;
+  std::string kv_strategy_str = "auto";
+  size_t kv_tile_relations = 32;
+  size_t kv_tile_rows = 0;
+  bool kv_flags_set = false;
   i64 validate_rows = 0, row_limit = 0, min_tokens = 0;
   std::string policy = "serial";
   double tol = 0.05;
@@ -1371,13 +1397,18 @@ int main(int argc, char** argv) {
     else if (a == "--cost-parallel-fixed-us") cost_model.parallel_fixed_ns = std::atof(need("--cost-parallel-fixed-us")) * 1000.0;
     else if (a == "--cost-parallel-serial-fraction") cost_model.parallel_serial_fraction = std::atof(need("--cost-parallel-serial-fraction"));
     else if (a == "--cost-parallel-gain-margin") cost_model.parallel_gain_margin = std::atof(need("--cost-parallel-gain-margin"));
+    else if (a == "--kv-strategy") { kv_strategy_str = need("--kv-strategy"); kv_flags_set = true; }
+    else if (a == "--kv-tile-relations") { kv_tile_relations = std::stoull(need("--kv-tile-relations")); kv_flags_set = true; }
+    else if (a == "--kv-tile-rows") { kv_tile_rows = std::stoull(need("--kv-tile-rows")); kv_flags_set = true; }
     else { std::cerr << "unknown arg " << a << "\n"; return 2; }
   }
   ReferenceCheckMode ref_mode = ReferenceCheckMode::Off;
   kge::decision::Strategy decision_strategy = kge::decision::Strategy::Auto;
+  kge::decision::KvStrategy kv_strategy = kge::decision::KvStrategy::Auto;
   try {
     ref_mode = parse_reference_mode(ref_mode_str);
     decision_strategy = parse_decision_strategy(decision_strategy_str);
+    kv_strategy = parse_kv_strategy(kv_strategy_str);
   } catch (const std::exception& e) {
     std::cerr << e.what() << "\n";
     return 2;
@@ -1439,13 +1470,20 @@ int main(int argc, char** argv) {
       aclFinalize();
       return 2;
     }
+    if (kv_flags_set && !use_decision) {
+      std::cerr << "--kv-strategy/--kv-tile-* require relation_exec --planner decision\n";
+      cleanup(ctx);
+      aclFinalize();
+      return 2;
+    }
     init_ctx(w, ctx, padded, online, row_limit, use_decision);
     if (online) {
       int status = use_decision
                        ? run_decision(w, ctx, mode, row_limit, repeat, iters, tol, json_out,
                                       planner_threads, explain, plan_cache, ref_mode,
                                       explain_json_path, decision_strategy, cost_model, prepared,
-                                      cache_entries, cache_bytes)
+                                      cache_entries, cache_bytes, kv_strategy, kv_tile_relations,
+                                      kv_tile_rows)
                        : run_online(w, ctx, mode, row_limit, repeat, iters, tol, json_out, policy,
                                     planner_threads, min_tokens, plan_cache, ref_mode, prepared,
                                     cache_entries, cache_bytes);
