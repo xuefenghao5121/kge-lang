@@ -229,6 +229,8 @@ class PlanCache {
     const Value* value = nullptr;
     bool hit = false;
     bool invalidated = false;
+    bool has_superseded = false;
+    Value superseded_value{};
   };
 
   explicit PlanCache(bool enabled = true, size_t max_entries = 8,
@@ -254,6 +256,10 @@ class PlanCache {
     bool invalidated = false;
     for (auto eit = entries_.begin(); eit != entries_.end();) {
       if (snapshot_supersedes(eit->key, key)) {
+        if (!result.has_superseded) {
+          result.superseded_value = eit->value;
+          result.has_superseded = true;
+        }
         bytes_ -= eit->bytes;
         index_.erase(eit->key);
         eit = entries_.erase(eit);

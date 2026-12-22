@@ -1051,6 +1051,7 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
     i64 plan_ns = 0, h2d_ns = 0, d2h_ns = 0, launch_ns = 0, sync_ns = 0, wall_ns = 0;
     i64 cache_lookup_ns = 0;
     size_t cache_hits = 0, cache_misses = 0, cache_invalidations = 0;
+    size_t incremental_reused_groups = 0, incremental_new_groups = 0;
     size_t ref_checks = 0;
     i64 ref_ns = 0;
     size_t relations = 0;
@@ -1286,6 +1287,8 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
         << ",\"plan_cache_hits\":" << cache_hits
         << ",\"plan_cache_misses\":" << cache_misses
         << ",\"plan_cache_invalidations\":" << cache_invalidations
+        << ",\"incremental_reused_groups\":" << incremental_reused_groups
+        << ",\"incremental_new_groups\":" << incremental_new_groups
         << ",\"plan_cache_total_hits\":" << cache.stats().hits
         << ",\"plan_cache_total_misses\":" << cache.stats().misses
         << ",\"plan_cache_total_invalidations\":" << cache.stats().invalidations
@@ -1584,6 +1587,7 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
     size_t decision_fb_small = 0, decision_fb_budget = 0, decision_fb_low_overlap = 0;
     size_t decision_fb_non_assoc = 0, decision_fb_non_det = 0, decision_imbalance = 0;
     size_t cache_hits = 0, cache_misses = 0, cache_invalidations = 0;
+    size_t incremental_reused_groups = 0, incremental_new_groups = 0;
     i64 cache_lookup_ns = 0;
     size_t ref_checks = 0;
     i64 ref_ns = 0;
@@ -1702,6 +1706,15 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
         }
         local_hold.execution =
             to_execution_plan(local_hold.decision, local_hold.workload, w.E);
+        if (cache_enabled && lookup.invalidated && lookup.has_superseded &&
+            !lookup.superseded_value.execution.groups.empty()) {
+          kge::moe::IncrementalGroupCache inc;
+          kge::moe::IncrementalGroupCache::Stats ist;
+          local_hold.execution = inc.reuse_with_previous(
+              local_hold.execution, lookup.superseded_value.execution, &ist);
+          incremental_reused_groups += ist.reused_groups;
+          incremental_new_groups += ist.new_groups;
+        }
         const auto t_group = now_ns();
         select_ns += t_select - t_select0;
         decide_ns += t_decide - t_select;
@@ -1879,6 +1892,8 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
         << ",\"plan_cache_hits\":" << cache_hits
         << ",\"plan_cache_misses\":" << cache_misses
         << ",\"plan_cache_invalidations\":" << cache_invalidations
+        << ",\"incremental_reused_groups\":" << incremental_reused_groups
+        << ",\"incremental_new_groups\":" << incremental_new_groups
         << ",\"plan_cache_total_hits\":" << cache.stats().hits
         << ",\"plan_cache_total_misses\":" << cache.stats().misses
         << ",\"plan_cache_total_invalidations\":" << cache.stats().invalidations
@@ -2133,6 +2148,8 @@ int run_moe_fp32_aclnn(ModeCtx& ctx, const WorkloadData& w, i64 row_limit,
     << ",\"scatter_ms\":" << scatter_ns / 1e6 / iters
     << ",\"e2e_ms\":" << e2e_ns / 1e6
     << ",\"e2e_ms_per_iter\":" << e2e_ns / 1e6 / iters
+    << ",\"rewrite_verified\":" << (ep.rewrite_verified ? 1 : 0)
+    << ",\"rewrite_groups_before\":" << (ep.groups.size())
     << ",\"groups\":" << ep.groups.size()
     << ",\"validation_total\":" << w.total
     << ",\"validation_ok\":" << valid

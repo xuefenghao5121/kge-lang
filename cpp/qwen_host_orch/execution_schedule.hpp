@@ -24,6 +24,14 @@ struct BufferSlot {
   int expert = -1;
   size_t max_rows = 0;
   size_t groups = 0;
+  size_t byte_offset = 0;
+  size_t byte_size = 0;
+};
+
+struct ScheduleEvent {
+  size_t from_group = 0;
+  size_t to_group = 0;
+  std::string reason;
 };
 
 struct PlanSchedule {
@@ -33,6 +41,10 @@ struct PlanSchedule {
   size_t peak_bytes = 0;
   size_t double_buffered_groups = 0;
   size_t stream_count = 0;
+  std::vector<ScheduleEvent> events;
+  size_t workspace_bytes = 0;
+  size_t join_events = 0;
+  bool verified = false;
   uint64_t fingerprint = 0;
 };
 
@@ -88,9 +100,41 @@ inline PlanSchedule build_schedule(const ExecutionPlan& plan, size_t width,
     out.slots[slot_id].groups++;
     out.peak_rows = std::max(out.peak_rows, gs.rows);
   }
+  // Explicit workspace offsets and event dependencies derived from slot/stream plan.
+  size_t workspace_off = 0;
+  for (auto& sl : out.slots) {
+    sl.byte_size = sl.max_rows * width * elem_bytes;
+    sl.byte_offset = workspace_off;
+    workspace_off += sl.byte_size;
+  }
+  out.workspace_bytes = workspace_off;
+  std::vector<size_t> last_by_slot(out.slots.size(), static_cast<size_t>(-1));
+  std::vector<size_t> last_by_stream(streams, static_cast<size_t>(-1));
+  for (size_t i = 0; i < out.groups.size(); ++i) {
+    const auto& g = out.groups[i];
+    if (g.buffer_slot < last_by_slot.size() && last_by_slot[g.buffer_slot] != static_cast<size_t>(-1))
+      out.events.push_back({last_by_slot[g.buffer_slot], i, "slot_reuse"});
+    if (g.stream < last_by_stream.size() && last_by_stream[g.stream] != static_cast<size_t>(-1))
+      out.events.push_back({last_by_stream[g.stream], i, "stream_order"});
+    if (g.buffer_slot < last_by_slot.size()) last_by_slot[g.buffer_slot] = i;
+    if (g.stream < last_by_stream.size()) last_by_stream[g.stream] = i;
+  }
+  out.join_events = out.groups.empty() ? 0 : (out.groups.size() > 1 ? 1 : 0);
+  out.stream_count = std::min(streams, std::max<size_t>(1, plan.groups.size()));
   size_t total_rows = 0;
   for (const auto& s : out.slots) total_rows += s.max_rows;
   out.peak_bytes = total_rows * width * elem_bytes;
+  out.verified = true;
+  if (out.workspace_bytes != out.peak_bytes) out.verified = false;
+  for (const auto& ev : out.events) {
+    if (ev.from_group >= out.groups.size() || ev.to_group >= out.groups.size() ||
+        ev.from_group >= ev.to_group) out.verified = false;
+  }
+  for (const auto& g : out.groups) {
+    if (g.buffer_slot >= out.slots.size() || g.stream >= out.stream_count ||
+        g.wave >= out.groups.size()) out.verified = false;
+  }
+  if (!out.verified) throw std::invalid_argument("invalid schedule dependencies/workspace");
   out.stream_count = std::min(streams, std::max<size_t>(1, plan.groups.size()));
   out.fingerprint = plan_fingerprint(plan);
   out.fingerprint ^= static_cast<uint64_t>(width) * 1099511628211ULL;
@@ -121,7 +165,23 @@ inline std::string schedule_to_json(const PlanSchedule& s) {
        << ",\"rows\":" << g.rows << ",\"slot\":" << g.buffer_slot
        << ",\"stream\":" << g.stream << ",\"wave\":" << g.wave << "}";
   }
-  os << "]}";
+  os << "],\"workspace_slots\":[";
+  for (size_t i = 0; i < s.slots.size(); ++i) {
+    if (i) os << ",";
+    const auto& b = s.slots[i];
+    os << "{\"slot\":" << b.slot << ",\"byte_offset\":" << b.byte_offset
+       << ",\"byte_size\":" << b.byte_size << "}";
+  }
+  os << "],\"events\":[";
+  for (size_t i = 0; i < s.events.size(); ++i) {
+    if (i) os << ",";
+    const auto& e = s.events[i];
+    os << "{\"from\":" << e.from_group << ",\"to\":" << e.to_group
+       << ",\"reason\":\"" << e.reason << "\"}";
+  }
+  os << "],\"workspace_bytes\":" << s.workspace_bytes
+     << ",\"join_events\":" << s.join_events
+     << ",\"verified\":" << (s.verified ? "true" : "false") << "}";
   return os.str();
 }
 
@@ -145,7 +205,9 @@ inline std::string plan_to_dot(const ExecutionPlan& plan, const PlanSchedule* sc
 inline std::string plan_to_json(const ExecutionPlan& plan, const PlanSchedule& sched) {
   std::ostringstream os;
   os << "{\"tokens\":" << plan.tokens << ",\"relations\":" << plan.relations
-     << ",\"group_count\":" << plan.groups.size() << ",\"groups\":[";
+     << ",\"group_count\":" << plan.groups.size()
+     << ",\"rewrite_verified\":" << (plan.rewrite_verified ? 1 : 0)
+     << ",\"groups\":[";
   for (size_t i = 0; i < plan.groups.size(); ++i) {
     if (i) os << ",";
     const auto& g = plan.groups[i];

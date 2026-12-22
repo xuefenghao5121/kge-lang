@@ -35,6 +35,7 @@ struct ExecutionPlan {
   size_t tokens;
   std::vector<Group> groups;
   size_t relations = 0;  // zero for the ordinary grouped baseline
+  bool rewrite_verified = false;
 };
 
 inline int64_t clock_ns() {

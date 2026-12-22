@@ -14,6 +14,7 @@ struct RewriteOptions {
   bool canonicalize = true;
   bool fuse_same_expert = true;
   bool sort_groups_by_expert = true;
+  bool verify = true;
 };
 
 struct RewriteStats {
@@ -22,6 +23,9 @@ struct RewriteStats {
   size_t groups_fused = 0;
   size_t canonicalized_groups = 0;
   size_t shared_weight_groups = 0;
+  size_t rows_before = 0;
+  size_t rows_after = 0;
+  bool verified = false;
   std::vector<std::string> passes;
 };
 
@@ -62,17 +66,53 @@ class IncrementalGroupCache {
     if (out) *out = st;
     return next;
   }
+  ExecutionPlan reuse_with_previous(const ExecutionPlan& plan, const ExecutionPlan& previous,
+                                     Stats* out = nullptr) {
+    cache_.clear();
+    for (const auto& g : previous.groups) cache_.emplace(group_content_fingerprint(g), g);
+    return reuse(plan, out);
+  }
   void clear() { cache_.clear(); }
   size_t entries() const { return cache_.size(); }
  private:
   std::unordered_map<uint64_t, Group> cache_;
 };
 
+inline bool verify_execution_plan_rewrite(const ExecutionPlan& before,
+                                         const ExecutionPlan& after) {
+  if (before.tokens != after.tokens || before.relations != after.relations) return false;
+  size_t rows_before = 0, rows_after = 0;
+  std::map<int, size_t> expert_rows_before, expert_rows_after;
+  std::vector<size_t> writes_before, writes_after;
+  for (const auto& g : before.groups) {
+    if (g.reads.size() != g.writes.size()) return false;
+    rows_before += g.reads.size(); expert_rows_before[g.expert] += g.reads.size();
+    writes_before.insert(writes_before.end(), g.writes.begin(), g.writes.end());
+    for (const auto& m : g.members)
+      if (m.length > g.reads.size() || m.start > g.reads.size() - m.length) return false;
+  }
+  for (const auto& g : after.groups) {
+    if (g.reads.size() != g.writes.size()) return false;
+    rows_after += g.reads.size(); expert_rows_after[g.expert] += g.reads.size();
+    writes_after.insert(writes_after.end(), g.writes.begin(), g.writes.end());
+    for (const auto& m : g.members)
+      if (m.length > g.reads.size() || m.start > g.reads.size() - m.length) return false;
+    if (g.members.empty())
+      for (size_t i = 1; i < g.reads.size(); ++i)
+        if (g.reads[i] < g.reads[i - 1]) return false;
+  }
+  if (rows_before != rows_after || expert_rows_before != expert_rows_after) return false;
+  std::sort(writes_before.begin(), writes_before.end());
+  std::sort(writes_after.begin(), writes_after.end());
+  return writes_before == writes_after;
+}
+
 inline ExecutionPlan rewrite_execution_plan(const ExecutionPlan& in,
                                             const RewriteOptions& opt = {},
                                             RewriteStats* stats_out = nullptr) {
   RewriteStats st;
   st.groups_before = in.groups.size();
+  for (const auto& g : in.groups) st.rows_before += g.reads.size();
   ExecutionPlan out;
   out.tokens = in.tokens;
   out.relations = in.relations;
@@ -131,10 +171,31 @@ inline ExecutionPlan rewrite_execution_plan(const ExecutionPlan& in,
   } else {
     out.groups = std::move(canonical);
   }
+  // Canonicalize fused batches (members absent) so merged groups remain sorted.
+  for (auto& g : out.groups) {
+    if (g.members.empty() && g.reads.size() > 1) {
+      std::vector<std::pair<size_t, size_t>> rw;
+      rw.reserve(g.reads.size());
+      for (size_t i = 0; i < g.reads.size(); ++i) rw.emplace_back(g.reads[i], g.writes[i]);
+      if (!std::is_sorted(rw.begin(), rw.end())) {
+        std::sort(rw.begin(), rw.end());
+        for (size_t i = 0; i < rw.size(); ++i) { g.reads[i] = rw[i].first; g.writes[i] = rw[i].second; }
+        ++st.canonicalized_groups;
+      }
+    }
+  }
   if (opt.sort_groups_by_expert)
     std::sort(out.groups.begin(), out.groups.end(),
               [](const Group& a, const Group& b) { return a.expert < b.expert; });
   st.groups_after = out.groups.size();
+  for (const auto& g : out.groups) st.rows_after += g.reads.size();
+  if (opt.verify) {
+    if (!verify_execution_plan_rewrite(in, out))
+      throw std::invalid_argument("rewrite verification failed");
+    st.verified = true;
+    st.passes.push_back("verify");
+  }
+  out.rewrite_verified = st.verified;
   if (stats_out) *stats_out = st;
   return out;
 }
