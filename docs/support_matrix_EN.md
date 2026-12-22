@@ -12,7 +12,7 @@
 | KV device prepared binding | Supported | Supported | `BindingGuard`: snapshot/pointer/bytes/shape/op/config |
 | MoE Host plan cache / prepared workspace | Supported | Supported | `--plan-cache`, `--prepared` |
 | MoE device prepared binding | Supported | Supported | `kge_moe_runner --prepared`; `BindingGuard` over snapshot/pointer/rows/cols/mode/row_limit/plan fingerprint; `--invalidate-binding-at` |
-| Backend contract / GE adapter / artifact cache | Supported | Supported (GE FP32 plan adapter) | `backend.hpp` capability/fallback, ArtifactCache, differential check, `--backend`, `--dump-plan` |
+| Backend contract / GE adapter / artifact cache | Supported | Supported (MoE GE FP32 plan adapter; KV/Beam capability contract) | `backend.hpp` capability/fallback, ArtifactCache, differential check, `--backend`, `--dump-plan`, KV/Beam backend plan/dump/cache/budget |
 | Distributed halo / paged offload | Planned | Not supported | Host design direction only |
 | Autograd/VJP | Not supported | Not supported | Bidirectional MappingContract reserved |
 

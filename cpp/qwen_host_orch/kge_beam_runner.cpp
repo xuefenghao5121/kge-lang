@@ -1,6 +1,7 @@
 #include <acl/acl.h>
 #include <aclnn/acl_meta.h>
 #include "aclnn_matmul.h"
+#include "backend.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstring>
@@ -21,10 +22,15 @@ struct Work{int Q,H,V,S;std::vector<uint16_t> hid,w,ref;std::unordered_map<int,s
 static std::vector<uint16_t> rd16(const std::string&p,size_t n){std::ifstream f(p,std::ios::binary);if(!f)throw std::runtime_error("open "+p);std::vector<uint16_t>v(n);f.read((char*)v.data(),n*2);if(!f)throw std::runtime_error("read "+p);return v;}
 int main(int argc,char**argv){
   std::string dir="/mnt/workspace/models/onerec_beam_workload", mode="relation", out;
+  std::string backend_flag="auto", dump_backend_plan, artifact_cache_dir;
+  size_t backend_budget_bytes=0;
   int iters=4, threads=8, repeat=1;
   for(int i=1;i<argc;i++){std::string a=argv[i];auto nx=[&]()->const char*{if(i+1>=argc)std::exit(2);return argv[++i];};
     if(a=="--workload-dir")dir=nx(); else if(a=="--mode")mode=nx(); else if(a=="--iters")iters=atoi(nx());
-    else if(a=="--planner-threads")threads=atoi(nx()); else if(a=="--repeat")repeat=atoi(nx()); else if(a=="--json-out")out=nx();}
+    else if(a=="--planner-threads")threads=atoi(nx()); else if(a=="--repeat")repeat=atoi(nx()); else if(a=="--json-out")out=nx();
+    else if(a=="--backend")backend_flag=nx(); else if(a=="--dump-backend-plan")dump_backend_plan=nx();
+    else if(a=="--artifact-cache-dir")artifact_cache_dir=nx();
+    else if(a=="--backend-budget-bytes")backend_budget_bytes=std::stoull(nx());}
   try{
     aclInit(nullptr); aclrtSetDevice(0);
     Work w; w.Q=256; w.H=2048; w.V=176384; w.S=4;
@@ -37,6 +43,59 @@ int main(int argc,char**argv){
     std::ifstream bf(dir+"/branches.txt"); int q; 
     while(bf>>q>>p){Branch b;b.node=p;int v;std::string rest;std::getline(bf,rest);std::istringstream is(rest);while(is>>v)b.pref.push_back(v);w.br.push_back(b);}
     if((int)w.br.size()!=w.Q) throw std::runtime_error("branches count");
+    if (backend_flag != "auto" && backend_flag != "aclnn" && backend_flag != "ge")
+      throw std::invalid_argument("--backend must be auto|aclnn|ge");
+    kge::backend::Registry backend_registry;
+    kge::backend::Request breq;
+    breq.preferred = backend_flag == "aclnn" ? kge::backend::Kind::Aclnn : kge::backend::Kind::GE;
+    breq.op = "matmul"; breq.dtype = "bf16";
+    breq.rows = static_cast<size_t>(w.Q); breq.cols = static_cast<size_t>(w.H);
+    breq.needs_async = true; breq.wants_graph_cache = true;
+    auto bsel = backend_registry.select(breq, kge::backend::Kind::Aclnn);
+    if (!bsel.ok || (backend_flag == "ge" && bsel.chosen != kge::backend::Kind::GE))
+      throw std::runtime_error("backend capability error: " + bsel.reason);
+    const std::string backend_name = kge::backend::kind_name(bsel.chosen);
+    const std::string backend_reason = bsel.reason;
+    kge::backend::BackendPlan backend_plan;
+    backend_plan.backend = bsel.chosen; backend_plan.version = 1;
+    uint64_t plan_hash = 1469598103934665603ULL;
+    auto mixp = [&](uint64_t v) { plan_hash ^= v + 0x9e3779b97f4a7c15ULL + (plan_hash << 6) + (plan_hash >> 2); };
+    mixp(w.Q); mixp(w.H); mixp(w.V); mixp(w.br.size()); mixp(w.adj.size());
+    for (const auto& br : w.br) { mixp(br.pref.size()); for (int t : br.pref) mixp(static_cast<uint64_t>(t)); }
+    backend_plan.plan_fingerprint = plan_hash;
+    backend_plan.schedule_fingerprint = plan_hash ^ static_cast<uint64_t>(w.Q);
+    for (size_t bi = 0; bi < w.br.size(); ++bi) {
+      kge::backend::BackendPlanCommand c;
+      c.group_index = bi; c.slot = bi & 1; c.expert = -1; c.rows = 1; c.op = "beam_lm_head";
+      backend_plan.commands.push_back(c);
+    }
+    const std::string backend_plan_json = kge::backend::backend_plan_to_json(backend_plan);
+    bool backend_plan_cache_hit = false;
+    if (!artifact_cache_dir.empty()) {
+      kge::backend::ArtifactKey akey;
+      akey.backend = bsel.chosen; akey.route_version = 1; akey.kv_version = 1;
+      akey.plan_hash = plan_hash; akey.config_hash = plan_hash ^ static_cast<uint64_t>(w.Q);
+      akey.data_ptr = 0; akey.data_bytes = static_cast<uint64_t>(w.Q) * static_cast<uint64_t>(w.H) * 2;
+      akey.rows = static_cast<uint64_t>(w.Q); akey.cols = static_cast<uint64_t>(w.H);
+      kge::backend::DiskArtifactCache cache(artifact_cache_dir);
+      std::string cached;
+      if (cache.get(akey, cached)) backend_plan_cache_hit = true;
+      else cache.put(akey, backend_plan_json);
+    }
+    const size_t backend_artifact_bytes = backend_plan_json.size();
+    auto backend_budget = kge::backend::check_backend_budget(
+        backend_budget_bytes, backend_plan.commands.size() * sizeof(kge::backend::BackendPlanCommand),
+        backend_artifact_bytes);
+    if (!backend_budget.within_budget) throw std::runtime_error("backend artifact budget exceeded");
+    if (!dump_backend_plan.empty()) {
+      std::ofstream bf(dump_backend_plan);
+      if (!bf) throw std::runtime_error("cannot open backend plan path");
+      if (dump_backend_plan.size() >= 4 &&
+          dump_backend_plan.compare(dump_backend_plan.size() - 4, 4, ".dot") == 0)
+        bf << kge::backend::backend_plan_to_dot(backend_plan);
+      else
+        bf << backend_plan_json << "\n";
+    }
     aclrtStream stream; chk(aclrtCreateStream(&stream),"create stream");
     void *dh,*dw,*dout[2]; u64 ws0=0; aclTensor *th,*tw,*to[2]; aclOpExecutor* ex0=nullptr;
     chk(aclrtMalloc(&dh,w.hid.size()*2,ACL_MEM_MALLOC_HUGE_FIRST),"malloc h");
@@ -100,7 +159,12 @@ int main(int argc,char**argv){
       js<<"  {\"repeat\":"<<rep<<",\"mode\":\""<<mode<<"\",\"iters\":"<<iters<<",\"branches\":"<<w.Q
         <<",\"plan_total_ms\":"<<plan_tot<<",\"launch_total_ms\":"<<launch_tot
         <<",\"host_span_ms\":"<<host<<",\"sync_wait_ms\":"<<double(w1-w0)/1e6
-        <<",\"e2e_ms\":"<<e2e<<",\"max_abs_err\":"<<maxerr<<",\"bad\":"<<bad<<"}";
+        <<",\"e2e_ms\":"<<e2e<<",\"max_abs_err\":"<<maxerr<<",\"bad\":"<<bad
+        <<",\"backend\":\""<<backend_name<<"\",\"backend_reason\":\""<<backend_reason<<"\""
+        <<",\"backend_plan_commands\":"<<backend_plan.commands.size()
+        <<",\"backend_plan_cache_hit\":"<<(backend_plan_cache_hit?1:0)
+        <<",\"backend_budget_ok\":"<<(backend_budget.within_budget?1:0)
+        <<",\"backend_artifact_bytes\":"<<backend_artifact_bytes<<"}";
       if(rep+1<repeat)js<<",\n";
       std::cout<<"RUN rep="<<rep<<" mode="<<mode<<" iters="<<iters<<" host_span_ms="<<host
                <<" plan_total_ms="<<plan_tot<<" sync_ms="<<double(w1-w0)/1e6

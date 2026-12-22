@@ -5,6 +5,7 @@
 #include "aclnn_reduce_sum.h"
 #include "plan_cache.hpp"
 #include "relation_decision.hpp"
+#include "backend.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -301,6 +302,10 @@ struct OptionsArgs {
   int seed = 123;
   int invalidate_binding_at = -1;
   std::string json_out;
+  std::string backend = "auto";
+  std::string dump_backend_plan;
+  std::string artifact_cache_dir;
+  size_t backend_budget_bytes = 0;
 };
 
 OptionsArgs parse_args(int argc, char** argv) {
@@ -325,6 +330,10 @@ OptionsArgs parse_args(int argc, char** argv) {
     else if (k == "--seed") a.seed = std::stoi(need());
     else if (k == "--invalidate-binding-at") a.invalidate_binding_at = std::stoi(need());
     else if (k == "--json-out") a.json_out = need();
+    else if (k == "--backend") a.backend = need();
+    else if (k == "--dump-backend-plan") a.dump_backend_plan = need();
+    else if (k == "--artifact-cache-dir") a.artifact_cache_dir = need();
+    else if (k == "--backend-budget-bytes") a.backend_budget_bytes = std::stoull(need());
     else throw std::invalid_argument("unknown argument " + k);
   }
   if (a.workers <= 0 || a.relations == 0 || a.topk <= 0 || a.kv_len <= 0 ||
@@ -447,6 +456,65 @@ int main(int argc, char** argv) try {
   DecisionPlan plan = decide(relations, opt);
   const int64_t plan_ns = now_ns() - plan_t0;
   verify_plan(relations, plan, opt);
+  if (args.backend != "auto" && args.backend != "aclnn" && args.backend != "ge")
+    throw std::invalid_argument("--backend must be auto|aclnn|ge");
+  kge::backend::Registry backend_registry;
+  kge::backend::Request breq;
+  breq.preferred = args.backend == "aclnn" ? kge::backend::Kind::Aclnn : kge::backend::Kind::GE;
+  breq.op = is_max ? "amax" : "reduce_sum";
+  breq.dtype = "fp32";
+  breq.rows = static_cast<size_t>(args.kv_len);
+  breq.cols = static_cast<size_t>(args.width);
+  breq.needs_async = true;
+  breq.wants_graph_cache = true;
+  auto bsel = backend_registry.select(breq, kge::backend::Kind::Aclnn);
+  if (!bsel.ok || (args.backend == "ge" && bsel.chosen != kge::backend::Kind::GE))
+    throw std::runtime_error("backend capability error: " + bsel.reason);
+  const std::string backend_name = kge::backend::kind_name(bsel.chosen);
+  const std::string backend_reason = bsel.reason;
+  kge::backend::BackendPlan backend_plan;
+  backend_plan.backend = bsel.chosen;
+  backend_plan.version = 1;
+  uint64_t plan_hash = 1469598103934665603ULL;
+  auto mix = [&](uint64_t v) { plan_hash ^= v + 0x9e3779b97f4a7c15ULL + (plan_hash << 6) + (plan_hash >> 2); };
+  mix(plan.groups.size()); mix(plan.stats.relations); mix(args.relations); mix(args.kv_len); mix(args.width);
+  backend_plan.plan_fingerprint = plan_hash;
+  backend_plan.schedule_fingerprint = plan_hash ^ static_cast<uint64_t>(plan.groups.size());
+  for (size_t gi = 0; gi < plan.groups.size(); ++gi) {
+    const auto& g = plan.groups[gi];
+    kge::backend::BackendPlanCommand c;
+    c.group_index = gi; c.slot = gi & 1; c.expert = -1;
+    c.rows = g.read_rows ? g.read_rows : g.rows;
+    c.op = g.kv_shared ? "kv_shared_union" : "kv_direct";
+    backend_plan.commands.push_back(c);
+  }
+  const std::string backend_plan_json = kge::backend::backend_plan_to_json(backend_plan);
+  bool backend_plan_cache_hit = false;
+  if (!args.artifact_cache_dir.empty()) {
+    kge::backend::ArtifactKey akey;
+    akey.backend = bsel.chosen; akey.route_version = 1; akey.weight_version = 0; akey.kv_version = 1;
+    akey.plan_hash = plan_hash; akey.config_hash = plan_hash ^ static_cast<uint64_t>(args.workers);
+    akey.data_ptr = 0; akey.data_bytes = static_cast<uint64_t>(args.kv_len) * static_cast<uint64_t>(args.width) * sizeof(float);
+    akey.rows = static_cast<uint64_t>(args.kv_len); akey.cols = static_cast<uint64_t>(args.width);
+    kge::backend::DiskArtifactCache cache(args.artifact_cache_dir);
+    std::string cached;
+    if (cache.get(akey, cached)) backend_plan_cache_hit = true;
+    else cache.put(akey, backend_plan_json);
+  }
+  const size_t backend_artifact_bytes = backend_plan_json.size();
+  auto backend_budget = kge::backend::check_backend_budget(
+      args.backend_budget_bytes, plan.groups.size() * sizeof(kge::decision::GroupDecision),
+      backend_artifact_bytes);
+  if (!backend_budget.within_budget) throw std::runtime_error("backend artifact budget exceeded");
+  if (!args.dump_backend_plan.empty()) {
+    std::ofstream bf(args.dump_backend_plan);
+    if (!bf) throw std::runtime_error("cannot open backend plan path");
+    if (args.dump_backend_plan.size() >= 4 &&
+        args.dump_backend_plan.compare(args.dump_backend_plan.size() - 4, 4, ".dot") == 0)
+      bf << kge::backend::backend_plan_to_dot(backend_plan);
+    else
+      bf << backend_plan_json << "\n";
+  }
 
   const int64_t R = static_cast<int64_t>(args.relations);
   const int64_t F = args.width;
@@ -588,6 +656,12 @@ int main(int argc, char** argv) try {
        << ",\"kv_strategy_reason\":\"" << plan.stats.kv_strategy_reason << "\""
        << ",\"op\":\"" << args.op << "\""
        << ",\"binding_mode\":\"" << args.binding_mode << "\""
+       << ",\"backend\":\"" << backend_name << "\""
+       << ",\"backend_reason\":\"" << backend_reason << "\""
+       << ",\"backend_plan_commands\":" << backend_plan.commands.size()
+       << ",\"backend_plan_cache_hit\":" << (backend_plan_cache_hit ? 1 : 0)
+       << ",\"backend_budget_ok\":" << (backend_budget.within_budget ? 1 : 0)
+       << ",\"backend_artifact_bytes\":" << backend_artifact_bytes
        << ",\"workers\":" << args.workers
        << ",\"relations\":" << R
        << ",\"groups\":" << plan.groups.size()
