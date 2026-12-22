@@ -22,7 +22,7 @@ struct Work{int Q,H,V,S;std::vector<uint16_t> hid,w,ref;std::unordered_map<int,s
 static std::vector<uint16_t> rd16(const std::string&p,size_t n){std::ifstream f(p,std::ios::binary);if(!f)throw std::runtime_error("open "+p);std::vector<uint16_t>v(n);f.read((char*)v.data(),n*2);if(!f)throw std::runtime_error("read "+p);return v;}
 int main(int argc,char**argv){
   std::string dir="/mnt/workspace/models/onerec_beam_workload", mode="relation", out;
-  std::string backend_flag="auto", dump_backend_plan, artifact_cache_dir;
+  std::string backend_flag="auto", dump_backend_plan, artifact_cache_dir, precision="bf16";
   size_t backend_budget_bytes=0, backend_reuse_count=1; bool backend_warm_cache=false;
   int iters=4, threads=8, repeat=1;
   for(int i=1;i<argc;i++){std::string a=argv[i];auto nx=[&]()->const char*{if(i+1>=argc)std::exit(2);return argv[++i];};
@@ -32,7 +32,8 @@ int main(int argc,char**argv){
     else if(a=="--artifact-cache-dir")artifact_cache_dir=nx();
     else if(a=="--backend-budget-bytes")backend_budget_bytes=std::stoull(nx());
     else if(a=="--backend-reuse-count")backend_reuse_count=std::stoull(nx());
-    else if(a=="--backend-warm-cache")backend_warm_cache=true;}
+    else if(a=="--backend-warm-cache")backend_warm_cache=true;
+    else if(a=="--precision")precision=nx();}
   try{
     aclInit(nullptr); aclrtSetDevice(0);
     Work w; w.Q=256; w.H=2048; w.V=176384; w.S=4;
@@ -40,6 +41,13 @@ int main(int argc,char**argv){
     w.hid=rd16(dir+"/hidden.bin",size_t(w.Q)*w.H);
     w.w=rd16(dir+"/weight.bin",size_t(w.H)*w.V);
     w.ref=rd16(dir+"/ref.bin",size_t(w.S)*w.V);
+    const bool fp32 = (precision == "fp32");
+    if (precision != "bf16" && precision != "fp32") throw std::invalid_argument("--precision must be bf16|fp32");
+    auto to_f32 = [](const std::vector<uint16_t>& v){ std::vector<float> f; f.reserve(v.size()); for(auto b:v) f.push_back(bf2f(b)); return f; };
+    std::vector<float> hid_f, w_f, ref_f;
+    if (fp32) { hid_f=to_f32(w.hid); w_f=to_f32(w.w); ref_f=to_f32(w.ref); }
+    const size_t elem = fp32 ? 4 : 2;
+    const aclDataType dt = fp32 ? ACL_FLOAT : ACL_BF16;
     std::ifstream ef(dir+"/trie_edges.txt"); int p,t,c;
     while(ef>>p>>t>>c) w.adj[p].push_back({t,c});
     std::ifstream bf(dir+"/branches.txt"); int q; 
@@ -123,14 +131,14 @@ int main(int argc,char**argv){
     }
     aclrtStream stream; chk(aclrtCreateStream(&stream),"create stream");
     void *dh,*dw,*dout[2]; u64 ws0=0; aclTensor *th,*tw,*to[2]; aclOpExecutor* ex0=nullptr;
-    chk(aclrtMalloc(&dh,w.hid.size()*2,ACL_MEM_MALLOC_HUGE_FIRST),"malloc h");
-    chk(aclrtMemcpy(dh,w.hid.size()*2,w.hid.data(),w.hid.size()*2,ACL_MEMCPY_HOST_TO_DEVICE),"copy h");
-    chk(aclrtMalloc(&dw,w.w.size()*2,ACL_MEM_MALLOC_HUGE_FIRST),"malloc w");
-    chk(aclrtMemcpy(dw,w.w.size()*2,w.w.data(),w.w.size()*2,ACL_MEMCPY_HOST_TO_DEVICE),"copy w");
-    auto mk=[&](void*ptr,i64 r,i64 cc){int64_t sh[2]={r,cc};int64_t st[2]={cc,1};return aclCreateTensor(sh,2,ACL_BF16,st,0,ACL_FORMAT_ND,sh,2,ptr);};
+    chk(aclrtMalloc(&dh,w.hid.size()*elem,ACL_MEM_MALLOC_HUGE_FIRST),"malloc h");
+    chk(aclrtMemcpy(dh,w.hid.size()*elem,(fp32?static_cast<const void*>(hid_f.data()):static_cast<const void*>(w.hid.data())),w.hid.size()*elem,ACL_MEMCPY_HOST_TO_DEVICE),"copy h");
+    chk(aclrtMalloc(&dw,w.w.size()*elem,ACL_MEM_MALLOC_HUGE_FIRST),"malloc w");
+    chk(aclrtMemcpy(dw,w.w.size()*elem,(fp32?static_cast<const void*>(w_f.data()):static_cast<const void*>(w.w.data())),w.w.size()*elem,ACL_MEMCPY_HOST_TO_DEVICE),"copy w");
+    auto mk=[&](void*ptr,i64 r,i64 cc){int64_t sh[2]={r,cc};int64_t st[2]={cc,1};return aclCreateTensor(sh,2,dt,st,0,ACL_FORMAT_ND,sh,2,ptr);};
     th=mk(dh,w.Q,w.H); tw=mk(dw,w.H,w.V);
     for(int s=0;s<2;s++){
-      chk(aclrtMalloc(&dout[s],size_t(w.Q)*w.V*2,ACL_MEM_MALLOC_HUGE_FIRST),"malloc out");
+      chk(aclrtMalloc(&dout[s],size_t(w.Q)*w.V*elem,ACL_MEM_MALLOC_HUGE_FIRST),"malloc out");
       to[s]=mk(dout[s],w.Q,w.V);
     }
     // planning function
@@ -175,16 +183,22 @@ int main(int argc,char**argv){
         launch_tot+=double(ns()-s0)/1e6;
       }
       i64 w0=ns(); chk(aclrtSynchronizeStream(stream),"sync"); i64 w1=ns();
-      int last=(iters-1)&1; std::vector<uint16_t> hout(size_t(w.S)*w.V);
-      chk(aclrtMemcpy(hout.data(),hout.size()*2,dout[last],hout.size()*2,ACL_MEMCPY_DEVICE_TO_HOST),"d2h");
+      int last=(iters-1)&1; std::vector<uint16_t> hout(size_t(w.S)*w.V); std::vector<float> hout_f;
+      size_t outb=size_t(w.S)*w.V*elem;
+      if(fp32){ hout_f.resize(size_t(w.S)*w.V); chk(aclrtMemcpy(hout_f.data(),outb,dout[last],outb,ACL_MEMCPY_DEVICE_TO_HOST),"d2h"); }
+      else chk(aclrtMemcpy(hout.data(),outb,dout[last],outb,ACL_MEMCPY_DEVICE_TO_HOST),"d2h");
       double maxerr=0; int bad=0;
-      for(size_t i=0;i<hout.size();i++){double e=std::abs(bf2f(hout[i])-bf2f(w.ref[i])); if(e>maxerr)maxerr=e; if(e>0.05)bad++;}
+      for(size_t i=0;i<size_t(w.S)*w.V;i++){
+        double gv=fp32?hout_f[i]:bf2f(hout[i]);
+        double ev=fp32?ref_f[i]:bf2f(w.ref[i]);
+        double e=std::abs(gv-ev); if(e>maxerr)maxerr=e; if(e>0.05)bad++;}
       double e2e=double(w1-t0)/1e6;
       double host=plan_tot+launch_tot;
       js<<"  {\"repeat\":"<<rep<<",\"mode\":\""<<mode<<"\",\"iters\":"<<iters<<",\"branches\":"<<w.Q
         <<",\"plan_total_ms\":"<<plan_tot<<",\"launch_total_ms\":"<<launch_tot
         <<",\"host_span_ms\":"<<host<<",\"sync_wait_ms\":"<<double(w1-w0)/1e6
         <<",\"e2e_ms\":"<<e2e<<",\"max_abs_err\":"<<maxerr<<",\"bad\":"<<bad
+        <<",\"precision\":\""<<precision<<"\""
         <<",\"backend\":\""<<backend_name<<"\",\"backend_reason\":\""<<backend_reason<<"\""
         <<",\"backend_cost_ns\":"<<backend_cost_ns
         <<",\"backend_plan_commands\":"<<backend_plan.commands.size()
