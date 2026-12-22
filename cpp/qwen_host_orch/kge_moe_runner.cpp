@@ -8,7 +8,6 @@
 #include "backend.hpp"
 #include "execution_schedule.hpp"
 #include "policy_profile.hpp"
-#include "ge_backend_client.hpp"
 #include "plan_cache.hpp"
 
 #include <algorithm>
@@ -24,8 +23,6 @@
 #include <memory>
 #include <limits>
 #include <sstream>
-#include <sys/wait.h>
-#include <unistd.h>
 #include <string>
 #include <vector>
 
@@ -1962,120 +1959,6 @@ void cleanup(ModeCtx& ctx) {
 
 }  // namespace
 
-int run_ge_worker_path(const std::string& workload_dir, int experts, i64 row_limit,
-                        int iters, double tol, const std::string& json_out,
-                        std::string& err) {
-  try {
-    WorkloadData w = load_workload(workload_dir, experts, 1536, 2240, false);
-    i64 t_plan0 = now_ns();
-    kge::moe::ExecutionPlan ep;
-    if (true) {
-      DecisionWorkload dw = build_decision_workload(w);
-      kge::decision::Options opt;
-      opt.row_limit = static_cast<size_t>(row_limit);
-      opt.workers = 1;
-      opt.collect_diagnostics = false;
-      if (opt.row_limit && opt.physical_group_rows) {}
-      kge::decision::DecisionPlan dp = kge::decision::decide(dw.relations, opt);
-      ep = to_execution_plan(dp, dw, w.E);
-    }
-    i64 plan_ns = now_ns() - t_plan0;
-    std::string sock = "/tmp/kge_ge_worker_" + std::to_string(getpid()) + ".sock";
-    ::unlink(sock.c_str());
-    i64 t_start0 = now_ns();
-    pid_t pid = ::fork();
-    if (pid == 0) {
-      ::execlp("python3", "python3", "scripts/ge_backend_worker.py",
-               "--socket", sock.c_str(), static_cast<char*>(nullptr));
-      ::_exit(127);
-    }
-    if (pid < 0) throw std::runtime_error("fork ge worker failed");
-    std::unique_ptr<kge::backend::GeWorkerClient> client;
-    for (int i = 0; i < 200 && !client; ++i) {
-      try { client = std::make_unique<kge::backend::GeWorkerClient>(sock); }
-      catch (...) { usleep(100000); }
-    }
-    if (!client) throw std::runtime_error("ge worker not ready");
-    i64 startup_ns = now_ns() - t_start0;
-    std::vector<std::pair<int, int>> groups;
-    groups.reserve(ep.groups.size());
-    size_t x_elems = 0;
-    for (const auto& g : ep.groups) {
-      groups.push_back({g.expert, static_cast<int>(g.reads.size())});
-      x_elems += g.reads.size() * static_cast<size_t>(w.K);
-    }
-    std::vector<float> xpack; xpack.reserve(x_elems);
-    for (const auto& g : ep.groups) {
-      for (size_t tok : g.reads) {
-        const uint16_t* row = w.input.data() + tok * static_cast<size_t>(w.K);
-        for (i64 j = 0; j < w.K; ++j) xpack.push_back(bf16_to_float(row[j]));
-      }
-    }
-    std::vector<float> weights;
-    size_t wsize = static_cast<size_t>(w.E) * (w.K * w.NE + w.K * w.NE + w.NE * w.K);
-    weights.reserve(wsize);
-    for (int e = 0; e < w.E; ++e) {
-      auto add = [&](const std::vector<uint16_t>& v) {
-        for (uint16_t b : v) weights.push_back(bf16_to_float(b));
-      };
-      add(w.wgate[static_cast<size_t>(e)]);
-      add(w.wup[static_cast<size_t>(e)]);
-      add(w.wdown[static_cast<size_t>(e)]);
-    }
-    i64 host_ns = 0, e2e_ns = 0;
-    std::vector<float> last_out;
-    int last_hit = 0;
-    int run_iters = std::max(1, std::min(iters, 2));
-    for (int it = 0; it < run_iters; ++it) {
-      i64 t0 = now_ns();
-      last_out = client->moe_plan(w.K, w.NE, w.E, groups, xpack, weights, &last_hit);
-      i64 t1 = now_ns();
-      host_ns += t1 - t0; e2e_ns += t1 - t0;
-    }
-    client->send_close();
-    int st = 0; ::waitpid(pid, &st, 0);
-    std::vector<float> out(static_cast<size_t>(w.total * w.K), 0.0f);
-    size_t off = 0;
-    for (const auto& g : ep.groups) {
-      size_t n = g.reads.size();
-      for (size_t i = 0; i < n; ++i) {
-        for (i64 j = 0; j < w.K; ++j)
-          out[static_cast<size_t>(g.writes[i]) * static_cast<size_t>(w.K) + j] =
-              last_out[(off + i * static_cast<size_t>(w.K)) + j];
-      }
-      off += n * static_cast<size_t>(w.K);
-    }
-    int valid = 0; double max_err = 0;
-    size_t offsets[16] ={};
-    for (i64 t = 0; t < w.total; ++t) {
-      int e = w.route[static_cast<size_t>(t)];
-      const auto& ref = w.refs[static_cast<size_t>(e)].ref;
-      size_t start = offsets[e]++ * static_cast<size_t>(w.K);
-      bool ok = true;
-      for (i64 j = 0; j < w.K; ++j) {
-        double errv = std::abs(double(out[static_cast<size_t>(t) * w.K + j]) -
-                               bf16_to_float(ref[start + static_cast<size_t>(j)]));
-        max_err = std::max(max_err, errv);
-        if (!std::isfinite(errv) || errv > tol) ok = false;
-      }
-      if (ok) ++valid;
-    }
-    std::ofstream f(json_out);
-    if (!f) throw std::runtime_error("cannot open json out");
-    f << "[{\"backend\":\"ge\",\"backend_impl\":\"persistent_worker\",\"plan_ms\":"
-      << plan_ns / 1e6 << ",\"startup_ms\":" << startup_ns / 1e6
-      << ",\"host_submit_ms\":" << host_ns / 1e6 / run_iters
-      << ",\"e2e_ms\":" << e2e_ns / 1e6 / run_iters
-      << ",\"graph_cache_hit\":" << last_hit
-      << ",\"groups\":" << ep.groups.size()
-      << ",\"validation_total\":" << w.total
-      << ",\"validation_ok\":" << valid
-      << ",\"max_abs_err\":" << max_err
-      << ",\"valid\":" << (valid == w.total ? 1 : 0) << "}]\n";
-    return valid == w.total ? 0 : 1;
-  } catch (const std::exception& e) { err = e.what(); return 1; }
-}
-
 int main(int argc, char** argv) {
   std::string policy_profile_path;
   for (int i = 1; i + 1 < argc; ++i)
@@ -2254,13 +2137,10 @@ int main(int argc, char** argv) {
   } else {
     kge::backend::Kind pk = backend_flag == "aclnn" ? kge::backend::Kind::Aclnn : kge::backend::Kind::GE;
     std::string why;
-    if (pk != kge::backend::Kind::GE && !backend_registry.supports(pk, breq, &why)) {
+    if (!backend_registry.supports(pk, breq, &why)) {
       std::cerr << "backend capability error: " << why << "\n"; return 2;
     }
-    chosen_kind = pk;
-    chosen_reason = pk == kge::backend::Kind::GE
-                        ? std::string("ge_worker_fp32_conversion")
-                        : (std::string("forced_") + kge::backend::kind_name(pk));
+    chosen_kind = pk; chosen_reason = std::string("forced_") + kge::backend::kind_name(pk);
     chosen_cost_ns = kge::backend::estimate_backend_ns(pk, bcm, backend_warm_cache);
   }
   BackendInfo backend_info{std::string(kge::backend::kind_name(chosen_kind)),
@@ -2279,11 +2159,6 @@ int main(int argc, char** argv) {
     WorkloadData w = load_workload(workload_dir, experts, 1536, 2240, online);
     ModeCtx ctx;
     const bool use_decision = decision_mode || (mode == "relation_exec" && policy == "decision");
-    if (backend_flag == "ge") {
-      if (!use_decision) { std::cerr << "--backend ge currently requires --mode relation_exec --planner decision\n"; return 2; }
-      std::string err;
-      return run_ge_worker_path(workload_dir, experts, row_limit, iters, tol, json_out, err);
-    }
     if (!explain_json_path.empty() && !use_decision) {
       std::cerr << "--explain-json requires relation_exec --planner decision\n";
       cleanup(ctx);
