@@ -871,6 +871,19 @@ std::vector<ExpertCtx::ExtraSlot*> prepare_group_slots(
   return refs;
 }
 
+kge::backend::ArtifactKey make_moe_artifact_key(
+    const kge::cache::DeviceBindingKey& bk, const WorkloadData& w,
+    const kge::moe::PlanSchedule& sched, kge::backend::Kind kind) {
+  kge::backend::ArtifactKey key;
+  key.backend = kind; key.route_version = bk.route_version;
+  key.weight_version = bk.weight_version; key.kv_version = bk.kv_version;
+  key.plan_hash = sched.fingerprint; key.config_hash = bk.config_hash ^ sched.fingerprint;
+  key.data_ptr = bk.data_ptr; key.data_bytes = bk.data_bytes;
+  key.rows = static_cast<uint64_t>(bk.rows); key.cols = static_cast<uint64_t>(bk.cols);
+  (void)w;
+  return key;
+}
+
 void write_plan_dump(const std::string& path, const kge::moe::ExecutionPlan& plan,
                      const kge::moe::PlanSchedule& sched) {
   if (path.empty()) return;
@@ -991,7 +1004,9 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
   int failed = 0;
   size_t ref_counter = 0;
   kge::moe::ExecutionWorkspace<uint16_t> workspace;
-  std::unique_ptr<MoEDeviceBinding> moe_binding;
+  std::shared_ptr<MoEDeviceBinding> moe_binding;
+  kge::backend::ArtifactCache<std::shared_ptr<MoEDeviceBinding>> binding_cache(true, 8, 0);
+  kge::backend::ArtifactKey binding_akey;
   kge::cache::BindingGuard moe_guard;
   size_t binding_rebuilds = 0, binding_groups = 0;
   i64 binding_rebuild_ns = 0;
@@ -1013,7 +1028,13 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
     write_plan_dump(dump_plan_path, cp.plan, last_schedule);
     plan_dumped = true;
     const auto bkey = make_moe_binding_key(w, cp.plan, mode, row_limit);
-    moe_binding = std::make_unique<MoEDeviceBinding>(cp.plan, w, ctx, group_slots);
+    binding_akey = make_moe_artifact_key(bkey, w, last_schedule, backend.kind);
+    std::shared_ptr<MoEDeviceBinding> cached;
+    if (!binding_cache.get(binding_akey, cached)) {
+      cached = std::make_shared<MoEDeviceBinding>(cp.plan, w, ctx, group_slots);
+      binding_cache.put(binding_akey, cached, cp.plan.groups.size() * sizeof(MoEGroupBinding) * 2);
+    }
+    moe_binding = cached;
     binding_async_safe = plan_has_unique_experts(cp.plan) || !group_slots.empty();
     binding_groups = moe_binding->groups.size();
     moe_guard.bind(bkey);
@@ -1153,7 +1174,15 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
         if (rep >= 0 && invalidate_binding_at == it) moe_guard.invalidate();
         if (!moe_guard.validate(bkey)) {
           const auto rb0 = now_ns();
-          moe_binding = std::make_unique<MoEDeviceBinding>(cp->plan, w, ctx, group_slots);
+          auto akey = make_moe_artifact_key(bkey, w, last_schedule, backend.kind);
+          binding_cache.invalidate(akey);
+          std::shared_ptr<MoEDeviceBinding> rebuilt;
+          if (!binding_cache.get(akey, rebuilt)) {
+            rebuilt = std::make_shared<MoEDeviceBinding>(cp->plan, w, ctx, group_slots);
+            binding_cache.put(akey, rebuilt, cp->plan.groups.size() * sizeof(MoEGroupBinding) * 2);
+          }
+          moe_binding = rebuilt;
+          binding_akey = akey;
           binding_rebuild_ns += now_ns() - rb0;
           ++binding_rebuilds;
           moe_guard.bind(bkey);
@@ -1243,6 +1272,12 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
         << ",\"binding_rebuilds\":" << binding_rebuilds
         << ",\"binding_rebuild_ms\":" << binding_rebuild_ns / 1e6
         << ",\"binding_groups\":" << binding_groups
+        << ",\"artifact_cache_enabled\":" << (prepared ? 1 : 0)
+        << ",\"artifact_cache_hits\":" << binding_cache.stats().hits
+        << ",\"artifact_cache_misses\":" << binding_cache.stats().misses
+        << ",\"artifact_cache_invalidations\":" << binding_cache.stats().invalidations
+        << ",\"artifact_cache_entries\":" << binding_cache.stats().entries
+        << ",\"artifact_cache_bytes\":" << binding_cache.stats().bytes
         << ",\"plan_cache_hits\":" << cache_hits
         << ",\"plan_cache_misses\":" << cache_misses
         << ",\"plan_cache_invalidations\":" << cache_invalidations
@@ -1489,7 +1524,9 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
   bool diag_written = false;
   size_t ref_counter = 0;
   kge::moe::ExecutionWorkspace<uint16_t> workspace;
-  std::unique_ptr<MoEDeviceBinding> moe_binding;
+  std::shared_ptr<MoEDeviceBinding> moe_binding;
+  kge::backend::ArtifactCache<std::shared_ptr<MoEDeviceBinding>> binding_cache(true, 8, 0);
+  kge::backend::ArtifactKey binding_akey;
   kge::cache::BindingGuard moe_guard;
   size_t binding_rebuilds = 0, binding_groups = 0;
   i64 binding_rebuild_ns = 0;
@@ -1515,7 +1552,13 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
     write_plan_dump(dump_plan_path, cp.execution, last_schedule);
     plan_dumped = true;
     const auto bkey = make_moe_binding_key(w, cp.execution, mode_label, row_limit);
-    moe_binding = std::make_unique<MoEDeviceBinding>(cp.execution, w, ctx, group_slots);
+    binding_akey = make_moe_artifact_key(bkey, w, last_schedule, backend.kind);
+    std::shared_ptr<MoEDeviceBinding> cached;
+    if (!binding_cache.get(binding_akey, cached)) {
+      cached = std::make_shared<MoEDeviceBinding>(cp.execution, w, ctx, group_slots);
+      binding_cache.put(binding_akey, cached, cp.execution.groups.size() * sizeof(MoEGroupBinding) * 2);
+    }
+    moe_binding = cached;
     binding_async_safe = plan_has_unique_experts(cp.execution) || !group_slots.empty();
     binding_groups = moe_binding->groups.size();
     moe_guard.bind(bkey);
@@ -1702,7 +1745,15 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
         if (rep >= 0 && invalidate_binding_at == it) moe_guard.invalidate();
         if (!moe_guard.validate(bkey)) {
           const auto rb0 = now_ns();
-          moe_binding = std::make_unique<MoEDeviceBinding>(cp->execution, w, ctx, group_slots);
+          auto akey = make_moe_artifact_key(bkey, w, last_schedule, backend.kind);
+          binding_cache.invalidate(akey);
+          std::shared_ptr<MoEDeviceBinding> rebuilt;
+          if (!binding_cache.get(akey, rebuilt)) {
+            rebuilt = std::make_shared<MoEDeviceBinding>(cp->execution, w, ctx, group_slots);
+            binding_cache.put(akey, rebuilt, cp->execution.groups.size() * sizeof(MoEGroupBinding) * 2);
+          }
+          moe_binding = rebuilt;
+          binding_akey = akey;
           binding_rebuild_ns += now_ns() - rb0;
           ++binding_rebuilds;
           moe_guard.bind(bkey);
@@ -1812,6 +1863,12 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
         << ",\"binding_rebuilds\":" << binding_rebuilds
         << ",\"binding_rebuild_ms\":" << binding_rebuild_ns / 1e6
         << ",\"binding_groups\":" << binding_groups
+        << ",\"artifact_cache_enabled\":" << (prepared ? 1 : 0)
+        << ",\"artifact_cache_hits\":" << binding_cache.stats().hits
+        << ",\"artifact_cache_misses\":" << binding_cache.stats().misses
+        << ",\"artifact_cache_invalidations\":" << binding_cache.stats().invalidations
+        << ",\"artifact_cache_entries\":" << binding_cache.stats().entries
+        << ",\"artifact_cache_bytes\":" << binding_cache.stats().bytes
         << ",\"plan_cache_hits\":" << cache_hits
         << ",\"plan_cache_misses\":" << cache_misses
         << ",\"plan_cache_invalidations\":" << cache_invalidations

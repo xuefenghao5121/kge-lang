@@ -101,7 +101,7 @@ GE 图使用 FP32（MatMulV2/Swish/Mul），与 BF16 ACLNN 保持计划/分组/�
 | # | 技术点 | 具体做法 | 影响 | 状态/验证 |
 |---:|---|---|---|---|
 | 1 | Backend-aware CostModel | `BackendCostModel`/`choose_backend` 按 prepare/launch/reuse/warm-cache 估算 ACLNN vs GE 成本 | 避免 GE 冷启动/图加载不划算时误选；输出可归因 reason | 已实现 header + 单测（BF16 能力回退、FP32 GE 选择、成本切换）；runner auto 仍优先 capability 回退 |
-| 2 | 持久化 Artifact Cache | 进程内 LRU `ArtifactCache` + `DiskArtifactCache`；runner `--artifact-cache-dir` 缓存 lowered backend plan | 避免重复 lowering/编译产物；跨进程可命中 | 已实现并真机验证：首次 hit=0、再次 hit=1，artifact=389B；LRU 单测通过 |
+| 2 | 持久化 Artifact Cache | 进程内 LRU `ArtifactCache` 接入 prepared `MoEDeviceBinding`（key 含 snapshot/plan/schedule/backend）；`DiskArtifactCache` 缓存 lowered backend plan | prepared binding/workspace artifact 统一管理；跨进程 backend plan 可命中 | 已实现并真机验证：artifact_cache_enabled=1、misses=1、entries=1、bytes=704，校验 5120/5120；Disk cache 首次 hit=0/再次 hit=1（389B）；LRU 单测通过 |
 | 3 | BackendPlan lowering IR | `lower_backend_plan` 将 ExecutionPlan+Schedule lower 为 version=1 BackendPlan commands；输出 JSON/DOT | 明确 planner→backend 边界，便于缓存/诊断/后端接入 | 已实现；`--dump-backend-plan` 真机 4 commands，单测通过 |
 | 4 | Buffer slot lifecycle / 同 expert 异步 | `execution_schedule.hpp` 生成 slot/peak；distinct-expert 与同 expert 多物理组均走 `execute_with_workspace_async`，单次 sync | 去除每 group sync，缩短 MoE/多塔 E2E | 已实现：重复 expert group 自动分配独立 ExtraSlot（每 expert≤4 组、额外 buffer≤512MB），否则回退同步；共享权重负载 `--reference-check full` 通过（3072/3072，plan_equivalent=1） |
 | 5 | 计划级多 stream/event 调度 | `execution_schedule.hpp` 分配 group→stream；runner `--execution-streams N` 创建 aux stream、按 group stream 提交并统一 join 所有 stream | 提供按计划多 stream 提交与安全 join；为后续 event 依赖/重叠打基础 | 已实现 stream 分配/join（默认 1，opt-in 多 stream）；短 MoE/shared 2-stream 真机 full reference-check 通过（5120/5120）；事件依赖复用 slot 仍待扩展 |
@@ -110,3 +110,12 @@ GE 图使用 FP32（MatMulV2/Swish/Mul），与 BF16 ACLNN 保持计划/分组/�
 | 8 | Backend Artifact 资源预算 | `check_backend_budget` 将 metadata + artifact bytes 纳入预算；`--backend-budget-bytes` | 防止 GE 图/绑定/缓存超预算，fail-closed | 已实现并真机验证：正常通过，`--backend-budget-bytes 1` 报 `backend artifact budget exceeded` |
 | 9 | 诊断/可视化/Golden IR | `--explain-json`、`--dump-plan`、`--dump-backend-plan`、DOT、确定性 fingerprint、async/golden 单测 | 降低定位成本，防止计划/调度/后端映射回归 | 已实现；plan JSON/DOT、backend plan JSON/DOT、deterministic schedule 测试通过 |
 |10 | Offline Host Policy Profile | `policy_profile.hpp` 解析 `key=value` profile，支持 planner/cost/physical tile/kv/backend/cache/budget 默认值；`--policy-profile PATH`（CLI 覆盖 profile） | 避免硬编码阈值；按目标机/后端切换策略 | 已实现并真机验证：profile `cost_shared_group_rows=128` → `physical_group_rows=128`、`planner_threads=2` 生效，校验 1024/1024 |
+
+## 6. Prepared Binding ArtifactCache 接入验证
+
+| 场景 | Baseline E2E (Host) | 交付前 KGE E2E | 交付后 KGE E2E | vs Baseline | 交付前后 | 校验 |
+|---|---:|---:|---:|---:|---:|---|
+| 短 MoE 1024 | 2.417 (0.506) | 1.264 | 1.211 (0.404) | 2.00× | 1.04× | 5120/5120 通过 |
+| 共享权重 MoE | 2.501 (0.505) | 1.109 | 1.112 (0.381) | 2.25× | 1.00× | 5120/5120 通过 |
+
+- 交付后 `artifact_cache_enabled=1`、`artifact_cache_misses=1`、`entries=1`、`bytes=704`；校验/plan_equivalent 保持通过；无实质性能回退（差异在会话波动内）。

@@ -101,7 +101,7 @@ GE uses FP32 (`MatMulV2`/`Swish`/`Mul`); plan/groups/row mapping match the BF16 
 | # | Point | Concrete approach | Impact | Status / validation |
 |---:|---|---|---|---|
 | 1 | Backend-aware CostModel | `BackendCostModel` / `choose_backend` estimate ACLNN vs GE prepare/launch/reuse/warm-cache cost | Avoids unprofitable GE cold start/load; emits cost reason | Header + unit tests (BF16 fallback, FP32 GE selection, cost switch); runner auto still uses capability fallback first |
-| 2 | Persistent Artifact Cache | In-process LRU `ArtifactCache` + `DiskArtifactCache`; `--artifact-cache-dir` caches lowered backend plan | Avoids repeated lowering/compilation artifacts; cross-process hit | Implemented and validated on NPU: first hit=0, second hit=1, artifact=389 B; LRU tests pass |
+| 2 | Persistent Artifact Cache | In-process LRU `ArtifactCache` wired into prepared `MoEDeviceBinding` (key: snapshot/plan/schedule/backend); `DiskArtifactCache` caches lowered backend plan | Unified prepared binding/workspace artifact management; cross-process backend plan hit | Implemented and validated on NPU: artifact_cache_enabled=1, misses=1, entries=1, bytes=704, validation 5120/5120; Disk cache hit=0→1 (389 B); LRU tests pass |
 | 3 | BackendPlan lowering IR | `lower_backend_plan` lowers ExecutionPlan+Schedule to version=1 BackendPlan commands; JSON/DOT output | Clarifies planner→backend boundary for cache/diagnostics/adapters | Implemented; `--dump-backend-plan` produced 4 commands on NPU; unit tests pass |
 | 4 | Buffer slot lifecycle / same-expert async | `execution_schedule.hpp` emits slots/peak; both distinct-expert and same-expert multi-group plans use `execute_with_workspace_async` with one sync | Removes per-group sync; shortens MoE/multi-tower E2E | Implemented: duplicate-expert groups allocate independent ExtraSlot (≤4 groups/expert, ≤512MB extra buffers), otherwise sync fallback; shared-weight `--reference-check full` passes (3072/3072, plan_equivalent=1) |
 | 5 | Plan-level multi-stream/event scheduling | `execution_schedule.hpp` assigns group→stream; runner `--execution-streams N` creates aux streams, submits per group stream, and joins all streams | Enables plan-level multi-stream submission and safe join; foundation for event dependencies/overlap | Implemented stream assignment/join (default 1, opt-in multi-stream); short MoE/shared 2-stream full reference-check passes (5120/5120); event dependencies for reused slots pending |
@@ -110,3 +110,12 @@ GE uses FP32 (`MatMulV2`/`Swish`/`Mul`); plan/groups/row mapping match the BF16 
 | 8 | Backend artifact resource budget | `check_backend_budget` includes metadata + artifact bytes; `--backend-budget-bytes` | Prevents GE graph/binding/cache over-budget; fail-closed | Implemented and validated on NPU: normal pass, budget=1 raises `backend artifact budget exceeded` |
 | 9 | Diagnostics / visualization / golden IR | `--explain-json`, `--dump-plan`, `--dump-backend-plan`, DOT, deterministic fingerprints, async/golden tests | Reduces debugging and plan/schedule/backend regression risk | Implemented; plan/backend JSON/DOT and deterministic schedule tests pass |
 |10 | Offline Host Policy Profile | `policy_profile.hpp` parses `key=value` profiles for planner/cost/physical tile/KV/backend/cache/budget defaults; `--policy-profile PATH` (CLI overrides profile) | Avoids hard-coded thresholds; policy by target/backend | Implemented and validated on NPU: profile `cost_shared_group_rows=128` → `physical_group_rows=128`, `planner_threads=2`; validation 1024/1024 |
+
+## 6. Prepared Binding ArtifactCache Integration Validation
+
+| Scenario | Baseline E2E (Host) | KGE before delivery E2E | KGE after delivery E2E | vs Baseline | Before→After | Validation |
+|---|---:|---:|---:|---:|---:|---|
+| Short MoE 1024 | 2.417 (0.506) | 1.264 | 1.211 (0.404) | 2.00× | 1.04× | 5120/5120 pass |
+| Shared-weight MoE | 2.501 (0.505) | 1.109 | 1.112 (0.381) | 2.25× | 1.00× | 5120/5120 pass |
+
+- After delivery: `artifact_cache_enabled=1`, `artifact_cache_misses=1`, `entries=1`, `bytes=704`; validation/plan_equivalent pass; no material performance regression (variation within session noise).
