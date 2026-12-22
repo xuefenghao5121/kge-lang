@@ -218,3 +218,17 @@ GE 图使用 FP32（MatMulV2/Swish/Mul），与 BF16 ACLNN 保持计划/分组/�
 ### 14.3 Beam 与 1M 大图分析
 - **Beam**：GE 图是单个静态 MatMulV2，branch/Trie 规划不改变矩阵尺寸，因此 KGE+GE 无结构收益（107.854 vs 113.631ms 属波动）。关系中心优化只能来自“按关系裁剪实际需计算的分支行/输出词表子集”或把 trie 约束变成动态 shape/稀疏选择；当前 workload 256 分支全活跃且 lm_head dense，所以 GE 侧空间有限。
 - **1M MoE GE**：单张 1M FP32 大图图编译/内存不可行；关系中心方向是按 ExecutionPlan group/expert 边界 + 内存预算分块，构建**持久化 per-expert/per-tile GE 子图并缓存**，权重常驻、输入输出按 slot/stream 流式复用，图构建与稳态 E2E 分离度量；同时复用 shared weight binding 与 artifact cache，避免整图重编译。
+
+
+## 15. KGE→GE Lowering v3：同 expert 关系组 batch 融合
+
+基于关系计划，将共享同一 expert 的多个 relation groups 按 plan 行边界 concat 成单个 expert batch，输入一个 GE MatMul 链，输出后按原 group row_offset 切分回填。`ge_backend_adapter.py` 已消费 v3 lowering：
+
+| 场景 | GE 基线 | v2（共享权重输入） | v3（expert batch 融合） | v3 相对 GE 基线 |
+|---|---:|---:|---:|---:|
+| 短 MoE | 7.694 | 7.321 | 7.349 | 快约 4.5% |
+| 共享权重 MoE | 7.619 | 7.174 | **4.545** | 快约 **40.3%** |
+| 共享权重多塔 | 7.612 | 7.177 | **4.554** | 快约 **40.2%** |
+
+- shared MoE/多塔：`lowering_expert_batches=1`，groups `e0=[0,1,2,3]` 融合为单个 expert batch；
+- validation 全部 1024/1024；短 MoE 4 expert batches（无共享，节点数不变）。

@@ -106,9 +106,11 @@ def main():
             bf16_to_f32(os.path.join(ed, "up.bin"), (K, NE)),
             bf16_to_f32(os.path.join(ed, "down.bin"), (NE, K)),
         )
-    xs = {}
-    for gi, g in enumerate(groups):
-        xs[gi] = inp[np.asarray(g["reads"], dtype=np.int64)]
+    batch_x = {}
+    for eb in lowering["expert_batches"]:
+        expert = int(eb["expert"])
+        parts = [inp[np.asarray(g["reads"], dtype=np.int64)] for g in eb["groups"]]
+        batch_x[expert] = np.concatenate(parts, axis=0)
 
     if graph is None:
         b = GraphBuilder("kge_moe_ge_backend")
@@ -118,9 +120,9 @@ def main():
                                shape=list(spec["shape"]))
             input_tensors[spec["name"]] = t
         refs = []
-        for lg in lowering["groups"]:
-            expert = lg["expert"]
-            tx = input_tensors[lg["x_input"]]
+        for eb in lowering["expert_batches"]:
+            expert = eb["expert"]
+            tx = input_tensors[eb["x_input"]]
             twg = input_tensors[f"wg_e{expert}"]
             twu = input_tensors[f"wu_e{expert}"]
             twd = input_tensors[f"wd_e{expert}"]
@@ -140,10 +142,11 @@ def main():
     dev_inputs = []
     for spec in lowering["graph_inputs"]:
         role = spec["role"]
+        expert = int(spec["expert"])
         if role == "x":
-            dev_inputs.append(host_tensor(xs[int(spec["group"])]))
+            dev_inputs.append(host_tensor(batch_x[expert]))
         else:
-            wg, wu, wd = weights[int(spec["expert"])]
+            wg, wu, wd = weights[expert]
             dev_inputs.append(host_tensor({"wg": wg, "wu": wu, "wd": wd}[role]))
     load_ms = (time.perf_counter() - load_t0) * 1e3
 
@@ -168,15 +171,22 @@ def main():
     ge_full = None
     if args.aclnn_output:
         ge_full = np.zeros((total, K), dtype=np.float32)
-    for gi, g in enumerate(groups):
-        ov = out[gi]
+    out_by_expert = {}
+    for oi, eb in enumerate(lowering["expert_batches"]):
+        ov = out[oi]
         if hasattr(ov, "to_host"):
             try:
                 ov = ov.to_host()
             except Exception:
                 pass
         arr = np.asarray(ov.data if hasattr(ov, "data") else ov, dtype=np.float32)
-        arr = arr.reshape(int(g["rows"]), K)
+        out_by_expert[int(eb["expert"])] = arr.reshape(int(eb["total_rows"]), K)
+    for gi, g in enumerate(groups):
+        expert = int(g["expert"])
+        lg = next(x for x in lowering["groups"] if int(x["group"]) == gi)
+        off = int(lg["row_offset"])
+        rows = int(lg["rows"])
+        arr = out_by_expert[expert][off:off + rows]
         if ge_full is not None:
             for local_row, tok in enumerate(g["reads"]):
                 ge_full[int(tok)] = arr[local_row]
@@ -215,6 +225,9 @@ def main():
         "lowering_version": lowering["version"],
         "lowering_weight_bindings": lowering["num_weight_bindings"],
         "lowering_weight_inputs_deduplicated": True,
+        "lowering_expert_batches": lowering["num_expert_batches"],
+        "lowering_group_batch_fusion": lowering["reuse"].get("group_batch_fusion", False),
+        "lowering_groups_fused_per_expert": lowering["reuse"].get("groups_fused_per_expert", {}),
         "lowering_reused_weight_groups": lowering["reuse"]["relation_groups_reusing_weight"],
         "rows": sum(int(g["rows"]) for g in groups),
         "iters": args.iters,

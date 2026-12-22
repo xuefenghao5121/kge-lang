@@ -233,3 +233,17 @@ Real-NPU FP32 comparison (same benchmark run, per-iter ms):
 ### 14.3 Beam and 1M large-graph analysis
 - **Beam**: GE graph is a single static MatMulV2; branch/Trie planning does not change matrix dimensions, so KGE+GE has no structural gain (107.854 vs 113.631ms is variance). Relation-centric gains require trimming active branch rows/output vocab or turning trie constraints into dynamic-shape/sparse selection; current 256 branches are all active and lm_head is dense.
 - **1M MoE GE**: one 1M FP32 graph is not feasible for compilation/memory; relation-centric path is to split by plan group/expert boundaries and memory budget into persistent per-expert/per-tile GE subgraphs with cached weights, resident shared-weight bindings, streaming slot/stream I/O, and separate graph-build vs steady-state metrics.
+
+
+## 15. KGE→GE Lowering v3: relation groups sharing an expert batch-fused
+
+Following the relation plan, groups sharing one expert are concatenated by plan row ranges into a single expert batch, computed by one GE MatMul chain, then split back using original group row_offsets. `ge_backend_adapter.py` consumes v3 lowering:
+
+| Scenario | GE baseline | v2 (shared weight input) | v3 (expert batch fusion) | v3 vs GE baseline |
+|---|---:|---:|---:|---:|
+| short MoE | 7.694 | 7.321 | 7.349 | ~4.5% faster |
+| shared-weight MoE | 7.619 | 7.174 | **4.545** | ~**40.3%** faster |
+| shared-weight multi-tower | 7.612 | 7.177 | **4.554** | ~**40.2%** faster |
+
+- shared MoE/multi-tower: `lowering_expert_batches=1`, groups `e0=[0,1,2,3]` fused into one expert batch;
+- validation 1024/1024; short MoE has 4 distinct experts (no fusion, node count unchanged).

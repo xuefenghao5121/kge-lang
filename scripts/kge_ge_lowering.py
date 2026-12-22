@@ -10,68 +10,101 @@ import json
 
 
 def lower_moe_plan(plan, K, NE):
+    """Lower relation groups into persistent per-expert GE batch graphs.
+
+    Relation-centric fusion: all groups sharing an expert are concatenated
+    into one expert batch input, computed by one MatMul chain, then split by
+    the group row ranges for KGE output mapping. This removes duplicate GE
+    nodes/launches for reused experts while keeping KGE plan groups as the
+    sole source of truth.
+    """
     groups = plan.get("groups", [])
     if not groups:
         raise ValueError("plan has no groups")
-    weight_bindings = {}
-    graph_inputs = []
-    lowered_groups = []
+    by_expert = {}
+    ordered_groups = []
     for gi, g in enumerate(groups):
         expert = int(g["expert"])
         rows = int(g["rows"])
         if rows <= 0 or rows != len(g.get("reads", [])):
             raise ValueError(f"invalid group {gi}: rows={rows}")
-        if expert not in weight_bindings:
-            weight_bindings[expert] = {
-                "expert": expert,
-                "wg": f"wg_e{expert}",
-                "wu": f"wu_e{expert}",
-                "wd": f"wd_e{expert}",
-                "shapes": {"wg": [K, NE], "wu": [K, NE], "wd": [NE, K]},
-                "groups": [],
-            }
-            graph_inputs.append({"name": f"wg_e{expert}", "expert": expert, "role": "wg", "shape": [K, NE]})
-            graph_inputs.append({"name": f"wu_e{expert}", "expert": expert, "role": "wu", "shape": [K, NE]})
-            graph_inputs.append({"name": f"wd_e{expert}", "expert": expert, "role": "wd", "shape": [NE, K]})
-        weight_bindings[expert]["groups"].append(gi)
-        graph_inputs.append({"name": f"x_g{gi}", "group": gi, "role": "x", "shape": [rows, K]})
-        lowered_groups.append({
+        if expert not in by_expert:
+            by_expert[expert] = {"expert": expert, "total_rows": 0, "groups": []}
+        off = by_expert[expert]["total_rows"]
+        by_expert[expert]["total_rows"] += rows
+        g_lower = {
             "group": gi,
             "expert": expert,
             "rows": rows,
-            "x_input": f"x_g{gi}",
+            "row_offset": off,
+            "expert_batch": f"e{expert}",
             "weight_binding": f"e{expert}",
+            "reads": g.get("reads", []),
+            "writes": g.get("writes", []),
+            "output": f"y_e{expert}",
+        }
+        by_expert[expert]["groups"].append(g_lower)
+        ordered_groups.append(g_lower)
+    graph_inputs = []
+    expert_batches = []
+    weight_bindings = []
+    for expert in sorted(by_expert):
+        eb = by_expert[expert]
+        graph_inputs.append({"name": f"x_e{expert}", "expert": expert, "role": "x",
+                             "shape": [eb["total_rows"], K]})
+        graph_inputs.extend([
+            {"name": f"wg_e{expert}", "expert": expert, "role": "wg", "shape": [K, NE]},
+            {"name": f"wu_e{expert}", "expert": expert, "role": "wu", "shape": [K, NE]},
+            {"name": f"wd_e{expert}", "expert": expert, "role": "wd", "shape": [NE, K]},
+        ])
+        weight_bindings.append({
+            "expert": expert, "wg": f"wg_e{expert}", "wu": f"wu_e{expert}", "wd": f"wd_e{expert}",
+            "shapes": {"wg": [K, NE], "wu": [K, NE], "wd": [NE, K]},
+            "groups": [g["group"] for g in eb["groups"]],
+            "total_rows": eb["total_rows"],
+        })
+        expert_batches.append({
+            "expert": expert,
+            "x_input": f"x_e{expert}",
+            "total_rows": eb["total_rows"],
+            "output": f"y_e{expert}",
+            "groups": eb["groups"],
             "ops": [
-                {"op": "MatMulV2", "in": [f"x_g{gi}", f"wg_e{expert}"], "out": f"gate_g{gi}"},
-                {"op": "MatMulV2", "in": [f"x_g{gi}", f"wu_e{expert}"], "out": f"up_g{gi}"},
-                {"op": "Swish", "in": [f"gate_g{gi}"], "out": f"swish_g{gi}"},
-                {"op": "Mul", "in": [f"swish_g{gi}", f"up_g{gi}"], "out": f"act_g{gi}"},
-                {"op": "MatMulV2", "in": [f"act_g{gi}", f"wd_e{expert}"], "out": f"y_g{gi}"},
+                {"op": "MatMulV2", "in": [f"x_e{expert}", f"wg_e{expert}"], "out": f"gate_e{expert}"},
+                {"op": "MatMulV2", "in": [f"x_e{expert}", f"wu_e{expert}"], "out": f"up_e{expert}"},
+                {"op": "Swish", "in": [f"gate_e{expert}"], "out": f"swish_e{expert}"},
+                {"op": "Mul", "in": [f"swish_e{expert}", f"up_e{expert}"], "out": f"act_e{expert}"},
+                {"op": "MatMulV2", "in": [f"act_e{expert}", f"wd_e{expert}"], "out": f"y_e{expert}"},
             ],
-            "output": f"y_g{gi}",
         })
     return {
-        "version": 2,
+        "version": 3,
         "backend": "ge",
         "precision": "fp32",
         "source": "kge_execution_plan",
-        "K": K,
-        "NE": NE,
+        "K": K, "NE": NE,
         "num_groups": len(groups),
+        "num_expert_batches": len(expert_batches),
         "num_weight_bindings": len(weight_bindings),
-        "weight_bindings": list(weight_bindings.values()),
+        "weight_bindings": weight_bindings,
+        "expert_batches": expert_batches,
         "graph_inputs": graph_inputs,
-        "graph_outputs": [f"y_g{gi}" for gi in range(len(groups))],
-        "groups": lowered_groups,
+        "graph_outputs": [f"y_e{e}" for e in sorted(by_expert)],
+        "groups": ordered_groups,
         "reuse": {
             "weight_inputs_deduplicated": True,
             "single_graph": True,
+            "group_batch_fusion": True,
+            "groups_fused_per_expert": {
+                f"e{e}": [g["group"] for g in by_expert[e]["groups"]]
+                for e in sorted(by_expert) if len(by_expert[e]["groups"]) > 1
+            },
             "relation_groups_reusing_weight": {
-                f"e{e}": v["groups"] for e, v in weight_bindings.items() if len(v["groups"]) > 1
+                f"e{e}": [g["group"] for g in by_expert[e]["groups"]]
+                for e in sorted(by_expert) if len(by_expert[e]["groups"]) > 1
             },
         },
     }
-
 
 if __name__ == "__main__":
     import argparse
