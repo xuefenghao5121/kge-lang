@@ -204,3 +204,11 @@ Validation and boundaries:
 - real-NPU short MoE: `validation=1024/1024`, `max_abs_err=0.009891`, `valid=1`, `groups=4`;
 - current performance: `plan_ms=0.035 ms`, `startup_ms=4808 ms`, `host_submit/e2e=15782 ms` (PoC sends 164 MB FP32 weights over socket and uses Python `Tensor(list)` every call; data-plane bottleneck, not final KGE+GE performance);
 - next: keep weights/inputs/outputs device-resident with shared memory/one-time binding, upload only at prepare/snapshot change, then measure steady-state GE performance.
+
+
+### 12.1 Worker bind/run data-path optimization
+
+- Added `moe_bind`: uploads groups/inputs/weights once, builds and caches GE Session + device inputs;
+- Added `moe_run`: sends only key, reuses resident device inputs, returns output;
+- Real-NPU short MoE (2 iters): `validation=1024/1024`, `max_abs_err=0.009891`, `graph_cache_hit=1`;
+- `host_submit/e2e` reduced 15782→2364 ms (~6.7×), but output `to_host()`/Python serialization remains the bottleneck; next step is shared-memory/device-output direct read.
