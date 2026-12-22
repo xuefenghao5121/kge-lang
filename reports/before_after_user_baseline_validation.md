@@ -73,6 +73,15 @@
 - 验证：共享权重 `--reference-check full` 通过，`validation=3072/3072`，`plan_equivalent=1`，`physical_group_rows=256`；
 - 其他场景交付前后不变（1.00×），本表同时保留它们相对 baseline 的现状。
 
+## 2.3 共享权重推广：多塔 dense workload
+
+共享权重合并已从 MoE 推广到多塔 dense 路径（同一 `weight_groups.txt` + `relation_exec --planner decision` 机制）：
+
+- 新增 `scripts/prepare_shared_multitower_workload.py`，生成 4 towers 共享权重 workload（`qwen_multitower_shared_workload`）；
+- 真机前后对比：PyTorch eager per-tower baseline E2E 2.586ms / Host 0.519ms vs KGE decision E2E 1.163ms / Host 0.415ms，**E2E 2.22×**、Host 1.25×；
+- KGE 自动应用关系合并 + CostModel 物理分组（`physical_group_rows=256`），`--reference-check full` 通过（`2048/2048`，`plan_equivalent=1`）；
+- KV/Beam 无多 dense 权重共享语义，支持矩阵中明确标注不适用。
+
 ## 3. 本轮优化
 
 保持关系中心编排不变，只优化执行层的数据搬运与约束规划：

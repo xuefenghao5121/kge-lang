@@ -10,7 +10,7 @@ description: "Supported capabilities, strategy fallbacks, and benchmark protocol
 | Capability | Host planning | Real NPU execution | Notes / boundaries |
 |---|---|---|---|
 | Dense MoE `relation_exec` / `grouped_exec` | Supported | Supported | Real ACLNN expert MLP; `--planner serial/parallel/auto/decision` |
-| Shared-weight expert merge | Supported (`relation_exec --planner decision`) | Supported | `weight_groups.txt`; groups 4→1 |
+| Shared-weight dense merge (MoE/multi-tower) | Supported (`relation_exec --planner decision`) | Supported | `weight_groups.txt`; relation merge + CostModel physical grouping; not applicable to KV/Beam |
 | KV `auto/shared/tiled/direct` | Supported | Supported | `kge_kv_runner`: `aclnnIndexSelect` + `aclnnReduceSum/aclnnAmax` |
 | KV reducers `sum` / `max` | Supported | Supported | Other reducers / custom contract lowering are planning extensions |
 | KV union/tiled inverse | Supported | Supported | Full forward and reverse mapping validation |

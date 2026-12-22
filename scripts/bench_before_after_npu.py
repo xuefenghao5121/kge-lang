@@ -187,8 +187,8 @@ def baseline_moe_like(workdir, warmup, iters, experts=None, weight_groups=None):
     return res
 
 
-def scenario_moe(workdir, warmup, iters, shared=False):
-    res = {"scenario": "moe_shared" if shared else "moe", "workdir": str(workdir)}
+def scenario_moe(workdir, warmup, iters, shared=False, name=None):
+    res = {"scenario": name or ("moe_shared" if shared else "moe"), "workdir": str(workdir)}
     res["baseline"] = baseline_moe_like(workdir, warmup, iters)
     import gc
     gc.collect(); torch.npu.empty_cache()
@@ -374,7 +374,7 @@ def scenario_kv(warmup, iters, pattern="identical", op="sum"):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--scenario", default="all",
-                    choices=["all", "moe", "moe_shared", "moe_long", "multitower",
+                    choices=["all", "moe", "moe_shared", "multitower_shared", "moe_long", "multitower",
                              "beam", "kv", "kv_disjoint", "kv_max"])
     ap.add_argument("--warmup", type=int, default=2)
     ap.add_argument("--iters", type=int, default=5)
@@ -386,6 +386,8 @@ def main():
         results.append(scenario_moe(MODELS / "qwen_moe_workload", args.warmup, args.iters))
     if args.scenario in ("all", "moe_shared"):
         results.append(scenario_moe(MODELS / "qwen_moe_shared_workload", args.warmup, args.iters, shared=True))
+    if args.scenario in ("all", "multitower_shared"):
+        results.append(scenario_moe(MODELS / "qwen_multitower_shared_workload", args.warmup, args.iters, shared=True, name="multitower_shared"))
     if args.scenario in ("all", "moe_long"):
         results.append(scenario_moe_long(max(1, args.warmup - 1), max(1, min(args.iters, 3))))
     if args.scenario in ("all", "multitower"):

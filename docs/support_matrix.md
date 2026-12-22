@@ -5,7 +5,7 @@
 | 能力 | Host 计划 | 真实 NPU 执行 | 说明/边界 |
 |---|---|---|---|
 | Dense MoE `relation_exec` / `grouped_exec` | 支持 | 支持 | 真实 ACLNN expert MLP；`--planner serial/parallel/auto/decision` |
-| 共享权重专家合并 | 支持（`relation_exec --planner decision`） | 支持 | `weight_groups.txt`；组数 4→1 |
+| 共享权重 dense 合并（MoE/多塔） | 支持（`relation_exec --planner decision`） | 支持 | `weight_groups.txt`；关系合并 + CostModel 物理分组；KV/Beam 无多 dense 权重共享语义 |
 | KV `auto/shared/tiled/direct` 策略 | 支持 | 支持 | `kge_kv_runner`：`aclnnIndexSelect` + `aclnnReduceSum/aclnnAmax` |
 | KV reducer `sum` / `max` | 支持 | 支持 | 其它 reducer / 自定义 contract lowering 仍为规划扩展 |
 | KV union/tiled inverse | 支持 | 支持 | 全量前向与反向映射校验 |
