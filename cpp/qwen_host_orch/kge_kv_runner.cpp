@@ -294,6 +294,8 @@ struct OptionsArgs {
   std::string binding_mode = "prepared";
   int workers = 1;
   int plan_repeat = 1;
+  double cal_aclnn_prepare_ns = 0.0, cal_aclnn_launch_ns = 0.0;
+  double cal_ge_prepare_ns = 0.0, cal_ge_launch_ns = 0.0;
   size_t tile_relations = 32;
   size_t relations = 512;
   int topk = 256;
@@ -326,6 +328,10 @@ OptionsArgs parse_args(int argc, char** argv) {
     else if (k == "--binding-mode") a.binding_mode = need();
     else if (k == "--workers") a.workers = std::stoi(need());
     else if (k == "--plan-repeat") a.plan_repeat = std::max(1, std::stoi(need()));
+    else if (k == "--aclnn-cost-prepare-ns") a.cal_aclnn_prepare_ns = std::stod(need());
+    else if (k == "--aclnn-cost-launch-ns") a.cal_aclnn_launch_ns = std::stod(need());
+    else if (k == "--ge-cost-prepare-ns") a.cal_ge_prepare_ns = std::stod(need());
+    else if (k == "--ge-cost-launch-ns") a.cal_ge_launch_ns = std::stod(need());
     else if (k == "--tile-relations") a.tile_relations = std::stoull(need());
     else if (k == "--relations") a.relations = std::stoull(need());
     else if (k == "--topk") a.topk = std::stoi(need());
@@ -518,6 +524,10 @@ int main(int argc, char** argv) try {
   breq.wants_graph_cache = true;
   kge::backend::BackendCostModel bcm;
   bcm.reuse_count = args.backend_reuse_count;
+  if (args.cal_aclnn_prepare_ns > 0 || args.cal_aclnn_launch_ns > 0)
+    bcm.calibrate(kge::backend::Kind::Aclnn, args.cal_aclnn_prepare_ns, args.cal_aclnn_launch_ns);
+  if (args.cal_ge_prepare_ns > 0 || args.cal_ge_launch_ns > 0)
+    bcm.calibrate(kge::backend::Kind::GE, args.cal_ge_prepare_ns, args.cal_ge_launch_ns);
   kge::backend::Kind chosen_kind = kge::backend::Kind::Aclnn;
   std::string backend_reason;
   double backend_cost_ns = 0.0;
@@ -779,6 +789,7 @@ int main(int argc, char** argv) try {
        << ",\"backend\":\"" << backend_name << "\""
        << ",\"backend_reason\":\"" << backend_reason << "\""
        << ",\"backend_cost_ns\":" << backend_cost_ns
+       << ",\"backend_cost_calibrated\":" << (bcm.calibrated ? 1 : 0)
        << ",\"backend_plan_commands\":" << backend_plan.commands.size()
        << ",\"backend_plan_cache_hit\":" << (backend_plan_cache_hit ? 1 : 0)
        << ",\"backend_budget_ok\":" << (backend_budget.within_budget ? 1 : 0)

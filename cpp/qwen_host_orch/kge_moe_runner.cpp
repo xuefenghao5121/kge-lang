@@ -914,6 +914,7 @@ struct BackendInfo {
   std::string profile;
   size_t streams = 2;
   double cost_ns = 0.0;
+  bool cost_calibrated = false;
 };
 
 struct BackendArtifactInfo {
@@ -1242,6 +1243,7 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
         << ",\"backend\":\"" << backend.name << "\""
         << ",\"backend_reason\":\"" << backend.reason << "\""
         << ",\"backend_cost_ns\":" << backend.cost_ns
+        << ",\"backend_cost_calibrated\":" << (backend.cost_calibrated ? 1 : 0)
         << ",\"policy_profile\":\"" << backend.profile << "\""
         << ",\"backend_plan_commands\":" << backend_artifact.commands
         << ",\"backend_plan_cache_hit\":" << (backend_artifact.cache_hit ? 1 : 0)
@@ -1826,6 +1828,7 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
         << ",\"backend\":\"" << backend.name << "\""
         << ",\"backend_reason\":\"" << backend.reason << "\""
         << ",\"backend_cost_ns\":" << backend.cost_ns
+        << ",\"backend_cost_calibrated\":" << (backend.cost_calibrated ? 1 : 0)
         << ",\"policy_profile\":\"" << backend.profile << "\""
         << ",\"backend_plan_commands\":" << backend_artifact.commands
         << ",\"backend_plan_cache_hit\":" << (backend_artifact.cache_hit ? 1 : 0)
@@ -2174,6 +2177,8 @@ int main(int argc, char** argv) {
   size_t physical_group_rows = kge::policy::get_u64(profile, "physical_group_rows", 0);
   std::string backend_flag = kge::policy::get_str(profile, "backend", "auto");
   std::string precision = "bf16";
+  double cal_aclnn_prepare_ns = 0.0, cal_aclnn_launch_ns = 0.0;
+  double cal_ge_prepare_ns = 0.0, cal_ge_launch_ns = 0.0;
   std::string dump_plan_path;
   std::string dump_output_path;
   std::string dump_backend_plan_path;
@@ -2236,6 +2241,10 @@ int main(int argc, char** argv) {
     else if (a == "--cost-shared-group-rows") cost_model.shared_group_rows = std::stoull(need("--cost-shared-group-rows"));
     else if (a == "--backend") backend_flag = need("--backend");
     else if (a == "--precision") precision = need("--precision");
+    else if (a == "--aclnn-cost-prepare-ns") cal_aclnn_prepare_ns = std::stod(need("--aclnn-cost-prepare-ns"));
+    else if (a == "--aclnn-cost-launch-ns") cal_aclnn_launch_ns = std::stod(need("--aclnn-cost-launch-ns"));
+    else if (a == "--ge-cost-prepare-ns") cal_ge_prepare_ns = std::stod(need("--ge-cost-prepare-ns"));
+    else if (a == "--ge-cost-launch-ns") cal_ge_launch_ns = std::stod(need("--ge-cost-launch-ns"));
     else if (a == "--dump-plan") dump_plan_path = need("--dump-plan");
     else if (a == "--dump-output") dump_output_path = need("--dump-output");
     else if (a == "--dump-backend-plan") dump_backend_plan_path = need("--dump-backend-plan");
@@ -2308,6 +2317,8 @@ int main(int argc, char** argv) {
   breq.needs_async = true; breq.wants_graph_cache = true;
   kge::backend::BackendCostModel bcm;
   bcm.reuse_count = backend_reuse_count;
+  bcm.calibrate(kge::backend::Kind::Aclnn, cal_aclnn_prepare_ns, cal_aclnn_launch_ns);
+  bcm.calibrate(kge::backend::Kind::GE, cal_ge_prepare_ns, cal_ge_launch_ns);
   kge::backend::Kind chosen_kind = kge::backend::Kind::Aclnn;
   std::string chosen_reason;
   double chosen_cost_ns = 0.0;
@@ -2327,7 +2338,7 @@ int main(int argc, char** argv) {
   BackendInfo backend_info{std::string(kge::backend::kind_name(chosen_kind)),
                            chosen_reason, chosen_kind,
                            dump_backend_plan_path, artifact_cache_dir, backend_budget_bytes,
-                           policy_profile_path, execution_streams, chosen_cost_ns};
+                           policy_profile_path, execution_streams, chosen_cost_ns, bcm.calibrated};
   if (experts <= 0 || iters <= 0 || repeat <= 0 || row_limit < 0 || !std::isfinite(tol) || tol < 0 ||
       (!online && row_limit) || (online && (validate_rows || force_parallel_plan))) {
     std::cerr << "invalid arguments: --row-limit is online only; online modes require full validation "

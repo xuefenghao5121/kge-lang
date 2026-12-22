@@ -367,3 +367,8 @@ Next work stays on the Host orchestration track: relation planning/decision cost
 3. **Cost calibration and incremental cache foundation**
    - `BackendCostModel` adds measured prepare/launch calibration fields and `calibrate()`; estimates prefer measured values;
    - existing snapshot PlanCache/BindingGuard plus new `IncrementalGroupCache` (group content-fingerprint reuse) provide the basis for multi-snapshot incremental reuse.
+
+
+### 25.1 Cost model calibration and incremental cache API completed
+- MoE/KV runners accept `--aclnn-cost-prepare-ns/--aclnn-cost-launch-ns/--ge-cost-prepare-ns/--ge-cost-launch-ns`; measured values feed `BackendCostModel::calibrate()`, backend estimates/selection and output `backend_cost_calibrated`;
+- `IncrementalGroupCache` API completed: group content fingerprint reuse for unchanged groups with reused/new stats; existing snapshot PlanCache/BindingGuard keeps whole-plan hit/invalidation protection.

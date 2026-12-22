@@ -352,3 +352,8 @@ Host 加速来源（全部来自关系中心编排）：
 3. **成本模型校准与增量缓存基础**
    - `BackendCostModel` 增加 measured prepare/launch 校准字段与 `calibrate()`，estimate 优先使用实测值；
    - `plan_cache.hpp` 现有 snapshot PlanCache/BindingGuard + 新增 `IncrementalGroupCache`（按 group 内容 fingerprint 复用未变化 group），为后续多 snapshot 请求循环提供增量复用基础。
+
+
+### 25.1 成本模型校准与增量缓存 API 完成
+- MoE/KV runner 增加 `--aclnn-cost-prepare-ns/--aclnn-cost-launch-ns/--ge-cost-prepare-ns/--ge-cost-launch-ns`，实测值经 `BackendCostModel::calibrate()` 参与 `estimate_backend_ns` 与后端选择，结果输出 `backend_cost_calibrated`；
+- `IncrementalGroupCache` API 完成：group 内容 fingerprint 匹配复用未变 group，并输出 reused/new 统计；现有 snapshot PlanCache/BindingGuard 保持整计划命中与失效保护。
