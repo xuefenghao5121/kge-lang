@@ -10,6 +10,7 @@ membership come from the plan. GE currently executes the MoE op chain in FP32
 rows back to the workload reference by token id.
 """
 import argparse
+import hashlib
 import json
 import os
 import time
@@ -20,7 +21,7 @@ import torch_npu  # noqa: F401
 import acl
 from ge.ge_global import GeApi
 from ge.es import GraphBuilder, nn as es_nn, math as es_math
-from ge.graph import Tensor, DataType, Format, Placement
+from ge.graph import Graph, Tensor, DataType, Format, Placement
 from ge.session import Session
 
 
@@ -46,6 +47,7 @@ def main():
     ap.add_argument("--iters", type=int, default=5)
     ap.add_argument("--tol", type=float, default=0.05)
     ap.add_argument("--aclnn-output", default="")
+    ap.add_argument("--artifact-cache-dir", default="")
     args = ap.parse_args()
 
     wdir = args.workload_dir
@@ -73,7 +75,24 @@ def main():
     acl.init()
     acl.rt.set_device(0)
     GeApi.ge_initialize({"ge.exec.deviceId": "0"})
-    b = GraphBuilder("kge_moe_ge_backend")
+    key_basis = {
+        "plan_fingerprint": plan.get("schedule", {}).get("fingerprint"),
+        "K": K, "NE": NE, "total": total,
+        "groups": [[int(g["expert"]), int(g["rows"])] for g in groups],
+    }
+    cache_key = hashlib.sha1(json.dumps(key_basis, sort_keys=True).encode()).hexdigest()
+    air_path = os.path.join(args.artifact_cache_dir, cache_key + ".air") if args.artifact_cache_dir else ""
+    graph = None
+    graph_cache_hit = 0
+    graph_build_t0 = time.perf_counter()
+    if air_path and os.path.exists(air_path):
+        try:
+            graph = Graph("kge_moe_ge_backend")
+            graph.load_from_air(air_path)
+            graph_cache_hit = 1
+        except Exception:
+            graph = None
+    b = None
     xs, ws, refs = [], [], []
     weights = {}
     for gi, g in enumerate(groups):
@@ -90,19 +109,26 @@ def main():
                 bf16_to_f32(os.path.join(ed, "down.bin"), (NE, K)),
             )
         wg, wu, wdown = weights[expert]
-        tx = b.create_input(gi * 4 + 0, name=f"x{gi}", data_type=DataType.DT_FLOAT, shape=[rows, K])
-        twg = b.create_input(gi * 4 + 1, name=f"wg{gi}", data_type=DataType.DT_FLOAT, shape=[K, NE])
-        twu = b.create_input(gi * 4 + 2, name=f"wu{gi}", data_type=DataType.DT_FLOAT, shape=[K, NE])
-        twd = b.create_input(gi * 4 + 3, name=f"wd{gi}", data_type=DataType.DT_FLOAT, shape=[NE, K])
-        gate = es_nn.MatMulV2(tx, twg)
-        up = es_nn.MatMulV2(tx, twu)
-        act = es_math.Mul(es_nn.Swish(gate), up)
-        y = es_nn.MatMulV2(act, twd)
-        xs.append((tx, x))
-        ws.append((twg, wg, twu, wu, twd, wdown))
-        refs.append(y)
-
-    graph = b.build_and_reset(refs)
+        if graph is None:
+            if b is None:
+                b = GraphBuilder("kge_moe_ge_backend")
+            tx = b.create_input(gi * 4 + 0, name=f"x{gi}", data_type=DataType.DT_FLOAT, shape=[rows, K])
+            twg = b.create_input(gi * 4 + 1, name=f"wg{gi}", data_type=DataType.DT_FLOAT, shape=[K, NE])
+            twu = b.create_input(gi * 4 + 2, name=f"wu{gi}", data_type=DataType.DT_FLOAT, shape=[K, NE])
+            twd = b.create_input(gi * 4 + 3, name=f"wd{gi}", data_type=DataType.DT_FLOAT, shape=[NE, K])
+            gate = es_nn.MatMulV2(tx, twg)
+            up = es_nn.MatMulV2(tx, twu)
+            act = es_math.Mul(es_nn.Swish(gate), up)
+            y = es_nn.MatMulV2(act, twd)
+            refs.append(y)
+        xs.append((None, x))
+        ws.append((None, wg, None, wu, None, wdown))
+    if graph is None:
+        graph = b.build_and_reset(refs)
+        if air_path:
+            os.makedirs(args.artifact_cache_dir, exist_ok=True)
+            graph.save_to_air(air_path)
+    graph_build_ms = (time.perf_counter() - graph_build_t0) * 1e3
     sess = Session({"ge.exec.deviceId": "0"})
     assert sess.add_graph(0, graph) == 0
     load_t0 = time.perf_counter()
@@ -180,6 +206,9 @@ def main():
         "groups": len(groups),
         "rows": sum(int(g["rows"]) for g in groups),
         "iters": args.iters,
+        "graph_cache_key": cache_key,
+        "graph_cache_hit": graph_cache_hit,
+        "graph_build_ms": graph_build_ms,
         "load_ms": load_ms,
         "host_submit_ms_median": float(np.median(host_samples)),
         "sync_wait_ms_median": float(np.median(sync_samples)),

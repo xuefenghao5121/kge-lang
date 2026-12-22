@@ -69,7 +69,7 @@ bash cpp/qwen_host_orch/build_kv_runner.sh
 | Buffer slot / 异步 | schedule slot；distinct-expert 异步单次 sync | 去掉每 group sync | distinct-expert 完成；同 expert 待做 |
 | 多 stream/event | 按 schedule 分配 stream/event | 更多 Host/Device 重叠 | 待实现 |
 | KV/Beam 统一 contract | 同 capability/cache/diff 流程 | 全场景后端可插拔 | MoE adapter 已做；KV/Beam 待扩展 |
-| Shape 特化缓存 | fingerprint 缓存、冷/热图 | 避免 GE 重复重载/特化 | backend plan 缓存完成；GE 图缓存待做 |
+| Shape 特化缓存 | fingerprint 缓存 lowered backend plan 与 GE AIR graph | 避免重复图构建/特化 | 已实现 AIR graph cache（hit 0→1，build 43→34ms）；session 编译/加载持久缓存待做（load 仍约 10s） |
 | Artifact 预算 | metadata+artifact 超限 fail-closed | 后端内存可控 | `--backend-budget-bytes` 已验证 |
 | 诊断/golden | plan/backend JSON/DOT/fingerprint 测试 | 回归/调试可见性 | 已实现 |
 | 离线策略 profile | `policy_profile.hpp` + `--policy-profile PATH` 加载 planner/cost/physical tile/KV/backend/cache/budget 默认值 | 消除硬编码阈值，按目标机/后端切换策略 | 已实现；真机 shared workload 验证 `physical_group_rows=128` |
