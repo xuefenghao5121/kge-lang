@@ -28,13 +28,13 @@ Ordinary PyTorch/torch_npu implementation without KGE-LANG (before) vs KGE-LANG 
 | KV identical sum (512 relations) | 33.466 / 33.581 | 0.624 / **1.018** | **32.99×** |
 | KV disjoint sum | 35.157 / 35.259 | 1.244 / **1.794** | **19.66×** |
 | KV identical max | 33.823 / 33.927 | 0.608 / **0.779** | **43.54×** |
-| MoE 1024 tokens (111 relations) | 0.578 / 2.490 | 0.424 / 1.516 | **1.64×** |
-| Shared-weight MoE 1024 tokens | 0.533 / 2.432 | 0.378 / 1.232 | **1.97×** |
-| MoE 1M tokens (2048 relations) | 0.580 / 1944.719 | 98.522 / 1760.316 | **1.10×** |
-| Multi-tower 1M tokens (3 towers) | 0.457 / 1921.690 | 97.773 / 1722.550 | **1.12×** |
+| MoE 1024 tokens (111 relations) | 0.517 / 2.321 | 0.413 / 1.232 | **1.88×** |
+| Shared-weight MoE 1024 tokens | 0.517 / 2.525 | 0.404 / 1.285 | **1.96×** |
+| MoE 1M tokens (2048 relations) | 0.550 / 1892.127 | 200.884 / 1747.485 | **1.08×** |
+| Multi-tower 1M tokens (3 towers) | 0.455 / 1888.426 | 214.579 / 1825.076 | **1.03×** |
 | Constrained Beam (256 branches) | 0.242 / 2.598 | 0.197 / 2.665 | 0.97× |
 
-Takeaways: KV wins 20–44× E2E; after parallel Host pack/scatter, short MoE wins 1.64× and large MoE/multi-tower win 1.10×/1.12× E2E; sparse Trie planning makes Beam basically tied (0.97×); shared-weight MoE wins 1.97× E2E (Host 1.41×) after CostModel physical-group decoupling. Full protocol/raw data/reproduction: [reports/en/before_after_user_baseline_validation.md](reports/en/before_after_user_baseline_validation.md); script `scripts/bench_before_after_npu.py`, raw results `data/before_after_user_baselines/`.
+Takeaways: KV wins 20–44× E2E; after parallel Host pack/scatter and plan-level async submission, short MoE wins 1.88× and large MoE/multi-tower win 1.08×/1.03× E2E; sparse Trie planning makes Beam basically tied (0.97×); shared-weight MoE wins 1.96× E2E (Host 1.28×) after CostModel physical-group decoupling. Full protocol/raw data/reproduction: [reports/en/before_after_user_baseline_validation.md](reports/en/before_after_user_baseline_validation.md); script `scripts/bench_before_after_npu.py`, raw results `data/before_after_user_baselines/`.
 
 ## Internal Baselines/Ablations and Historical Real-NPU Results (Ascend910_9362, CANN 9.2.0)
 

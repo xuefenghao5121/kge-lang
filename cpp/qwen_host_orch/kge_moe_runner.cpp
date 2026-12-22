@@ -803,6 +803,16 @@ struct BackendInfo {
   std::string reason;
 };
 
+bool plan_has_unique_experts(const kge::moe::ExecutionPlan& plan) {
+  std::vector<int> seen;
+  seen.reserve(plan.groups.size());
+  for (const auto& g : plan.groups) {
+    if (std::find(seen.begin(), seen.end(), g.expert) != seen.end()) return false;
+    seen.push_back(g.expert);
+  }
+  return true;
+}
+
 int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
                i64 row_limit, int repeat, int iters, double tol, const std::string& json_out,
                const std::string& policy, int planner_threads, size_t min_tokens,
@@ -886,6 +896,46 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
       sync_ns += t3 - t2;
       d2h_ns += now_ns() - t3;
     };
+    auto run_plan = [&](const kge::moe::ExecutionPlan& pl) -> const std::vector<uint16_t>& {
+      if (plan_has_unique_experts(pl)) {
+        return kge::moe::execute_with_workspace_async(
+            pl, w.input, w.K,
+            [&](size_t gi, int expert, size_t rows, const uint16_t* src) {
+              auto& ec = ctx.experts.at(expert);
+              bool use_bound = prepared && moe_binding &&
+                               gi < moe_binding->groups.size();
+              if (use_bound) {
+                const auto& gb = moe_binding->groups[gi];
+                use_bound = gb.expert == expert && gb.rows == static_cast<i64>(rows);
+              }
+              if (!use_bound) bind_rows(ec, rows, w.K, w.NE);
+              const size_t bytes = rows * w.K * sizeof(uint16_t);
+              auto t0 = now_ns();
+              check_acl(aclrtMemcpy(ec.d_x, bytes, src, bytes, ACL_MEMCPY_HOST_TO_DEVICE), "pack H2D");
+              auto t1 = now_ns();
+              if (use_bound) moe_binding->submit_group(gi, ec, ctx);
+              else submit_expert(ec, ctx, 0);
+              auto t2 = now_ns();
+              h2d_ns += t1 - t0;
+              launch_ns += t2 - t1;
+            },
+            [&]() {
+              auto t0 = now_ns();
+              run_sync(ctx);
+              sync_ns += now_ns() - t0;
+            },
+            [&](size_t, int expert, size_t rows, uint16_t* dst) {
+              auto& ec = ctx.experts.at(expert);
+              const size_t bytes = rows * w.K * sizeof(uint16_t);
+              auto t0 = now_ns();
+              check_acl(aclrtMemcpy(dst, bytes, ec.d_out, bytes, ACL_MEMCPY_DEVICE_TO_HOST), "result D2H");
+              d2h_ns += now_ns() - t0;
+            },
+            stats, workspace);
+      }
+      compute_group = 0;
+      return kge::moe::execute_with_workspace(pl, w.input, w.K, compute, stats, workspace);
+    };
     for (int it = 0; it < (rep < 0 ? 1 : iters); ++it) {
       kge::moe::PlanStats step;
       CachedOnlinePlan local_hold;
@@ -934,9 +984,7 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
           binding_groups = moe_binding->groups.size();
               }
       }
-      compute_group = 0;
-      const auto& output =
-          kge::moe::execute_with_workspace(cp->plan, w.input, w.K, compute, stats, workspace);
+      const auto& output = run_plan(cp->plan);
       wall_ns += now_ns() - start;
       totals.reason = cp->stats.reason;
       totals.workers = std::max(totals.workers, cp->stats.workers);
@@ -1335,6 +1383,46 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
       sync_ns += t3 - t2;
       d2h_ns += now_ns() - t3;
     };
+    auto run_plan = [&](const kge::moe::ExecutionPlan& pl) -> const std::vector<uint16_t>& {
+      if (plan_has_unique_experts(pl)) {
+        return kge::moe::execute_with_workspace_async(
+            pl, w.input, w.K,
+            [&](size_t gi, int expert, size_t rows, const uint16_t* src) {
+              auto& ec = ctx.experts.at(expert);
+              bool use_bound = prepared && moe_binding &&
+                               gi < moe_binding->groups.size();
+              if (use_bound) {
+                const auto& gb = moe_binding->groups[gi];
+                use_bound = gb.expert == expert && gb.rows == static_cast<i64>(rows);
+              }
+              if (!use_bound) bind_rows(ec, rows, w.K, w.NE);
+              const size_t bytes = rows * w.K * sizeof(uint16_t);
+              auto t0 = now_ns();
+              check_acl(aclrtMemcpy(ec.d_x, bytes, src, bytes, ACL_MEMCPY_HOST_TO_DEVICE), "pack H2D");
+              auto t1 = now_ns();
+              if (use_bound) moe_binding->submit_group(gi, ec, ctx);
+              else submit_expert(ec, ctx, 0);
+              auto t2 = now_ns();
+              h2d_ns += t1 - t0;
+              launch_ns += t2 - t1;
+            },
+            [&]() {
+              auto t0 = now_ns();
+              run_sync(ctx);
+              sync_ns += now_ns() - t0;
+            },
+            [&](size_t, int expert, size_t rows, uint16_t* dst) {
+              auto& ec = ctx.experts.at(expert);
+              const size_t bytes = rows * w.K * sizeof(uint16_t);
+              auto t0 = now_ns();
+              check_acl(aclrtMemcpy(dst, bytes, ec.d_out, bytes, ACL_MEMCPY_DEVICE_TO_HOST), "result D2H");
+              d2h_ns += now_ns() - t0;
+            },
+            stats, workspace);
+      }
+      compute_group = 0;
+      return kge::moe::execute_with_workspace(pl, w.input, w.K, compute, stats, workspace);
+    };
     for (int it = 0; it < (rep < 0 ? 1 : iters); ++it) {
       const auto start = now_ns();
       const auto cache_key = make_decision_cache_key(w, row_limit, opt);
@@ -1437,8 +1525,7 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
       decision_fb_non_assoc += dplan.stats.fallback_non_associative;
       decision_fb_non_det += dplan.stats.fallback_non_deterministic;
       decision_imbalance = std::max(decision_imbalance, dplan.stats.load_imbalance);
-      const auto& output =
-          kge::moe::execute_with_workspace(cp->execution, w.input, w.K, compute, stats, workspace);
+      const auto& output = run_plan(cp->execution);
       wall_ns += now_ns() - start;
       auto vr = validate_tokens(w, output, tol);
       valid += vr.ok;

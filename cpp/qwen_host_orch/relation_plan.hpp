@@ -432,6 +432,70 @@ const std::vector<T>& execute_with_workspace(const ExecutionPlan& plan,
   return workspace.output;
 }
 
+// Plan-level async execution: launch() may enqueue H2D + device work without
+// synchronizing; sync_once() is called once after all group launches; finish()
+// performs D2H for one group. The caller must only use this when groups do not
+// reuse the same device buffer (e.g. distinct expert slots).
+template<class T, class Launch, class SyncOnce, class Finish>
+const std::vector<T>& execute_with_workspace_async(
+    const ExecutionPlan& plan, const std::vector<T>& input, size_t width,
+    Launch launch, SyncOnce sync_once, Finish finish, ExecutionStats& stats,
+    ExecutionWorkspace<T>& workspace) {
+  if (!width || input.size() % width || input.size() / width != plan.tokens)
+    throw std::invalid_argument("bad input buffer");
+  workspace.output.resize(input.size());
+  auto copy_rows = [](const T* src, T* dst, size_t rows, size_t width,
+                      const size_t* idx, bool gather) {
+    const size_t bytes = width * sizeof(T);
+    auto run = [&](size_t begin, size_t end) {
+      for (size_t i = begin; i < end; ++i) {
+        if (gather) std::memcpy(dst + i * width, src + idx[i] * width, bytes);
+        else std::memcpy(dst + idx[i] * width, src + i * width, bytes);
+      }
+    };
+    unsigned hw = std::thread::hardware_concurrency();
+    size_t threads = std::min<size_t>(16, hw ? hw : 1);
+    if (rows < 4096 || width < 64) threads = 1;
+    if (threads <= 1) { run(0, rows); return; }
+    std::vector<std::thread> workers;
+    workers.reserve(threads - 1);
+    for (size_t k = 1; k < threads; ++k) {
+      workers.emplace_back(run, rows * k / threads, rows * (k + 1) / threads);
+    }
+    run(0, rows / threads);
+    for (auto& w : workers) w.join();
+  };
+  for (size_t gi = 0; gi < plan.groups.size(); ++gi) {
+    const auto& g = plan.groups[gi];
+    auto t = clock_ns();
+    const size_t n = g.reads.size();
+    if (!n || n > plan.tokens || n != g.writes.size())
+      throw std::invalid_argument("bad group size");
+    workspace.packed.resize(n * width);
+    for (size_t i = 0; i < n; ++i) {
+      if (g.reads[i] >= plan.tokens || g.writes[i] >= plan.tokens)
+        throw std::invalid_argument("out of range token");
+    }
+    copy_rows(input.data(), workspace.packed.data(), n, width, g.reads.data(), true);
+    stats.pack_ns += clock_ns() - t;
+    stats.peak_row_bytes = std::max(stats.peak_row_bytes, 2 * n * width * sizeof(T));
+    stats.rows += n;
+    ++stats.submissions;
+    launch(gi, g.expert, n, workspace.packed.data());
+  }
+  sync_once();
+  for (size_t gi = 0; gi < plan.groups.size(); ++gi) {
+    const auto& g = plan.groups[gi];
+    const size_t n = g.reads.size();
+    workspace.result.resize(n * width);
+    finish(gi, g.expert, n, workspace.result.data());
+    auto t = clock_ns();
+    copy_rows(workspace.result.data(), workspace.output.data(), n, width, g.writes.data(), false);
+    stats.scatter_ns += clock_ns() - t;
+  }
+  return workspace.output;
+}
+
 template<class T, class Compute>
 std::vector<T> execute(const ExecutionPlan& plan, const std::vector<T>& input,
                        size_t width, Compute compute, ExecutionStats& stats) {

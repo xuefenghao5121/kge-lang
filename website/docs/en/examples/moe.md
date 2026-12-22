@@ -42,11 +42,11 @@ python3 scripts/prepare_shared_weight_workload.py
 
 | Scenario | Typical user before (Host / E2E) | KGE-LANG after (Host / E2E) | E2E speedup |
 |---|---|---:|---:|
-| MoE 1024 tokens (111 relations) | 0.578 / 2.490 ms | 0.424 / 1.516 ms | **1.64×** |
-| Shared-weight MoE 1024 tokens | 0.533 / 2.432 ms | 0.378 / 1.232 ms | **1.97×** |
-| MoE 1M tokens (2048 relations) | 0.580 / 1944.719 ms | 98.522 / 1760.316 ms | **1.10×** |
+| MoE 1024 tokens (111 relations) | 0.517 / 2.321 ms | 0.413 / 1.232 ms | **1.88×** |
+| Shared-weight MoE 1024 tokens | 0.517 / 2.525 ms | 0.404 / 1.285 ms | **1.96×** |
+| MoE 1M tokens (2048 relations) | 0.550 / 1892.127 ms | 200.884 / 1747.485 ms | **1.08×** |
 
-After parallel Host pack/scatter and CostModel physical grouping for shared weights, short MoE wins 1.64× E2E, large MoE wins 1.10×, and shared-weight MoE wins 1.97×. See [Results](../benchmarks/results.md) and `reports/before_after_user_baseline_validation.md`.
+After parallel Host pack/scatter, plan-level async submission, and CostModel physical grouping for shared weights, short MoE wins 1.88× E2E, large MoE wins 1.08×, and shared-weight MoE wins 1.96×. See [Results](../benchmarks/results.md) and `reports/before_after_user_baseline_validation.md`.
 
 ## Prepared binding and plan cache
 

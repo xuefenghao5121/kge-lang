@@ -32,10 +32,10 @@ On real `Ascend910_9362` (1M tokens, 3 towers):
 
 | Implementation | Host | E2E |
 |---|---:|---:|
-| PyTorch/torch_npu eager per-tower loop (typical user) | 0.457 ms | 1921.690 ms |
-| KGE-LANG parallel + prepared | 97.773 ms | 1722.550 ms |
+| PyTorch/torch_npu eager per-tower loop (typical user) | 0.455 ms | 1888.426 ms |
+| KGE-LANG parallel + prepared | 214.579 ms | 1825.076 ms |
 
-After parallel Host pack/scatter, KGE is **1.12× faster in E2E** than the typical PyTorch implementation (pack 97 ms, scatter 56 ms); the older 13.3× grouped/bucketed comparison was an internal ablation, not a typical-user baseline. See [Results](../benchmarks/results.md).
+After parallel Host pack/scatter and plan-level async submission, KGE is **1.03× faster in E2E** than the typical PyTorch implementation (pack 214 ms, scatter 56 ms); the older 13.3× grouped/bucketed comparison was an internal ablation, not a typical-user baseline. See [Results](../benchmarks/results.md).
 
 ## How async double buffering works
 

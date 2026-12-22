@@ -67,6 +67,33 @@ int main() {
   assert(dot.find("group 0") != std::string::npos && dot.find("g0 -> g1") != std::string::npos);
   auto js = kge::moe::plan_to_json(plan, sched);
   assert(js.find("schedule") != std::string::npos && js.find("slot") != std::string::npos);
-  std::cout << "PASS: backend capability, artifact cache, differential check, schedule, plan dump\n";
+
+  // plan-level async executor: all launches before one sync, then D2H/scatter.
+  kge::moe::ExecutionPlan ap;
+  ap.tokens = 3; ap.relations = 2;
+  ap.groups.resize(2);
+  ap.groups[0].expert = 0; ap.groups[0].reads = {0, 2}; ap.groups[0].writes = {0, 2};
+  ap.groups[1].expert = 1; ap.groups[1].reads = {1}; ap.groups[1].writes = {1};
+  std::vector<uint16_t> in{1, 2, 3, 4, 5, 6};
+  kge::moe::ExecutionWorkspace<uint16_t> ws;
+  kge::moe::ExecutionStats st;
+  std::vector<std::vector<uint16_t>> dev(2);
+  int events = 0;
+  auto& aout = kge::moe::execute_with_workspace_async(
+      ap, in, 2,
+      [&](size_t gi, int expert, size_t rows, const uint16_t* src) {
+        assert(events == static_cast<int>(gi));
+        dev[expert].assign(src, src + rows * 2);
+        ++events;
+      },
+      [&]() { assert(events == 2); ++events; },
+      [&](size_t, int expert, size_t rows, uint16_t* dst) {
+        assert(events >= 3);
+        for (size_t i = 0; i < rows * 2; ++i) dst[i] = static_cast<uint16_t>(dev[expert][i] + 10);
+      },
+      st, ws);
+  assert(events == 3 && st.submissions == 2 && st.rows == 3);
+  assert(aout == (std::vector<uint16_t>{11, 12, 13, 14, 15, 16}));
+  std::cout << "PASS: backend capability, artifact cache, differential check, schedule, async executor, plan dump\n";
   return 0;
 }

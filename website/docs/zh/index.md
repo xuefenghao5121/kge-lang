@@ -89,13 +89,13 @@ ExecutionPlan(groups, members, reads, writes, expert, reducer, mapping)
 | KV identical，sum（512 关系） | 33.581 ms | **1.018 ms** | **32.99×** |
 | KV disjoint，sum | 35.259 ms | **1.794 ms** | **19.66×** |
 | KV identical，max | 33.927 ms | **0.779 ms** | **43.54×** |
-| MoE 1024 tokens（111 关系） | 2.490 ms | **1.516 ms** | **1.64×** |
-| 共享权重 MoE 1024 tokens | 2.432 ms | **1.232 ms** | **1.97×** |
-| MoE 1M tokens（2048 关系） | 1944.719 ms | **1760.316 ms** | **1.10×** |
-| 多塔 1M tokens | 1921.690 ms | **1722.550 ms** | **1.12×** |
+| MoE 1024 tokens（111 关系） | 2.321 ms | **1.232 ms** | **1.88×** |
+| 共享权重 MoE 1024 tokens | 2.525 ms | **1.285 ms** | **1.96×** |
+| MoE 1M tokens（2048 关系） | 1892.127 ms | **1747.485 ms** | **1.08×** |
+| 多塔 1M tokens | 1888.426 ms | **1825.076 ms** | **1.03×** |
 | 约束 Beam（256 branches） | 2.598 ms | 2.665 ms | 0.97× |
 
-KV 收益明显（Host 也快 28–56×）。并行 Host pack/scatter 与稀疏 Trie 规划后，短 MoE E2E 提升 1.64×，大 MoE/多塔提升 1.10×/1.12×，Beam 基本持平（0.97×），共享权重 MoE 经 CostModel 物理分组后 E2E 提升 1.97×。完整表格与剩余瓶颈见[实测结果](benchmarks/results.md)。
+KV 收益明显（Host 也快 28–56×）。并行 Host pack/scatter、稀疏 Trie 规划与计划级异步提交后，短 MoE E2E 提升 1.88×，大 MoE/多塔提升 1.08×/1.03×，Beam 基本持平（0.97×），共享权重 MoE 经 CostModel 物理分组后 E2E 提升 1.96×。完整表格与剩余瓶颈见[实测结果](benchmarks/results.md)。
 
 ## 这个站点包含什么
 
