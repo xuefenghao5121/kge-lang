@@ -169,12 +169,12 @@
   {
     "scenario": "moe_shared",
     "baseline_name": "PyTorch/torch_npu eager per-expert loop (host input/output boundary)",
-    "baseline_host_ms": 0.5322,
-    "kge_host_ms": 0.2445,
-    "host_speedup": 2.18,
-    "baseline_e2e_ms": 2.7603,
-    "kge_e2e_ms": 2.9271,
-    "e2e_speedup": 0.94,
+    "baseline_host_ms": 0.5332,
+    "kge_host_ms": 0.3775,
+    "host_speedup": 1.41,
+    "baseline_e2e_ms": 2.4316,
+    "kge_e2e_ms": 1.2317,
+    "e2e_speedup": 1.97,
     "baseline_validation": {
       "validation_total": 1024,
       "validation_ok": 1024,
@@ -185,14 +185,14 @@
       "validation_total": 5120,
       "validation_ok": 5120,
       "max_abs_err": 0.001953125,
-      "checksum": "531386386703359772",
+      "checksum": "303011403178918927",
       "bad": null
     },
-    "kge_prepare_ms": 1.3292,
-    "kge_pack_ms": 0.186,
-    "kge_scatter_ms": 0.1351,
-    "kge_plan_ms": 0.0013,
-    "kge_sync_wait_ms": 0.1694
+    "kge_prepare_ms": 0.9953,
+    "kge_pack_ms": 0.2025,
+    "kge_scatter_ms": 0.1614,
+    "kge_plan_ms": 0.0011,
+    "kge_sync_wait_ms": 0.1741
   },
   {
     "scenario": "multitower",

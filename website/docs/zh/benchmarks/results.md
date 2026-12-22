@@ -19,7 +19,7 @@ description: "Ascend910_9362 + CANN 9.2.0 上的一般用户使用 KGE-LANG 前�
 | 场景 | 未使用 KGE-LANG 的一般实现（before） | 使用 KGE-LANG（after） | Host 加速 | E2E 加速 | 校验 |
 |---|---|---:|---:|---:|---|
 | MoE 1024 tokens（4 experts，111 关系） | PyTorch eager per-expert loop：Host 0.578 ms / E2E 2.490 ms | KGE `relation_exec --planner decision --prepared`：0.424 / 1.516 ms | 1.36× | **1.64×** | 1024/1024 vs 5120/5120 通过 |
-| 共享权重 MoE 1024 tokens | PyTorch eager per-expert loop（共享权重）：0.532 / 2.760 ms | KGE decision（权重合并）：0.245 / 2.927 ms | 2.18× | 0.94× | 1024/1024 vs 5120/5120 通过 |
+| 共享权重 MoE 1024 tokens | PyTorch eager per-expert loop（共享权重）：0.533 / 2.432 ms | KGE decision（权重合并 + CostModel 物理分组 256）：0.378 / 1.232 ms | 1.41× | **1.97×** | 1024/1024 vs 5120/5120 通过 |
 | MoE 1M tokens（2048 关系） | PyTorch eager per-expert loop：0.580 / 1944.719 ms | KGE parallel + prepared：98.522 / 1760.316 ms | 0.01× | **1.10×** | 1048576/1048576 vs 2097152/2097152 通过 |
 | 多塔 1M tokens（3 towers，6144 关系） | PyTorch eager per-tower loop：0.457 / 1921.690 ms | KGE parallel + prepared：97.773 / 1722.550 ms | 0.00× | **1.12×** | 1048576/1048576 vs 2097152/2097152 通过 |
 | 约束 Beam（256 branches，OneRec SID Trie） | PyTorch batched lm_head + Python trie traversal：0.242 / 2.598 ms | KGE beam runner：0.197 / 2.665 ms | 1.23× | 0.97× | 705536/705536 vs 705536/705536 通过 |
@@ -27,13 +27,13 @@ description: "Ascend910_9362 + CANN 9.2.0 上的一般用户使用 KGE-LANG 前�
 | KV disjoint，sum | torch_npu per-relation `index_select` + `sum`：35.157 / 35.259 ms | KGE KV auto + prepared：1.244 / 1.794 ms | **28.26×** | **19.66×** | 512/512 vs 512/512 通过 |
 | KV identical，max | torch_npu per-relation `index_select` + `amax`：33.823 / 33.927 ms | KGE KV auto + prepared：0.608 / 0.779 ms | **55.61×** | **43.54×** | 512/512 vs 512/512 通过 |
 
-KGE 的 `prepare_ms` 独立于稳态指标：短 MoE 0.867ms、共享权重 MoE 1.329ms、长 MoE 215.650ms、多塔 231.632ms、KV identical sum 1.047ms、KV disjoint sum 19.600ms、KV max 1.033ms。
+KGE 的 `prepare_ms` 独立于稳态指标：短 MoE 0.867ms、共享权重 MoE 0.995ms、长 MoE 215.650ms、多塔 231.632ms、KV identical sum 1.047ms、KV disjoint sum 19.600ms、KV max 1.033ms。
 
 ## 直接对比的结论
 
 1. **KV 收益最大且稳定**：KGE 规划/共享/预绑定相对逐关系 Python 循环，Host 提升 28–56×，E2E 提升 20–44×。
 2. **短 MoE E2E 已提升 1.64×**（Host 1.36×）；并行 Host pack/scatter 后，**MoE 1M E2E 提升 1.10×，多塔 1M 提升 1.12×**。Host 行打包/回填仍约 98/92ms 与 97/56ms，但已不再压过节省的编排/设备开销。
-3. **共享权重 MoE** Host 快 2.18×，但 E2E 0.94×：合并成单组 M=1024 的 kernel tiling/搬运效率略低于按 expert 拆分；下一步应把关系决策合并与物理执行分组/tile 解耦，由 CostModel 选择。
+3. **共享权重 MoE 现 E2E 提升 1.97×**（Host 1.41×）：保留关系级权重共享合并，同时用 CostModel 物理分组（`shared_group_rows=256`）解耦物理 tile。
 4. **Beam 已转为基本持平**（E2E 0.97×，Host 1.23×）：用稀疏 Trie allowed-token 规划替换全词表 dense mask 后，E2E 由设备主导。
 5. **旧内部 grouped/bucketed 与 CANN GE 结果**保留为消融/参考，不能替代一般用户前后对比。
 

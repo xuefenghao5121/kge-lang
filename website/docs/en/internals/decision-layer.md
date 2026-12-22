@@ -27,6 +27,8 @@ relations
 
 Relations with the same `(kind, stage, op, weight/view/shape)` execution key are merged into one physical group. Members retain their read/write mappings, so merging reduces submissions without changing data movement semantics. Shared weight snapshots allow experts with identical weights to merge into one group (`weight_groups.txt`).
 
+**Decoupled physical grouping**: relation-level merging is separate from physical kernel grouping. `physical_group_rows` / CostModel `shared_group_rows` (default 256) can tile a merged group into physical execution groups without changing relation semantics, cache keys, or reference-check results.
+
 ## KV strategies
 
 | Strategy | Selection | Fallback |

@@ -43,10 +43,10 @@ python3 scripts/prepare_shared_weight_workload.py
 | Scenario | Typical user before (Host / E2E) | KGE-LANG after (Host / E2E) | E2E speedup |
 |---|---|---:|---:|
 | MoE 1024 tokens (111 relations) | 0.578 / 2.490 ms | 0.424 / 1.516 ms | **1.64×** |
-| Shared-weight MoE 1024 tokens | 0.532 / 2.760 ms | 0.245 / 2.927 ms | 0.94× |
+| Shared-weight MoE 1024 tokens | 0.533 / 2.432 ms | 0.378 / 1.232 ms | **1.97×** |
 | MoE 1M tokens (2048 relations) | 0.580 / 1944.719 ms | 98.522 / 1760.316 ms | **1.10×** |
 
-After parallel Host pack/scatter, short MoE wins 1.64× E2E and large MoE wins 1.10× E2E; shared-weight merging reduces Host 2.18× but single-group E2E is 0.94×. See [Results](../benchmarks/results.md) and `reports/before_after_user_baseline_validation.md`.
+After parallel Host pack/scatter and CostModel physical grouping for shared weights, short MoE wins 1.64× E2E, large MoE wins 1.10×, and shared-weight MoE wins 1.97×. See [Results](../benchmarks/results.md) and `reports/before_after_user_baseline_validation.md`.
 
 ## Prepared binding and plan cache
 

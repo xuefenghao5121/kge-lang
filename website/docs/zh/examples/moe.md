@@ -43,10 +43,10 @@ python3 scripts/prepare_shared_weight_workload.py
 | 场景 | 一般用户 before（Host / E2E） | KGE-LANG after（Host / E2E） | E2E 加速 |
 |---|---|---:|---:|
 | MoE 1024 tokens（111 关系） | 0.578 / 2.490 ms | 0.424 / 1.516 ms | **1.64×** |
-| 共享权重 MoE 1024 tokens | 0.532 / 2.760 ms | 0.245 / 2.927 ms | 0.94× |
+| 共享权重 MoE 1024 tokens | 0.533 / 2.432 ms | 0.378 / 1.232 ms | **1.97×** |
 | MoE 1M tokens（2048 关系） | 0.580 / 1944.719 ms | 98.522 / 1760.316 ms | **1.10×** |
 
-并行 Host pack/scatter 后，短 MoE E2E 提升 1.64×，大 MoE 提升 1.10×；共享权重合并 Host 快 2.18×，但单组 E2E 为 0.94×。详见[实测结果](../benchmarks/results.md)与 `reports/before_after_user_baseline_validation.md`。
+并行 Host pack/scatter 与共享权重 CostModel 物理分组后，短 MoE E2E 提升 1.64×，大 MoE 提升 1.10×，共享权重 MoE 提升 1.97×。详见[实测结果](../benchmarks/results.md)与 `reports/before_after_user_baseline_validation.md`。
 
 ## 计划缓存与预绑定
 

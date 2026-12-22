@@ -951,7 +951,8 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
         << ",\"prefix_ms\":" << totals.prefix_ns / 1e6 << ",\"fill_ms\":" << totals.fill_ns / 1e6
         << ",\"mapping_ms\":" << totals.mapping_ns / 1e6 << ",\"members_ms\":" << totals.members_ns / 1e6
         << ",\"host_span_ms\":" << (plan_ns + launch_ns) / 1e6
-        << ",\"row_limit\":" << row_limit << ",\"relations\":" << relations
+        << ",\"row_limit\":" << row_limit
+        << ",\"relations\":" << relations
         << ",\"useful_tokens\":" << w.total << ",\"gather_rows\":" << stats.rows
         << ",\"group_submissions\":" << stats.submissions << ",\"peak_row_bytes\":" << stats.peak_row_bytes
         << ",\"plan_ms_total\":" << plan_ns / 1e6
@@ -1137,6 +1138,7 @@ kge::cache::PlanCacheKey make_decision_cache_key(const WorkloadData& w, i64 row_
   key.row_limit = static_cast<size_t>(row_limit);
   uint64_t h = 1469598103934665603ULL;
   kge::cache::hash_mix(h, static_cast<uint64_t>(row_limit));
+  kge::cache::hash_mix(h, static_cast<uint64_t>(opt.physical_group_rows));
   kge::cache::hash_mix(h, static_cast<uint64_t>(opt.min_kv_rows));
   kge::cache::hash_mix(h, static_cast<uint64_t>(opt.shared_budget));
   uint64_t overlap_bits = 0;
@@ -1174,12 +1176,24 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
                  const kge::decision::CostModel& cost_model, bool prepared,
                  int cache_entries, size_t cache_bytes,
                  kge::decision::KvStrategy kv_strategy, size_t kv_tile_relations,
-                 size_t kv_tile_rows, size_t memory_budget_bytes, int invalidate_binding_at) {
+                 size_t kv_tile_rows, size_t memory_budget_bytes, int invalidate_binding_at,
+                 size_t physical_group_rows) {
   kge::decision::Options opt;
   opt.row_limit = static_cast<size_t>(row_limit);
+  opt.physical_group_rows = physical_group_rows;
   opt.workers = planner_threads;
   opt.strategy = decision_strategy;
   opt.cost_model = cost_model;
+  if (!opt.physical_group_rows && cost_model.shared_group_rows) {
+    bool shared_weights = false;
+    for (int e = 0; e < w.E; ++e) {
+      if (!w.weight_group.empty() && w.weight_group[static_cast<size_t>(e)] != e) {
+        shared_weights = true;
+        break;
+      }
+    }
+    if (shared_weights) opt.physical_group_rows = cost_model.shared_group_rows;
+  }
   opt.kv_strategy = kv_strategy;
   opt.kv_tile_relations = kv_tile_relations;
   opt.kv_tile_rows = kv_tile_rows;
@@ -1413,7 +1427,9 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
         << ",\"prefix_ms\":0,\"fill_ms\":" << group_plan_ns / 1e6
         << ",\"mapping_ms\":0,\"members_ms\":0"
         << ",\"host_span_ms\":" << (plan_ns + launch_ns) / 1e6
-        << ",\"row_limit\":" << row_limit << ",\"relations\":" << relations
+        << ",\"row_limit\":" << row_limit
+        << ",\"physical_group_rows\":" << opt.physical_group_rows
+        << ",\"relations\":" << relations
         << ",\"decision_groups\":" << groups
         << ",\"useful_tokens\":" << w.total << ",\"gather_rows\":" << stats.rows
         << ",\"group_submissions\":" << stats.submissions << ",\"peak_row_bytes\":" << stats.peak_row_bytes
@@ -1539,6 +1555,7 @@ int main(int argc, char** argv) {
   size_t kv_tile_rows = 0;
   size_t memory_budget_bytes = 0;
   int invalidate_binding_at = -1;
+  size_t physical_group_rows = 0;
   bool kv_flags_set = false;
   i64 validate_rows = 0, row_limit = 0, min_tokens = 0;
   std::string policy = "serial";
@@ -1587,6 +1604,8 @@ int main(int argc, char** argv) {
     else if (a == "--kv-tile-rows") { kv_tile_rows = std::stoull(need("--kv-tile-rows")); kv_flags_set = true; }
     else if (a == "--memory-budget-bytes") memory_budget_bytes = std::stoull(need("--memory-budget-bytes"));
     else if (a == "--invalidate-binding-at") invalidate_binding_at = std::stoi(need("--invalidate-binding-at"));
+    else if (a == "--physical-group-rows") physical_group_rows = std::stoull(need("--physical-group-rows"));
+    else if (a == "--cost-shared-group-rows") cost_model.shared_group_rows = std::stoull(need("--cost-shared-group-rows"));
     else { std::cerr << "unknown arg " << a << "\n"; return 2; }
   }
   ReferenceCheckMode ref_mode = ReferenceCheckMode::Off;
@@ -1670,7 +1689,8 @@ int main(int argc, char** argv) {
                                       planner_threads, explain, plan_cache, ref_mode,
                                       explain_json_path, decision_strategy, cost_model, prepared,
                                       cache_entries, cache_bytes, kv_strategy, kv_tile_relations,
-                                      kv_tile_rows, memory_budget_bytes, invalidate_binding_at)
+                                      kv_tile_rows, memory_budget_bytes, invalidate_binding_at,
+                                      physical_group_rows)
                        : run_online(w, ctx, mode, row_limit, repeat, iters, tol, json_out, policy,
                                     planner_threads, min_tokens, plan_cache, ref_mode, prepared,
                                     cache_entries, cache_bytes, invalidate_binding_at);

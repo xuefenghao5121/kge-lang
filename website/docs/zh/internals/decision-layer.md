@@ -27,6 +27,8 @@ relations
 
 具有相同 `(kind, stage, op, weight/view/shape)` 执行 key 的关系合并为一个物理组，同时保留成员的读写映射，因此合并不改变数据搬运语义。权重快照相同的专家可合并为一个组（`weight_groups.txt`）。
 
+**物理分组解耦**：关系级合并与物理执行分组分离；`physical_group_rows` / CostModel `shared_group_rows`（默认 256）可将合并后的组切成物理执行组，不改变关系语义、缓存 key 与 reference-check 结果。
+
 ## KV 策略
 
 | 策略 | 选择 | 回退 |

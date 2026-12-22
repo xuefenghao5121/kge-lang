@@ -121,10 +121,12 @@ struct CostModel {
   double parallel_serial_fraction = 0.20;
   double parallel_gain_margin = 0.95;
   size_t sample_relations = 64;
+  size_t shared_group_rows = 256;
 };
 
 struct Options {
   size_t row_limit = 0;
+  size_t physical_group_rows = 0;
   size_t min_kv_rows = 256;
   double min_overlap = 0.25;
   size_t shared_budget = 8u << 20;
@@ -138,6 +140,13 @@ struct Options {
   size_t memory_budget_bytes = 0;
   bool collect_diagnostics = false;
 };
+
+inline size_t dense_group_cap(const Options& options) {
+  size_t cap = std::numeric_limits<size_t>::max();
+  if (options.row_limit) cap = std::min(cap, options.row_limit);
+  if (options.physical_group_rows) cap = std::min(cap, options.physical_group_rows);
+  return cap;
+}
 
 struct MemberDecision {
   size_t relation_id = 0;
@@ -1397,8 +1406,7 @@ inline DecisionPlan decide_dense_parallel(const std::vector<Relation>& relations
 
   std::vector<WeightResource> weights(weight_entries.size());
   for (size_t w = 0; w < weight_entries.size(); ++w) weights[w].key = weight_entries[w].key;
-  const size_t dense_cap = options.row_limit ? options.row_limit
-                                             : std::numeric_limits<size_t>::max();
+  const size_t dense_cap = dense_group_cap(options);
   size_t total_groups = 0;
   if (dense_cap == std::numeric_limits<size_t>::max()) {
     total_groups = class_count;
@@ -1682,8 +1690,7 @@ inline DecisionPlan decide_dense_fast(const std::vector<Relation>& relations,
     weights[w].key = weight_entries[w].key;
     weights[w].relation_ids.reserve(weight_entries[w].count);
   }
-  const size_t dense_cap = options.row_limit ? options.row_limit
-                                             : std::numeric_limits<size_t>::max();
+  const size_t dense_cap = dense_group_cap(options);
   if (dense_cap == std::numeric_limits<size_t>::max()) {
     plan.groups.resize(dense_classes.size());
     for (size_t j = 0; j < dense_classes.size(); ++j) {
@@ -1918,8 +1925,7 @@ inline DecisionPlan decide(const std::vector<Relation>& relations, const Options
   }
 
   const int64_t classify_done = detail::clock_ns();
-  const size_t dense_cap = options.row_limit ? options.row_limit
-                                             : std::numeric_limits<size_t>::max();
+  const size_t dense_cap = dense_group_cap(options);
   plan.groups.reserve(dense_classes.size() + kv_classes.size());
   for (const auto& entry : dense_classes) {
     ExecutionKey key;

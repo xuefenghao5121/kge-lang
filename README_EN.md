@@ -29,12 +29,12 @@ Ordinary PyTorch/torch_npu implementation without KGE-LANG (before) vs KGE-LANG 
 | KV disjoint sum | 35.157 / 35.259 | 1.244 / **1.794** | **19.66×** |
 | KV identical max | 33.823 / 33.927 | 0.608 / **0.779** | **43.54×** |
 | MoE 1024 tokens (111 relations) | 0.578 / 2.490 | 0.424 / 1.516 | **1.64×** |
-| Shared-weight MoE 1024 tokens | 0.532 / 2.760 | 0.245 / 2.927 | 0.94× |
+| Shared-weight MoE 1024 tokens | 0.533 / 2.432 | 0.378 / 1.232 | **1.97×** |
 | MoE 1M tokens (2048 relations) | 0.580 / 1944.719 | 98.522 / 1760.316 | **1.10×** |
 | Multi-tower 1M tokens (3 towers) | 0.457 / 1921.690 | 97.773 / 1722.550 | **1.12×** |
 | Constrained Beam (256 branches) | 0.242 / 2.598 | 0.197 / 2.665 | 0.97× |
 
-Takeaways: KV wins 20–44× E2E; after parallel Host pack/scatter, short MoE wins 1.64× and large MoE/multi-tower win 1.10×/1.12× E2E; sparse Trie planning makes Beam basically tied (0.97×); shared-weight MoE is 0.94× E2E (Host 2.18×), with relation-merge vs physical-group decoupling as the next step. Full protocol/raw data/reproduction: [reports/en/before_after_user_baseline_validation.md](reports/en/before_after_user_baseline_validation.md); script `scripts/bench_before_after_npu.py`, raw results `data/before_after_user_baselines/`.
+Takeaways: KV wins 20–44× E2E; after parallel Host pack/scatter, short MoE wins 1.64× and large MoE/multi-tower win 1.10×/1.12× E2E; sparse Trie planning makes Beam basically tied (0.97×); shared-weight MoE wins 1.97× E2E (Host 1.41×) after CostModel physical-group decoupling. Full protocol/raw data/reproduction: [reports/en/before_after_user_baseline_validation.md](reports/en/before_after_user_baseline_validation.md); script `scripts/bench_before_after_npu.py`, raw results `data/before_after_user_baselines/`.
 
 ## Internal Baselines/Ablations and Historical Real-NPU Results (Ascend910_9362, CANN 9.2.0)
 

@@ -90,12 +90,12 @@ Direct before/after comparison on `Ascend910_9362` + CANN 9.2.0: a typical PyTor
 | KV disjoint, sum | 35.259 ms | **1.794 ms** | **19.66×** |
 | KV identical, max | 33.927 ms | **0.779 ms** | **43.54×** |
 | MoE 1024 tokens (111 relations) | 2.490 ms | **1.516 ms** | **1.64×** |
-| Shared-weight MoE 1024 tokens | 2.760 ms | 2.927 ms | 0.94× |
+| Shared-weight MoE 1024 tokens | 2.432 ms | **1.232 ms** | **1.97×** |
 | MoE 1M tokens (2048 relations) | 1944.719 ms | **1760.316 ms** | **1.10×** |
 | Multi-tower 1M tokens | 1921.690 ms | **1722.550 ms** | **1.12×** |
 | Constrained Beam (256 branches) | 2.598 ms | 2.665 ms | 0.97× |
 
-KV wins strongly (Host 28–56× faster too). After parallel Host pack/scatter and sparse Trie planning, short MoE wins 1.64× E2E, large MoE/multi-tower win 1.10×/1.12×, Beam is basically tied (0.97×), and shared-weight MoE is 0.94× E2E (Host 2.18×). See [Results](benchmarks/results.md) for details and remaining bottlenecks.
+KV wins strongly (Host 28–56× faster too). After parallel Host pack/scatter and sparse Trie planning, short MoE wins 1.64× E2E, large MoE/multi-tower win 1.10×/1.12×, Beam is basically tied (0.97×), and shared-weight MoE wins 1.97× E2E after CostModel physical grouping. See [Results](benchmarks/results.md) for details and remaining bottlenecks.
 
 ## What is inside this site
 

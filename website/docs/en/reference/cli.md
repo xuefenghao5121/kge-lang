@@ -36,6 +36,8 @@ source /home/developer/Ascend/cann-9.2.0/set_env.sh
 | `--planner-threads` | `8` | Worker cap for parallel planning |
 | `--planner-min-tokens` | `0` | Override auto threshold (only with `--planner auto`) |
 | `--row-limit` | `0` | Max rows per submitted group (0 = unlimited) |
+| `--physical-group-rows N` | `0` | Physical group row cap after decision merge (0 = auto/no extra cap) |
+| `--cost-shared-group-rows N` | `256` | CostModel physical tile for shared-weight dense groups |
 | `--experts` | `4` | Expert count |
 | `--repeat` | `1` | Repetitions (each includes warmup) |
 | `--iters` | `5` | Measured iterations per repetition |

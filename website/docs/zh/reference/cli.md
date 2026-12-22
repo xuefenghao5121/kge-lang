@@ -36,6 +36,8 @@ source /home/developer/Ascend/cann-9.2.0/set_env.sh
 | `--planner-threads` | `8` | 并行规划 worker 上限 |
 | `--planner-min-tokens` | `0` | 覆盖 auto 门槛（仅 `--planner auto`） |
 | `--row-limit` | `0` | 每组提交最大行数（0=不限） |
+| `--physical-group-rows N` | `0` | 决策合并后的物理分组行上限（0=自动/不额外拆分） |
+| `--cost-shared-group-rows N` | `256` | CostModel 对共享权重 dense 组的物理 tile 大小 |
 | `--experts` | `4` | 专家数 |
 | `--repeat` | `1` | 重复次数（每次含 warmup） |
 | `--iters` | `5` | 每次重复的测量迭代数 |

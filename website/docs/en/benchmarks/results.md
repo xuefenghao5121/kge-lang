@@ -19,7 +19,7 @@ Full protocol, raw data, and reproduction commands: `reports/before_after_user_b
 | Scenario | Typical user without KGE-LANG (before) | With KGE-LANG (after) | Host speedup | E2E speedup | Validation |
 |---|---|---:|---:|---:|---|
 | MoE 1024 tokens (4 experts, 111 relations) | PyTorch eager per-expert loop: Host 0.578 ms / E2E 2.490 ms | KGE `relation_exec --planner decision --prepared`: 0.424 / 1.516 ms | 1.36× | **1.64×** | 1024/1024 vs 5120/5120 pass |
-| Shared-weight MoE 1024 tokens | PyTorch eager per-expert loop (shared weights): 0.532 / 2.760 ms | KGE decision (weight merge): 0.245 / 2.927 ms | 2.18× | 0.94× | 1024/1024 vs 5120/5120 pass |
+| Shared-weight MoE 1024 tokens | PyTorch eager per-expert loop (shared weights): 0.533 / 2.432 ms | KGE decision (weight merge + CostModel physical grouping 256): 0.378 / 1.232 ms | 1.41× | **1.97×** | 1024/1024 vs 5120/5120 pass |
 | MoE 1M tokens (2048 relations) | PyTorch eager per-expert loop: 0.580 / 1944.719 ms | KGE parallel + prepared: 98.522 / 1760.316 ms | 0.01× | **1.10×** | 1048576/1048576 vs 2097152/2097152 pass |
 | Multi-tower 1M tokens (3 towers, 6144 relations) | PyTorch eager per-tower loop: 0.457 / 1921.690 ms | KGE parallel + prepared: 97.773 / 1722.550 ms | 0.00× | **1.12×** | 1048576/1048576 vs 2097152/2097152 pass |
 | Constrained Beam (256 branches, OneRec SID Trie) | PyTorch batched lm_head + Python trie traversal: 0.242 / 2.598 ms | KGE beam runner: 0.197 / 2.665 ms | 1.23× | 0.97× | 705536/705536 vs 705536/705536 pass |
@@ -27,13 +27,13 @@ Full protocol, raw data, and reproduction commands: `reports/before_after_user_b
 | KV disjoint, sum | torch_npu per-relation `index_select` + `sum`: 35.157 / 35.259 ms | KGE KV auto + prepared: 1.244 / 1.794 ms | **28.26×** | **19.66×** | 512/512 vs 512/512 pass |
 | KV identical, max | torch_npu per-relation `index_select` + `amax`: 33.823 / 33.927 ms | KGE KV auto + prepared: 0.608 / 0.779 ms | **55.61×** | **43.54×** | 512/512 vs 512/512 pass |
 
-KGE `prepare_ms` is separate from steady-state metrics: short MoE 0.867 ms, shared-weight MoE 1.329 ms, long MoE 215.650 ms, multi-tower 231.632 ms, KV identical sum 1.047 ms, KV disjoint sum 19.600 ms, KV max 1.033 ms.
+KGE `prepare_ms` is separate from steady-state metrics: short MoE 0.867 ms, shared-weight MoE 0.995 ms, long MoE 215.650 ms, multi-tower 231.632 ms, KV identical sum 1.047 ms, KV disjoint sum 19.600 ms, KV max 1.033 ms.
 
 ## What the direct comparison shows
 
 1. **KV is a clear win.** Replacing the per-relation Python `index_select + reduce` loop with KGE planning/sharing/prepared binding improves Host 28–56× and E2E 20–44×.
 2. **Short MoE now wins E2E 1.64×** (Host 1.36×), and **large MoE / multi-tower now win E2E 1.10× / 1.12×** after parallel Host pack/scatter. Host CPU pack/scatter is still significant (~98/92 ms and 97/56 ms), but no longer overwhelms the saved Python/device orchestration.
-3. **Shared-weight MoE** is 2.18× faster in Host but 0.94× in E2E: merging into one M=1024 group currently has slightly worse kernel tiling/transfer than per-expert split execution. Decouple relation-decision merging from physical kernel grouping/tile selection with CostModel.
+3. **Shared-weight MoE now wins 1.97× E2E** (Host 1.41×) after keeping relation-level weight-sharing merge but adding CostModel physical grouping (`shared_group_rows=256`).
 4. **Beam is now basically tied (0.97× E2E, 1.23× faster Host)** after replacing full-vocab dense mask planning with sparse Trie allowed-token planning; E2E is device-dominated.
 5. **Old internal grouped/bucketed and CANN GE results** are retained as ablations/references, but are not evidence against a typical user baseline.
 
