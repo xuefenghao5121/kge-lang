@@ -11,7 +11,7 @@ int main(int argc, char** argv) {
   auto y1 = c.matmul(1, 4, 4, x, w, &hit1);
   for (int i = 0; i < 4; ++i) assert(std::fabs(y0[i] - x[i]) < 1e-5f && std::fabs(y1[i] - x[i]) < 1e-5f);
   std::cout << "PASS: ge worker C++ client hit0=" << hit0 << " hit1=" << hit1 << "\n";
-  std::vector<float> xm{0,0, 0,0};
+  std::vector<float> xm{1,2, 3,4};
   std::vector<float> wm{1,0,0,1, 1,0,0,1, 1,0,0,1};
   int mh0 = 0, mh1 = 0;
   auto y0m = c.moe_plan(2, 2, 1, {{0, 1}, {0, 1}}, xm, wm, &mh0);
