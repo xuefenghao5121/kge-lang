@@ -157,3 +157,14 @@ bash cpp/qwen_host_orch/build_kv_runner.sh
 - 真机短 MoE，`--execution-streams 2`：`lowering_stream_count=2`、`execution_streams_used=2`、`nodes_per_stream=[2,2]`，validation 1024/1024，e2e **6.131ms**（单 stream 7.349ms，约快 16.6%）；
 - shared MoE 单 stream（expert batch 融合）仍为 4.524ms，validation 1024/1024；
 - workspace/slot 元数据已从 ExecutionPlan 传递；显式 event 依赖 join 仍可用当前 stream join 等价替代。
+
+
+## 20. 1M MoE 分块持久化 GE 子图实验
+
+新增 `lower_moe_plan_tiled` 与 `ge_backend_adapter.py --tile-rows`：
+- 按 ExecutionPlan group/expert 边界将 1M 行切片为固定 tile；
+- 每个 expert 构建一个固定 shape 的持久化 GE 子图，权重常驻 device；
+- 按 tile 流式 H2D → GE 执行 → D2H，并按 plan group 的 token 映射做向量化校验；
+- 图构建/加载与稳态分离。
+
+真机 1M FP32 测试结果：`--tile-rows 32768/131072` 运行 240s 超时，未产出可信性能数字。瓶颈已定位为当前 Python GE adapter 的 `Tensor(data=list)` host 输入构造/序列化（每个 tile 需把数十亿 float 转 Python list），不是关系计划或 GE 图能力本身；因此 1M GE 性能不能伪造，需改成 C++/共享内存直接 buffer 绑定后再测。

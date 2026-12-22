@@ -23,7 +23,7 @@ from ge.ge_global import GeApi
 from ge.es import GraphBuilder, nn as es_nn, math as es_math
 from ge.graph import Graph, Tensor, DataType, Format, Placement
 from ge.session import Session
-from kge_ge_lowering import lower_moe_plan, lower_moe_plan_streams
+from kge_ge_lowering import lower_moe_plan, lower_moe_plan_streams, lower_moe_plan_tiled
 
 
 def bf16_to_f32(path, shape=None):
@@ -49,6 +49,7 @@ def main():
     ap.add_argument("--tol", type=float, default=0.05)
     ap.add_argument("--aclnn-output", default="")
     ap.add_argument("--artifact-cache-dir", default="")
+    ap.add_argument("--tile-rows", type=int, default=0)
     args = ap.parse_args()
 
     wdir = args.workload_dir
@@ -65,17 +66,141 @@ def main():
 
     # Map each token to its reference row (workload refs are packed per routed expert).
     refs_by_token = {}
-    for e in range(int(meta.get("E", 4))):
-        ref_path = os.path.join(wdir, f"expert_{e}", "ref.bin")
-        if os.path.exists(ref_path):
-            idx = np.where(route == e)[0]
-            ref = bf16_to_f32(ref_path, (int(idx.size), K))
-            for j, tok in enumerate(idx):
-                refs_by_token[int(tok)] = ref[j]
+    if args.tile_rows <= 0:
+        for e in range(int(meta.get("E", 4))):
+            ref_path = os.path.join(wdir, f"expert_{e}", "ref.bin")
+            if os.path.exists(ref_path):
+                idx = np.where(route == e)[0]
+                ref = bf16_to_f32(ref_path, (int(idx.size), K))
+                for j, tok in enumerate(idx):
+                    refs_by_token[int(tok)] = ref[j]
 
     acl.init()
     acl.rt.set_device(0)
     GeApi.ge_initialize({"ge.exec.deviceId": "0"})
+    if args.tile_rows > 0:
+        lowering = lower_moe_plan_tiled(plan, K, NE, args.tile_rows)
+        E = int(meta.get("E", 4))
+        weights = {}
+        weights_host = {}
+        for wb in lowering["weight_bindings"]:
+            e = int(wb["expert"])
+            ed = os.path.join(wdir, f"expert_{e}")
+            weights[e] = (
+                bf16_to_f32(os.path.join(ed, "gate.bin"), (K, NE)),
+                bf16_to_f32(os.path.join(ed, "up.bin"), (K, NE)),
+                bf16_to_f32(os.path.join(ed, "down.bin"), (NE, K)),
+            )
+        graphs, sessions = {}, {}
+        graph_build_t0 = time.perf_counter()
+        load_t0 = time.perf_counter()
+        for eb in lowering["expert_batches"]:
+            e = int(eb["expert"])
+            b = GraphBuilder(f"kge_moe_ge_tiled_e{e}")
+            input_tensors = {}
+            lidx = 0
+            for spec in lowering["graph_inputs"]:
+                if int(spec["expert"]) != e:
+                    continue
+                input_tensors[spec["name"]] = b.create_input(
+                    lidx, name=spec["name"], data_type=DataType.DT_FLOAT, shape=list(spec["shape"]))
+                lidx += 1
+            tx = input_tensors[f"x_tile_e{e}"]
+            twg, twu, twd = input_tensors[f"wg_e{e}"], input_tensors[f"wu_e{e}"], input_tensors[f"wd_e{e}"]
+            gate = es_nn.MatMulV2(tx, twg)
+            up = es_nn.MatMulV2(tx, twu)
+            act = es_math.Mul(es_nn.Swish(gate), up)
+            y = es_nn.MatMulV2(act, twd)
+            graphs[e] = b.build_and_reset([y])
+            sess = Session({"ge.exec.deviceId": "0"})
+            assert sess.add_graph(0, graphs[e]) == 0
+            sessions[e] = sess
+            wg, wu, wd = weights[e]
+            weight_devs = {e: [host_tensor(wg), host_tensor(wu), host_tensor(wd)]}
+        graph_build_ms = (time.perf_counter() - graph_build_t0) * 1e3
+        weight_devs = {}
+        for e in weights:
+            wg, wu, wd = weights[e]
+            weight_devs[e] = [host_tensor(wg), host_tensor(wu), host_tensor(wd)]
+        load_ms = (time.perf_counter() - load_t0) * 1e3
+        # token -> reference row rank within its routed expert
+        ranks = np.zeros(total, dtype=np.int64)
+        cnt = {e: 0 for e in range(E)}
+        for tok in range(total):
+            e = int(route[tok])
+            ranks[tok] = cnt[e]
+            cnt[e] += 1
+        ref_maps = {}
+        for e in range(E):
+            rp = os.path.join(wdir, f"expert_{e}", "ref.bin")
+            if os.path.exists(rp) and cnt[e] > 0:
+                ref_maps[e] = np.memmap(rp, dtype=np.uint16, mode="r", shape=(cnt[e], K))
+        stream = torch.npu.Stream()
+        tile_rows = args.tile_rows
+        def run_tiles(validate=False):
+            valid = 0; total_rows = 0; maxerr = 0.0
+            for tl in lowering["tiles"]:
+                e = int(tl["expert"]); rows = int(tl["rows"])
+                reads = np.asarray(tl["reads"], dtype=np.int64)
+                x = inp[reads]
+                if rows < tile_rows:
+                    x = np.concatenate([x, np.zeros((tile_rows - rows, K), dtype=np.float32)], axis=0)
+                dx = host_tensor(x)
+                sess = sessions[e]
+                out = sess.run_graph_with_stream_async(0, stream.npu_stream,
+                                                       [dx] + weight_devs[e])
+                stream.synchronize()
+                ov = out[0]
+                if hasattr(ov, "to_host"):
+                    try:
+                        ov = ov.to_host()
+                    except Exception:
+                        pass
+                arr = np.asarray(ov.data if hasattr(ov, "data") else ov, dtype=np.float32).reshape(tile_rows, K)[:rows]
+                if validate:
+                    rm = ref_maps.get(e)
+                    if rm is not None and rows > 0:
+                        toks = np.asarray(tl["reads"], dtype=np.int64)
+                        u = rm[ranks[toks]]
+                        expm = torch.from_numpy(u.astype(np.int16)).view(torch.bfloat16).float().numpy()
+                        em = np.abs(arr - expm)
+                        maxerr = max(maxerr, float(em.max()))
+                        total_rows += rows
+                        valid += int((em <= args.tol).all(axis=1).sum())
+            return valid, total_rows, maxerr
+        run_tiles(False)
+        hs, ss, es = [], [], []
+        for it in range(args.iters):
+            t0 = time.perf_counter()
+            run_tiles(False)
+            t1 = time.perf_counter()
+            es.append((t1 - t0) * 1e3)
+        vv, vt, ve = run_tiles(True)
+        validation_total, validation_ok, max_err = vt, vv, ve
+        ge_full = None
+        diff_fields = {}
+        result = {
+            "backend": "ge", "backend_capability": "fp32_tiled_persistent_subgraphs",
+            "backend_precision": "fp32", "precision": "fp32",
+            "workload_dir": wdir, "plan_fingerprint": plan.get("schedule", {}).get("fingerprint"),
+            "groups": len(groups), "rows": sum(int(g["rows"]) for g in groups),
+            "iters": args.iters, "tiled": 1, "tile_rows": tile_rows,
+            "lowering_version": lowering["version"],
+            "lowering_expert_batches": lowering["num_expert_batches"],
+            "lowering_reuse": lowering["reuse"],
+            "graph_cache_key": None, "graph_cache_hit": 0,
+            "graph_build_ms": graph_build_ms, "load_ms": load_ms,
+            "host_submit_ms_median": 0.0, "sync_wait_ms_median": 0.0,
+            "e2e_ms_median": float(np.median(es)) if es else 0.0,
+            "validation_total": validation_total, "validation_ok": validation_ok,
+            "max_abs_err": max_err,
+            "valid": int(validation_total > 0 and validation_total == validation_ok),
+            **diff_fields,
+        }
+        json.dump(result, open(args.out_json, "w"), indent=2)
+        print(json.dumps(result, indent=2))
+        GeApi.ge_finalize()
+        return
     lowering = lower_moe_plan_streams(plan, K, NE)
     if lowering.get("stream_count", 1) > 1:
         # multi-stream lowering is partitioned per stream; execute streams sequentially here

@@ -158,3 +158,14 @@ Following the relation plan, groups sharing one expert are concatenated by plan 
 - real-NPU short MoE with `--execution-streams 2`: `lowering_stream_count=2`, `execution_streams_used=2`, `nodes_per_stream=[2,2]`, validation 1024/1024, e2e **6.131 ms** (vs 7.349 ms single stream, ~16.6% faster);
 - shared MoE single stream (expert batch fusion) remains 4.524 ms, validation 1024/1024;
 - workspace/slot metadata is propagated from ExecutionPlan; stream-level join is currently used as the event-equivalent barrier.
+
+
+## 20. 1M MoE tiled persistent GE subgraph experiment
+
+Added `lower_moe_plan_tiled` and `ge_backend_adapter.py --tile-rows`:
+- splits 1M rows into fixed tiles along ExecutionPlan group/expert boundaries;
+- builds one fixed-shape persistent GE subgraph per expert with weights resident on device;
+- streams tile H2D -> GE run -> D2H and vectorized validation by plan token mapping;
+- separates graph build/load from steady state.
+
+Real-NPU 1M FP32 test: `--tile-rows 32768/131072` timed out after 240s, so no trustworthy performance number is reported. The bottleneck is the current Python GE adapter's `Tensor(data=list)` host input construction/serialization (converting billions of floats to Python lists per tile), not relation planning or GE graph capability; 1M GE performance must not be fabricated and requires direct C++/shared-memory buffer binding before measurement.

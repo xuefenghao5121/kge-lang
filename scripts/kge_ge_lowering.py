@@ -272,3 +272,61 @@ def lower_moe_plan_streams(plan, K, NE):
         "reuse": {"single_graph": stream_count == 1, "multi_stream": stream_count > 1,
                   "workspace_slots": len(sched.get("slots", []))},
     }
+
+
+def lower_moe_plan_tiled(plan, K, NE, tile_rows):
+    groups = plan.get("groups", [])
+    if tile_rows <= 0 or not groups:
+        raise ValueError("tiled lowering requires groups and tile_rows>0")
+    experts = sorted({int(g["expert"]) for g in groups})
+    graph_inputs, expert_batches, weight_bindings, tiles = [], [], [], []
+    for e in experts:
+        graph_inputs.extend([
+            {"name": f"x_tile_e{e}", "expert": e, "role": "x", "shape": [tile_rows, K]},
+            {"name": f"wg_e{e}", "expert": e, "role": "wg", "shape": [K, NE]},
+            {"name": f"wu_e{e}", "expert": e, "role": "wu", "shape": [K, NE]},
+            {"name": f"wd_e{e}", "expert": e, "role": "wd", "shape": [NE, K]},
+        ])
+        weight_bindings.append({
+            "expert": e, "wg": f"wg_e{e}", "wu": f"wu_e{e}", "wd": f"wd_e{e}",
+            "shapes": {"wg": [K, NE], "wu": [K, NE], "wd": [NE, K]},
+            "groups": [int(g.get("group", gi)) for gi, g in enumerate(groups) if int(g["expert"]) == e],
+            "total_rows": tile_rows,
+        })
+        expert_batches.append({
+            "expert": e, "x_input": f"x_tile_e{e}", "total_rows": tile_rows,
+            "output": f"y_tile_e{e}",
+            "ops": [
+                {"op": "MatMulV2", "in": [f"x_tile_e{e}", f"wg_e{e}"], "out": f"gate_e{e}"},
+                {"op": "MatMulV2", "in": [f"x_tile_e{e}", f"wu_e{e}"], "out": f"up_e{e}"},
+                {"op": "Swish", "in": [f"gate_e{e}"], "out": f"swish_e{e}"},
+                {"op": "Mul", "in": [f"swish_e{e}", f"up_e{e}"], "out": f"act_e{e}"},
+                {"op": "MatMulV2", "in": [f"act_e{e}", f"wd_e{e}"], "out": f"y_tile_e{e}"},
+            ],
+        })
+    for gi, g in enumerate(groups):
+        gid = int(g.get("group", gi))
+        e = int(g["expert"])
+        reads = g.get("reads", [])
+        rows = len(reads)
+        for off in range(0, rows, tile_rows):
+            n = min(tile_rows, rows - off)
+            tiles.append({
+                "group": gid, "expert": e, "tile_offset": off,
+                "rows": n, "reads": reads[off:off + n],
+                "writes": g.get("writes", [])[off:off + n],
+            })
+    return {
+        "version": 5, "backend": "ge", "precision": "fp32",
+        "source": "kge_execution_plan", "kind": "moe_tiled",
+        "tiled": True, "tile_rows": tile_rows, "K": K, "NE": NE,
+        "num_groups": len(groups), "num_expert_batches": len(expert_batches),
+        "num_weight_bindings": len(weight_bindings),
+        "weight_bindings": weight_bindings,
+        "expert_batches": expert_batches,
+        "graph_inputs": graph_inputs,
+        "graph_outputs": [f"y_tile_e{e}" for e in experts],
+        "tiles": tiles,
+        "reuse": {"single_graph": False, "persistent_per_expert_subgraphs": True,
+                  "tile_rows": tile_rows, "weight_inputs_deduplicated": True},
+    }
