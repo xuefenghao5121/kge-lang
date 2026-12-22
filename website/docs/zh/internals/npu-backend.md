@@ -72,7 +72,7 @@ bash cpp/qwen_host_orch/build_kv_runner.sh
 | Shape 特化缓存 | fingerprint 缓存、冷/热图 | 避免 GE 重复重载/特化 | backend plan 缓存完成；GE 图缓存待做 |
 | Artifact 预算 | metadata+artifact 超限 fail-closed | 后端内存可控 | `--backend-budget-bytes` 已验证 |
 | 诊断/golden | plan/backend JSON/DOT/fingerprint 测试 | 回归/调试可见性 | 已实现 |
-| 离线策略 profile | 标定 tile/cache/backend 阈值 | 消除硬编码阈值 | 待实现 |
+| 离线策略 profile | `policy_profile.hpp` + `--policy-profile PATH` 加载 planner/cost/physical tile/KV/backend/cache/budget 默认值 | 消除硬编码阈值，按目标机/后端切换策略 | 已实现；真机 shared workload 验证 `physical_group_rows=128` |
 
 - 详见 `reports/backend_contract_validation.md` 与 `test_backend.cpp`。
 

@@ -73,7 +73,7 @@ For custom AscendC kernels in the repository, use `--npu-arch=dav-2201`; see the
 | Shape specialization cache | fingerprint cache; cold/warm graph | avoid GE reload/specialization | backend-plan cache done; GE graph cache pending |
 | Artifact budget | metadata+artifact bytes fail-closed | bounded backend memory | `--backend-budget-bytes` validated |
 | Diagnostics/golden | plan/backend JSON/DOT/fingerprint tests | regression/debug visibility | implemented |
-| Offline policy profile | calibrate tiles/cache/backend thresholds | no hard-coded thresholds | pending |
+| Offline policy profile | `policy_profile.hpp` + `--policy-profile PATH` for planner/cost/physical tile/KV/backend/cache/budget defaults | no hard-coded thresholds; per-target/backend policy | Implemented; NPU shared workload verified `physical_group_rows=128` |
 
 - See `reports/backend_contract_validation.md` and `test_backend.cpp`.
 

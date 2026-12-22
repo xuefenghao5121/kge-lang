@@ -7,6 +7,7 @@
 #include "relation_decision.hpp"
 #include "backend.hpp"
 #include "execution_schedule.hpp"
+#include "policy_profile.hpp"
 #include "plan_cache.hpp"
 
 #include <algorithm>
@@ -813,6 +814,7 @@ struct BackendInfo {
   std::string dump_backend_plan_path;
   std::string artifact_cache_dir;
   size_t budget_bytes = 0;
+  std::string profile;
 };
 
 struct BackendArtifactInfo {
@@ -1111,6 +1113,7 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
         << ",\"row_limit\":" << row_limit
         << ",\"backend\":\"" << backend.name << "\""
         << ",\"backend_reason\":\"" << backend.reason << "\""
+        << ",\"policy_profile\":\"" << backend.profile << "\""
         << ",\"backend_plan_commands\":" << backend_artifact.commands
         << ",\"backend_plan_cache_hit\":" << (backend_artifact.cache_hit ? 1 : 0)
         << ",\"backend_budget_ok\":" << (backend_artifact.budget_ok ? 1 : 0)
@@ -1658,6 +1661,7 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
         << ",\"physical_group_rows\":" << opt.physical_group_rows
         << ",\"backend\":\"" << backend.name << "\""
         << ",\"backend_reason\":\"" << backend.reason << "\""
+        << ",\"policy_profile\":\"" << backend.profile << "\""
         << ",\"backend_plan_commands\":" << backend_artifact.commands
         << ",\"backend_plan_cache_hit\":" << (backend_artifact.cache_hit ? 1 : 0)
         << ",\"backend_budget_ok\":" << (backend_artifact.budget_ok ? 1 : 0)
@@ -1777,32 +1781,50 @@ void cleanup(ModeCtx& ctx) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  std::string policy_profile_path;
+  for (int i = 1; i + 1 < argc; ++i)
+    if (std::string(argv[i]) == "--policy-profile") policy_profile_path = argv[i + 1];
+  kge::policy::ProfileMap profile;
+  try {
+    if (!policy_profile_path.empty()) profile = kge::policy::load_profile(policy_profile_path);
+  } catch (const std::exception& e) {
+    std::cerr << e.what() << "\n";
+    return 2;
+  }
   std::string mode = "relation", workload_dir = "/mnt/workspace/models/qwen_moe_workload", json_out;
-  int repeat = 5, planner_threads = 8, iters = 1, experts = 4; bool force_parallel_plan=false;
+  int repeat = 5, planner_threads = static_cast<int>(kge::policy::get_i64(profile, "planner_threads", 8));
+  int iters = 1, experts = 4; bool force_parallel_plan=false;
   bool explain = false;
   bool plan_cache = false;
   bool prepared = false;
-  int cache_entries = 8;
-  size_t cache_bytes = 0;
+  int cache_entries = static_cast<int>(kge::policy::get_i64(profile, "plan_cache_entries", 8));
+  size_t cache_bytes = kge::policy::get_u64(profile, "plan_cache_bytes", 0);
   std::string ref_mode_str = "off";
-  std::string decision_strategy_str = "auto";
+  std::string decision_strategy_str = kge::policy::get_str(profile, "decision_strategy", "auto");
   std::string explain_json_path;
   kge::decision::CostModel cost_model;
-  std::string kv_strategy_str = "auto";
-  size_t kv_tile_relations = 32;
-  size_t kv_tile_rows = 0;
+  cost_model.serial_ns_per_relation = kge::policy::get_f64(profile, "cost_serial_ns", cost_model.serial_ns_per_relation);
+  cost_model.parallel_fixed_ns = kge::policy::get_f64(profile, "cost_parallel_fixed_us", cost_model.parallel_fixed_ns / 1000.0) * 1000.0;
+  cost_model.parallel_serial_fraction = kge::policy::get_f64(profile, "cost_parallel_serial_fraction", cost_model.parallel_serial_fraction);
+  cost_model.parallel_gain_margin = kge::policy::get_f64(profile, "cost_parallel_gain_margin", cost_model.parallel_gain_margin);
+  cost_model.shared_group_rows = kge::policy::get_u64(profile, "cost_shared_group_rows", cost_model.shared_group_rows);
+  std::string kv_strategy_str = kge::policy::get_str(profile, "kv_strategy", "auto");
+  size_t kv_tile_relations = kge::policy::get_u64(profile, "kv_tile_relations", 32);
+  size_t kv_tile_rows = kge::policy::get_u64(profile, "kv_tile_rows", 0);
   size_t memory_budget_bytes = 0;
   int invalidate_binding_at = -1;
-  size_t physical_group_rows = 0;
-  std::string backend_flag = "auto";
+  size_t physical_group_rows = kge::policy::get_u64(profile, "physical_group_rows", 0);
+  std::string backend_flag = kge::policy::get_str(profile, "backend", "auto");
   std::string dump_plan_path;
   std::string dump_output_path;
   std::string dump_backend_plan_path;
   std::string artifact_cache_dir;
-  size_t backend_budget_bytes = 0;
+  size_t backend_budget_bytes = kge::policy::get_u64(profile, "backend_budget_bytes", 0);
   bool kv_flags_set = false;
-  i64 validate_rows = 0, row_limit = 0, min_tokens = 0;
-  std::string policy = "serial";
+  i64 validate_rows = 0;
+  i64 row_limit = kge::policy::get_i64(profile, "row_limit", 0);
+  i64 min_tokens = kge::policy::get_i64(profile, "planner_min_tokens", 0);
+  std::string policy = kge::policy::get_str(profile, "planner", "serial");
   double tol = 0.05;
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
@@ -1856,6 +1878,7 @@ int main(int argc, char** argv) {
     else if (a == "--dump-backend-plan") dump_backend_plan_path = need("--dump-backend-plan");
     else if (a == "--artifact-cache-dir") artifact_cache_dir = need("--artifact-cache-dir");
     else if (a == "--backend-budget-bytes") backend_budget_bytes = std::stoull(need("--backend-budget-bytes"));
+    else if (a == "--policy-profile") (void)need("--policy-profile");
     else { std::cerr << "unknown arg " << a << "\n"; return 2; }
   }
   ReferenceCheckMode ref_mode = ReferenceCheckMode::Off;
@@ -1930,7 +1953,8 @@ int main(int argc, char** argv) {
                            backend_flag == "auto" ? bsel.reason
                                                   : std::string(bsel.reason),
                            backend_flag == "auto" ? kge::backend::Kind::Aclnn : bsel.chosen,
-                           dump_backend_plan_path, artifact_cache_dir, backend_budget_bytes};
+                           dump_backend_plan_path, artifact_cache_dir, backend_budget_bytes,
+                           policy_profile_path};
   if (experts <= 0 || iters <= 0 || repeat <= 0 || row_limit < 0 || !std::isfinite(tol) || tol < 0 ||
       (!online && row_limit) || (online && (validate_rows || force_parallel_plan))) {
     std::cerr << "invalid arguments: --row-limit is online only; online modes require full validation "

@@ -1,5 +1,6 @@
 #include "backend.hpp"
 #include "execution_schedule.hpp"
+#include "policy_profile.hpp"
 
 #include <cassert>
 #include <cmath>
@@ -122,6 +123,16 @@ int main() {
   assert(dc.get(dk, got) && got == bpj);
   assert(dc.hits() == 1 && dc.misses() == 1);
   std::filesystem::remove_all("/tmp/kge_backend_cache_test", ec);
-  std::cout << "PASS: backend capability, artifact cache, differential check, schedule, async executor, plan dump, cost/lowering/budget\n";
+  {
+    std::ofstream pf("/tmp/kge_policy_test.profile");
+    pf << "# test profile\nplanner_threads = 4\ncost_shared_group_rows=128\nbackend=aclnn\ncost_parallel_gain_margin=0.9\n";
+  }
+  auto pm = kge::policy::load_profile("/tmp/kge_policy_test.profile");
+  assert(kge::policy::get_i64(pm, "planner_threads", 8) == 4);
+  assert(kge::policy::get_u64(pm, "cost_shared_group_rows", 256) == 128);
+  assert(kge::policy::get_str(pm, "backend", "auto") == "aclnn");
+  assert(std::abs(kge::policy::get_f64(pm, "cost_parallel_gain_margin", 0.95) - 0.9) < 1e-9);
+  std::remove("/tmp/kge_policy_test.profile");
+  std::cout << "PASS: backend capability, artifact cache, differential check, schedule, async executor, plan dump, cost/lowering/budget, policy profile\n";
   return 0;
 }
