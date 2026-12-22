@@ -1959,6 +1959,117 @@ void cleanup(ModeCtx& ctx) {
 
 }  // namespace
 
+int run_moe_fp32_aclnn(ModeCtx& ctx, const WorkloadData& w, i64 row_limit,
+                        int iters, double tol, const std::string& json_out) {
+  i64 plan_t0 = now_ns();
+  DecisionWorkload dw = build_decision_workload(w);
+  kge::decision::Options opt;
+  opt.row_limit = static_cast<size_t>(row_limit);
+  opt.workers = 1;
+  kge::decision::DecisionPlan dp = kge::decision::decide(dw.relations, opt);
+  kge::moe::ExecutionPlan ep = to_execution_plan(dp, dw, w.E);
+  i64 plan_ns = now_ns() - plan_t0;
+  std::vector<float> out(static_cast<size_t>(w.total * w.K), 0.0f);
+  std::vector<ExpertCtx> ecs(static_cast<size_t>(w.E));
+  auto alloc = [&](void** p, size_t bytes, const char* tag) {
+    check_acl(aclrtMalloc(p, bytes, ACL_MEM_MALLOC_HUGE_FIRST), tag);
+  };
+  auto host_to_dev_f32 = [&](const std::vector<uint16_t>& src, void** dst) {
+    std::vector<float> h; h.reserve(src.size());
+    for (auto b : src) h.push_back(bf16_to_float(b));
+    alloc(dst, h.size() * sizeof(float), "malloc f32 weight");
+    check_acl(aclrtMemcpy(*dst, h.size() * sizeof(float), h.data(), h.size() * sizeof(float),
+                          ACL_MEMCPY_HOST_TO_DEVICE), "copy f32 weight");
+  };
+  struct GroupBuf { void *x,*g,*u,*s,*a,*o; aclTensor *tx,*tg,*tu,*ts,*ta,*to; };
+  std::vector<GroupBuf> bufs(ep.groups.size());
+  for (int e = 0; e < w.E; ++e) {
+    auto& ec = ecs[static_cast<size_t>(e)];
+    host_to_dev_f32(w.wgate[static_cast<size_t>(e)], &ec.d_wg);
+    host_to_dev_f32(w.wup[static_cast<size_t>(e)], &ec.d_wu);
+    host_to_dev_f32(w.wdown[static_cast<size_t>(e)], &ec.d_wd);
+    ec.t_wg = make_tensor(ec.d_wg, w.K, w.NE, ACL_FLOAT);
+    ec.t_wu = make_tensor(ec.d_wu, w.K, w.NE, ACL_FLOAT);
+    ec.t_wd = make_tensor(ec.d_wd, w.NE, w.K, ACL_FLOAT);
+  }
+  for (size_t gi = 0; gi < ep.groups.size(); ++gi) {
+    const auto& g = ep.groups[gi];
+    auto& b = bufs[gi];
+    size_t rows = g.reads.size();
+    alloc(&b.x, rows * w.K * 4, "malloc f32 x");
+    alloc(&b.g, rows * w.NE * 4, "malloc f32 gate");
+    alloc(&b.u, rows * w.NE * 4, "malloc f32 up");
+    alloc(&b.s, rows * w.NE * 4, "malloc f32 silu");
+    alloc(&b.a, rows * w.NE * 4, "malloc f32 act");
+    alloc(&b.o, rows * w.K * 4, "malloc f32 out");
+    b.tx = make_tensor(b.x, rows, w.K, ACL_FLOAT);
+    b.tg = make_tensor(b.g, rows, w.NE, ACL_FLOAT);
+    b.tu = make_tensor(b.u, rows, w.NE, ACL_FLOAT);
+    b.ts = make_tensor(b.s, rows, w.NE, ACL_FLOAT);
+    b.ta = make_tensor(b.a, rows, w.NE, ACL_FLOAT);
+    b.to = make_tensor(b.o, rows, w.K, ACL_FLOAT);
+    b.tg = make_tensor(b.g, rows, w.NE, ACL_FLOAT);
+  }
+  aclrtStream stream = nullptr; check_acl(aclrtCreateStream(&stream), "create stream");
+  ctx.stream = stream;
+  std::vector<float> xpack, ybuf;
+  i64 host_ns = 0, e2e_ns = 0;
+  for (int it = -1; it < iters; ++it) {
+    auto t0 = now_ns();
+    for (size_t gi = 0; gi < ep.groups.size(); ++gi) {
+      const auto& g = ep.groups[gi];
+      size_t rows = g.reads.size();
+      auto& b = bufs[gi];
+      auto& ec = ecs[static_cast<size_t>(g.expert)];
+      xpack.resize(rows * static_cast<size_t>(w.K));
+      for (size_t i = 0; i < rows; ++i) {
+        const uint16_t* row = w.input.data() + g.reads[i] * static_cast<size_t>(w.K);
+        for (i64 j = 0; j < w.K; ++j)
+          xpack[i * static_cast<size_t>(w.K) + j] = bf16_to_float(row[j]);
+      }
+      check_acl(aclrtMemcpy(b.x, xpack.size() * 4, xpack.data(), xpack.size() * 4,
+                            ACL_MEMCPY_HOST_TO_DEVICE), "h2d f32");
+      submit_expert_with_tensors(ec, ctx, b.tx, b.tg, b.tu, b.ts, b.ta, b.to);
+      run_sync(ctx);
+      ybuf.resize(rows * static_cast<size_t>(w.K));
+      check_acl(aclrtMemcpy(ybuf.data(), ybuf.size() * 4, b.o, ybuf.size() * 4,
+                            ACL_MEMCPY_DEVICE_TO_HOST), "d2h f32");
+      for (size_t i = 0; i < rows; ++i)
+        for (i64 j = 0; j < w.K; ++j)
+          out[g.writes[i] * static_cast<size_t>(w.K) + j] =
+              ybuf[i * static_cast<size_t>(w.K) + j];
+    }
+    auto t1 = now_ns();
+    if (it >= 0) e2e_ns += t1 - t0;
+  }
+  int valid = 0; double maxerr = 0;
+  std::vector<size_t> offsets(static_cast<size_t>(w.E), 0);
+  for (i64 t = 0; t < w.total; ++t) {
+    int e = w.route[static_cast<size_t>(t)];
+    const auto& ref = w.refs[static_cast<size_t>(e)].ref;
+    size_t start = offsets[static_cast<size_t>(e)]++ * static_cast<size_t>(w.K);
+    bool ok = true;
+    for (i64 j = 0; j < w.K; ++j) {
+      double err = std::abs(double(out[t * w.K + j]) -
+                            bf16_to_float(ref[start + static_cast<size_t>(j)]));
+      maxerr = std::max(maxerr, err);
+      if (!std::isfinite(err) || err > tol) ok = false;
+    }
+    if (ok) ++valid;
+  }
+  std::ofstream f(json_out);
+  if (!f) throw std::runtime_error("cannot open json out");
+  f << "[{\"backend\":\"aclnn\",\"precision\":\"fp32\",\"plan_ms\":" << plan_ns / 1e6
+    << ",\"e2e_ms\":" << e2e_ns / 1e6 / iters
+    << ",\"groups\":" << ep.groups.size()
+    << ",\"validation_total\":" << w.total
+    << ",\"validation_ok\":" << valid
+    << ",\"max_abs_err\":" << maxerr
+    << ",\"valid\":" << (valid == w.total ? 1 : 0) << "}]\n";
+  (void)host_ns;
+  return valid == w.total ? 0 : 1;
+}
+
 int main(int argc, char** argv) {
   std::string policy_profile_path;
   for (int i = 1; i + 1 < argc; ++i)
@@ -1994,6 +2105,7 @@ int main(int argc, char** argv) {
   int invalidate_binding_at = -1;
   size_t physical_group_rows = kge::policy::get_u64(profile, "physical_group_rows", 0);
   std::string backend_flag = kge::policy::get_str(profile, "backend", "auto");
+  std::string precision = "bf16";
   std::string dump_plan_path;
   std::string dump_output_path;
   std::string dump_backend_plan_path;
@@ -2055,6 +2167,7 @@ int main(int argc, char** argv) {
     else if (a == "--physical-group-rows") physical_group_rows = std::stoull(need("--physical-group-rows"));
     else if (a == "--cost-shared-group-rows") cost_model.shared_group_rows = std::stoull(need("--cost-shared-group-rows"));
     else if (a == "--backend") backend_flag = need("--backend");
+    else if (a == "--precision") precision = need("--precision");
     else if (a == "--dump-plan") dump_plan_path = need("--dump-plan");
     else if (a == "--dump-output") dump_output_path = need("--dump-output");
     else if (a == "--dump-backend-plan") dump_backend_plan_path = need("--dump-backend-plan");
@@ -2158,6 +2271,10 @@ int main(int argc, char** argv) {
     if (aclrtSetDevice(0) != 0) throw std::runtime_error("aclrtSetDevice");
     WorkloadData w = load_workload(workload_dir, experts, 1536, 2240, online);
     ModeCtx ctx;
+    if (precision == "fp32" && backend_flag != "ge") {
+      if (precision != "fp32" && precision != "bf16") return 2;
+      return run_moe_fp32_aclnn(ctx, w, row_limit, iters, tol, json_out);
+    }
     const bool use_decision = decision_mode || (mode == "relation_exec" && policy == "decision");
     if (!explain_json_path.empty() && !use_decision) {
       std::cerr << "--explain-json requires relation_exec --planner decision\n";
