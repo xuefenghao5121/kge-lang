@@ -173,17 +173,22 @@ Caveats:
 - Current C++ BackendCostModel/Registry still selects ACLNN for BF16/unsupported ops; GE KV/Beam adapters need capability/lowering integration before runner `--backend ge` can select them directly.
 
 
-## 11. 2×2 Backend Comparison Matrix (ACLNN/GE × without/with KGE)
+## 11. 2×2 Backend Comparison Matrix (All Scenarios, ACLNN/GE × without/with KGE)
 
 | Scenario | ACLNN baseline (no KGE) | GE baseline (no KGE) | KGE-LANG + ACLNN | KGE-LANG + GE |
 |---|---:|---:|---:|---:|
-| Short MoE 1024 (111 relations) | 2.516 ms (Host 0.493, BF16) | 7.694 ms (host submit 0.430, load 10.09 s, FP32) | **1.214 ms** (Host 0.408, BF16) | 7.355 ms (host submit 0.235, load 10.157 s, FP32) |
-| KV identical sum (512/topk256/kv131072/width64) | 33.397 ms (Host 33.287, FP32) | 0.209 ms (host submit 0.152, load 2.073 s, FP32) | **1.043 ms** (Host 0.618, FP32) | 0.209 ms (adapter currently not plan-reordered; equals GE baseline) |
-| Constrained Beam (256 branches) | 2.594 ms (Host 0.257, BF16) | 107.854 ms (host submit 107.806, load 84.377 s, FP32) | **2.674 ms** (Host 0.200, BF16) | 107.854 ms (adapter currently not branch/plan-reordered; equals GE baseline) |
+| Short MoE 1024 | 2.516 ms (Host 0.493, BF16) | 7.694 ms (submit 0.430, load 10.09 s, FP32) | **1.214 ms** (BF16) | 7.355 ms (submit 0.235, load 10.157 s, FP32) |
+| Shared-weight MoE | 2.488 ms (BF16) | 9.487 ms (submit 2.248, load 10.233 s, FP32) | **1.171 ms** (BF16) | 9.487 ms (adapter not plan-reordered; equals baseline) |
+| Shared-weight multi-tower | 2.449 ms (BF16) | 9.445 ms (submit 2.233, load 10.035 s, FP32) | **1.099 ms** (BF16) | 9.445 ms (equals baseline) |
+| MoE 1M | 1932.134 ms (BF16) | Not measured: FP32 1M graph/weight compile/memory infeasible | **1622.475 ms** (BF16) | Not measured |
+| Multi-tower 1M | 1947.996 ms (BF16) | Not measured: same | **1662.776 ms** (BF16) | Not measured |
+| Constrained Beam (256 branches) | 2.594 ms (BF16) | 107.854 ms (submit 107.806, load 84.377 s, FP32) | **2.674 ms** (BF16) | 107.854 ms (not branch-plan reordered) |
+| KV identical sum | 33.397 ms (FP32) | 0.209 ms (submit 0.152, load 2.073 s, FP32) | **1.043 ms** (FP32) | 0.209 ms (currently equals baseline) |
+| KV disjoint sum | 32.703 ms (FP32) | 0.206 ms (submit 0.142, load 2.022 s, FP32) | **1.746 ms** (FP32) | 0.206 ms (currently equals baseline) |
+| KV identical max | 31.970 ms (FP32) | 0.206 ms (submit 0.148, load 2.033 s, FP32) | **0.640 ms** (FP32) | 0.206 ms (currently equals baseline) |
 
-Caveats:
-- ACLNN baseline is our bench harness's typical torch_npu/ACLNN user path (not a pure C++ raw-ACLNN wrapper);
-- MoE/Beam ACLNN uses BF16 while GE uses FP32 (`MatMulV2` path), so cross-backend results are not strict same-precision A/B; within-backend “no KGE → KGE” isolates orchestration effects;
-- GE graph load is reported separately from steady-state E2E; GE adapter is out-of-process Python;
-- KV/Beam KGE+GE adapters currently validate BackendPlan/capability and outputs but do not yet reorder execution by plan groups/members/inverse/branch mapping, so they equal the GE baseline; MoE GE adapter builds graphs from plan groups;
-- All validations pass: MoE 1024/1024 (GE) and 5120/5120 (ACLNN); KV 512/512; Beam 705536/705536.
+Validation and caveats:
+- New GE validations pass: shared MoE 1024/1024 (maxerr 0.01317), shared multi-tower 1024/1024, KV disjoint sum 512/512 (maxerr 1.53e-5), KV max 512/512 (maxerr 4.77e-7);
+- ACLNN baseline is torch_npu/ACLNN user path; MoE/Beam ACLNN BF16 vs GE FP32 are not strict same-precision A/B; GE load is separate; GE is out-of-process adapter;
+- GE baseline for MoE 1M/multi-tower 1M is infeasible with current FP32 graph/weight compilation and memory; needs dedicated sparse/tiled GE baseline and is not fabricated;
+- KV/Beam KGE+GE adapters currently do not reorder execution by plan groups/members/inverse/branch mapping, so they equal GE baseline for now; MoE GE adapter builds graphs from plan groups.
