@@ -3,6 +3,7 @@
 #include "aclnn_amax.h"
 #include "aclnn_index_select.h"
 #include "aclnn_reduce_sum.h"
+#include "plan_cache.hpp"
 #include "relation_decision.hpp"
 
 #include <algorithm>
@@ -70,18 +71,15 @@ aclTensor* make_tensor_2d(void* ptr, int64_t rows, int64_t cols, aclDataType dty
 }
 
 void launch_index_select(aclTensor* self, int64_t dim, aclTensor* index,
-                         aclTensor* out, aclrtStream stream,
-                         WorkspaceArena& ws) {
+                         aclTensor* out, aclrtStream stream, WorkspaceArena& ws) {
   uint64_t ws_size = 0;
   aclOpExecutor* exec = nullptr;
-  aclnnStatus ret = aclnnIndexSelectGetWorkspaceSize(self, dim, index, out,
-                                                     &ws_size, &exec);
+  aclnnStatus ret = aclnnIndexSelectGetWorkspaceSize(self, dim, index, out, &ws_size, &exec);
   if (ret != ACL_SUCCESS)
     throw std::runtime_error("IndexSelectGetWorkspaceSize ret=" + std::to_string(ret));
   ws.ensure(ws_size);
   ret = aclnnIndexSelect(ws_size ? ws.d : nullptr, ws_size, exec, stream);
-  if (ret != ACL_SUCCESS)
-    throw std::runtime_error("IndexSelect ret=" + std::to_string(ret));
+  if (ret != ACL_SUCCESS) throw std::runtime_error("IndexSelect ret=" + std::to_string(ret));
 }
 
 void launch_reduce(aclTensor* self, const aclIntArray* dims, bool is_max,
@@ -94,11 +92,9 @@ void launch_reduce(aclTensor* self, const aclIntArray* dims, bool is_max,
     if (ret != ACL_SUCCESS)
       throw std::runtime_error("AmaxGetWorkspaceSize ret=" + std::to_string(ret));
   } else {
-    ret = aclnnReduceSumGetWorkspaceSize(self, dims, true, ACL_FLOAT, out,
-                                         &ws_size, &exec);
+    ret = aclnnReduceSumGetWorkspaceSize(self, dims, true, ACL_FLOAT, out, &ws_size, &exec);
     if (ret != ACL_SUCCESS)
-      throw std::runtime_error("ReduceSumGetWorkspaceSize ret=" +
-                               std::to_string(ret));
+      throw std::runtime_error("ReduceSumGetWorkspaceSize ret=" + std::to_string(ret));
   }
   ws.ensure(ws_size);
   ret = is_max ? aclnnAmax(ws_size ? ws.d : nullptr, ws_size, exec, stream)
@@ -129,10 +125,172 @@ struct GroupCtx {
   std::vector<MemberCtx> members;
 };
 
+struct DeviceBinding {
+  void* d_kv = nullptr;
+  int64_t kv_len = 0;
+  int64_t width = 0;
+  int64_t relations_count = 0;
+  void* d_out = nullptr;
+  aclTensor* kv_tensor = nullptr;
+  aclTensor* out_tensor_all = nullptr;
+  bool is_max = false;
+  const aclIntArray* dims = nullptr;
+  std::vector<aclTensor*> out_tensors;
+  std::vector<GroupCtx> groups;
+  WorkspaceArena ws;
+
+  DeviceBinding(const std::vector<Relation>& relations, const DecisionPlan& plan,
+                void* d_kv_, int64_t kv_len_, int64_t width_,
+                const aclIntArray* dims_, bool is_max_)
+      : d_kv(d_kv_), kv_len(kv_len_), width(width_),
+        relations_count(static_cast<int64_t>(relations.size())),
+        is_max(is_max_), dims(dims_) {
+    const size_t out_bytes =
+        static_cast<size_t>(relations_count * width) * sizeof(float);
+    check_acl(aclrtMalloc(&d_out, out_bytes, ACL_MEM_MALLOC_HUGE_FIRST), "malloc out");
+    kv_tensor = make_tensor_2d(d_kv, kv_len, width, ACL_FLOAT);
+    if (!kv_tensor) throw std::runtime_error("create kv tensor failed");
+    out_tensors.resize(static_cast<size_t>(relations_count), nullptr);
+    for (int64_t i = 0; i < relations_count; ++i) {
+      auto* ptr = static_cast<float*>(d_out) + i * width;
+      out_tensors[static_cast<size_t>(i)] = make_tensor_2d(ptr, 1, width, ACL_FLOAT);
+      if (!out_tensors[static_cast<size_t>(i)])
+        throw std::runtime_error("create out tensor failed");
+    }
+    groups.reserve(plan.groups.size());
+    for (const auto& dg : plan.groups) {
+      if (dg.key.kind != Kind::SparseKV)
+        throw std::runtime_error("kv runner only supports KV plan");
+      GroupCtx gc;
+      gc.shared = dg.kv_shared;
+      gc.read_rows = dg.kv_rows.size();
+      const size_t idx_bytes = dg.kv_rows.size() * sizeof(int32_t);
+      check_acl(aclrtMalloc(&gc.d_index, idx_bytes, ACL_MEM_MALLOC_HUGE_FIRST), "malloc idx");
+      check_acl(aclrtMemcpy(gc.d_index, idx_bytes, dg.kv_rows.data(), idx_bytes,
+                            ACL_MEMCPY_HOST_TO_DEVICE), "copy idx");
+      gc.index_tensor =
+          make_tensor_1d(gc.d_index, static_cast<int64_t>(dg.kv_rows.size()), ACL_INT32);
+      if (!gc.index_tensor) throw std::runtime_error("create idx tensor failed");
+      const size_t gather_bytes = dg.read_rows * static_cast<size_t>(width) * sizeof(float);
+      check_acl(aclrtMalloc(&gc.d_gathered, gather_bytes, ACL_MEM_MALLOC_HUGE_FIRST),
+                "malloc gathered");
+      gc.gathered_tensor =
+          make_tensor_2d(gc.d_gathered, static_cast<int64_t>(dg.read_rows), width, ACL_FLOAT);
+      if (!gc.gathered_tensor)
+        throw std::runtime_error("create gathered tensor failed");
+      if (dg.kv_shared) {
+        const size_t inv_bytes = dg.inverse.size() * sizeof(int32_t);
+        void* d_inv = nullptr;
+        if (inv_bytes) {
+          std::vector<int32_t> inv32(dg.inverse.begin(), dg.inverse.end());
+          check_acl(aclrtMalloc(&d_inv, inv_bytes, ACL_MEM_MALLOC_HUGE_FIRST), "malloc inv");
+          check_acl(aclrtMemcpy(d_inv, inv_bytes, inv32.data(), inv_bytes,
+                                ACL_MEMCPY_HOST_TO_DEVICE), "copy inv");
+          gc.buffers.push_back(d_inv);
+        }
+        size_t max_len = 0;
+        for (const auto& m : dg.members) max_len = std::max(max_len, m.length);
+        void* d_member_rows = nullptr;
+        const size_t member_rows_bytes = max_len * static_cast<size_t>(width) * sizeof(float);
+        if (member_rows_bytes) {
+          check_acl(aclrtMalloc(&d_member_rows, member_rows_bytes,
+                                ACL_MEM_MALLOC_HUGE_FIRST),
+                    "malloc member rows");
+          gc.buffers.push_back(d_member_rows);
+        }
+        for (const auto& m : dg.members) {
+          const auto& rel = relations[m.relation_id];
+          MemberCtx mc;
+          mc.out_id = rel.output_id;
+          mc.out_tensor = out_tensors[static_cast<size_t>(mc.out_id)];
+          mc.shared = true;
+          bool identity = m.length == dg.kv_rows.size();
+          if (identity) {
+            for (size_t j = 0; j < m.length; ++j) {
+              if (dg.inverse[m.inverse_offset + j] != j) {
+                identity = false;
+                break;
+              }
+            }
+          }
+          mc.direct_from_shared = identity;
+          if (!identity) {
+            auto* inv_ptr = static_cast<int32_t*>(d_inv) + m.inverse_offset;
+            mc.inv_tensor = make_tensor_1d(inv_ptr, static_cast<int64_t>(m.length), ACL_INT32);
+            if (!mc.inv_tensor) throw std::runtime_error("create inv tensor failed");
+            gc.tensors.push_back(mc.inv_tensor);
+            auto* rows_ptr = static_cast<float*>(d_member_rows);
+            mc.rows_tensor =
+                make_tensor_2d(rows_ptr, static_cast<int64_t>(m.length), width, ACL_FLOAT);
+            if (!mc.rows_tensor) throw std::runtime_error("create rows tensor failed");
+            gc.tensors.push_back(mc.rows_tensor);
+          }
+          gc.members.push_back(mc);
+        }
+      } else {
+        if (dg.members.size() != 1) throw std::runtime_error("direct group member count");
+        const auto& m = dg.members[0];
+        const auto& rel = relations[m.relation_id];
+        MemberCtx mc;
+        mc.out_id = rel.output_id;
+        mc.out_tensor = out_tensors[static_cast<size_t>(mc.out_id)];
+        mc.shared = false;
+        mc.direct_from_shared = true;
+        gc.members.push_back(mc);
+      }
+      groups.push_back(std::move(gc));
+    }
+  }
+
+  ~DeviceBinding() { release(); }
+  DeviceBinding(const DeviceBinding&) = delete;
+  DeviceBinding& operator=(const DeviceBinding&) = delete;
+
+  void release() {
+    for (auto& g : groups) {
+      if (g.index_tensor) aclDestroyTensor(g.index_tensor);
+      if (g.gathered_tensor) aclDestroyTensor(g.gathered_tensor);
+      for (auto* t : g.tensors) aclDestroyTensor(t);
+      if (g.d_index) aclrtFree(g.d_index);
+      if (g.d_gathered) aclrtFree(g.d_gathered);
+      for (void* p : g.buffers) aclrtFree(p);
+    }
+    groups.clear();
+    for (auto* t : out_tensors) aclDestroyTensor(t);
+    out_tensors.clear();
+    if (kv_tensor) aclDestroyTensor(kv_tensor);
+    kv_tensor = nullptr;
+    if (out_tensor_all) aclDestroyTensor(out_tensor_all);
+    out_tensor_all = nullptr;
+    if (d_out) aclrtFree(d_out);
+    d_out = nullptr;
+    ws.release();
+  }
+
+  void execute(aclrtStream stream) {
+    for (auto& g : groups) {
+      launch_index_select(kv_tensor, 0, g.index_tensor, g.gathered_tensor, stream, ws);
+      for (auto& m : g.members) {
+        aclTensor* src = g.gathered_tensor;
+        if (m.shared && !m.direct_from_shared) {
+          launch_index_select(g.gathered_tensor, 0, m.inv_tensor, m.rows_tensor, stream, ws);
+          src = m.rows_tensor;
+        }
+        launch_reduce(src, dims, is_max, stream, m.out_tensor, ws);
+      }
+    }
+  }
+
+  size_t output_bytes() const {
+    return static_cast<size_t>(relations_count * width) * sizeof(float);
+  }
+};
+
 struct OptionsArgs {
   std::string pattern = "identical";
   std::string strategy = "auto";
   std::string op = "sum";
+  std::string binding_mode = "prepared";
   int workers = 1;
   size_t tile_relations = 32;
   size_t relations = 512;
@@ -141,6 +299,7 @@ struct OptionsArgs {
   int64_t width = 64;
   int iters = 3;
   int seed = 123;
+  int invalidate_binding_at = -1;
   std::string json_out;
 };
 
@@ -155,6 +314,7 @@ OptionsArgs parse_args(int argc, char** argv) {
     if (k == "--pattern") a.pattern = need();
     else if (k == "--strategy") a.strategy = need();
     else if (k == "--op") a.op = need();
+    else if (k == "--binding-mode") a.binding_mode = need();
     else if (k == "--workers") a.workers = std::stoi(need());
     else if (k == "--tile-relations") a.tile_relations = std::stoull(need());
     else if (k == "--relations") a.relations = std::stoull(need());
@@ -163,6 +323,7 @@ OptionsArgs parse_args(int argc, char** argv) {
     else if (k == "--width") a.width = std::stoll(need());
     else if (k == "--iters") a.iters = std::stoi(need());
     else if (k == "--seed") a.seed = std::stoi(need());
+    else if (k == "--invalidate-binding-at") a.invalidate_binding_at = std::stoi(need());
     else if (k == "--json-out") a.json_out = need();
     else throw std::invalid_argument("unknown argument " + k);
   }
@@ -173,6 +334,8 @@ OptionsArgs parse_args(int argc, char** argv) {
     throw std::invalid_argument("--pattern must be identical|disjoint");
   if (a.op != "sum" && a.op != "max")
     throw std::invalid_argument("--op must be sum|max");
+  if (a.binding_mode != "prepared" && a.binding_mode != "regular")
+    throw std::invalid_argument("--binding-mode must be prepared|regular");
   return a;
 }
 
@@ -184,12 +347,44 @@ KvStrategy parse_strategy(const std::string& s) {
   throw std::invalid_argument("--strategy must be auto|shared|tiled|direct");
 }
 
+kge::cache::DeviceBindingKey make_binding_key(
+    const std::vector<Relation>& relations, const DecisionPlan& plan,
+    const std::vector<float>& kv, int64_t kv_len, int64_t width,
+    bool is_max, const OptionsArgs& args) {
+  kge::cache::DeviceBindingKey key;
+  if (!relations.empty()) {
+    key.kv_version = relations[0].kv.snapshot_version;
+    key.route_version = relations[0].kv.snapshot_id;
+  }
+  uint64_t h = 1469598103934665603ULL;
+  auto mix = [&](uint64_t v) { kge::cache::hash_mix(h, v); };
+  mix(static_cast<uint64_t>(relations.size()));
+  mix(static_cast<uint64_t>(args.topk));
+  mix(static_cast<uint64_t>(kv_len));
+  mix(static_cast<uint64_t>(width));
+  mix(static_cast<uint64_t>(is_max ? 1 : 0));
+  mix(static_cast<uint64_t>(plan.groups.size()));
+  mix(static_cast<uint64_t>(args.workers));
+  mix(static_cast<uint64_t>(args.tile_relations));
+  size_t plan_read_rows = 0;
+  for (const auto& g : plan.groups) plan_read_rows += g.kv_rows.size();
+  mix(static_cast<uint64_t>(plan_read_rows));
+  key.config_hash = h;
+  key.data_ptr = reinterpret_cast<uint64_t>(kv.data());
+  key.data_bytes = kv.size() * sizeof(float);
+  key.rows = kv_len;
+  key.cols = width;
+  key.op = is_max ? 1 : 0;
+  return key;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) try {
   OptionsArgs args = parse_args(argc, argv);
   const bool is_max = args.op == "max";
   const ReduceOp reduce_op = is_max ? ReduceOp::Max : ReduceOp::Sum;
+  const bool prepared_mode = args.binding_mode == "prepared";
 
   std::vector<Relation> relations;
   relations.reserve(args.relations);
@@ -217,8 +412,7 @@ int main(int argc, char** argv) try {
       r.output_id = i;
       r.indices.resize(static_cast<size_t>(args.topk));
       for (int j = 0; j < args.topk; ++j)
-        r.indices[static_cast<size_t>(j)] =
-            static_cast<int32_t>(i * args.topk + j);
+        r.indices[static_cast<size_t>(j)] = static_cast<int32_t>(i * args.topk + j);
       relations.push_back(std::move(r));
     }
   } else {
@@ -268,152 +462,85 @@ int main(int argc, char** argv) try {
   check_acl(aclrtCreateStream(&stream), "aclrtCreateStream");
 
   void* d_kv = nullptr;
-  void* d_out = nullptr;
   const size_t kv_bytes = kv.size() * sizeof(float);
-  const size_t out_bytes = static_cast<size_t>(R * F) * sizeof(float);
   check_acl(aclrtMalloc(&d_kv, kv_bytes, ACL_MEM_MALLOC_HUGE_FIRST), "malloc kv");
-  check_acl(aclrtMalloc(&d_out, out_bytes, ACL_MEM_MALLOC_HUGE_FIRST), "malloc out");
   const int64_t h2d_t0 = now_ns();
   check_acl(aclrtMemcpy(d_kv, kv_bytes, kv.data(), kv_bytes, ACL_MEMCPY_HOST_TO_DEVICE),
             "copy kv");
   check_acl(aclrtSynchronizeStream(stream), "sync kv copy");
   const int64_t h2d_kv_ns = now_ns() - h2d_t0;
-  aclTensor* kv_tensor = make_tensor_2d(d_kv, KV_LEN, F, ACL_FLOAT);
-  if (!kv_tensor) throw std::runtime_error("create kv tensor failed");
-
-  std::vector<aclTensor*> out_tensors(static_cast<size_t>(R), nullptr);
-  for (int64_t i = 0; i < R; ++i) {
-    auto* ptr = static_cast<float*>(d_out) + i * F;
-    out_tensors[static_cast<size_t>(i)] = make_tensor_2d(ptr, 1, F, ACL_FLOAT);
-    if (!out_tensors[static_cast<size_t>(i)])
-      throw std::runtime_error("create out tensor failed");
-  }
 
   const int64_t dim_value = 0;
   aclIntArray* dims = aclCreateIntArray(&dim_value, 1);
   if (!dims) throw std::runtime_error("create dims failed");
 
-  const int64_t prepare_t0 = now_ns();
-  std::vector<GroupCtx> groups;
-  groups.reserve(plan.groups.size());
-  for (const auto& dg : plan.groups) {
-    if (dg.key.kind != Kind::SparseKV)
-      throw std::runtime_error("kv runner only supports KV plan");
-    GroupCtx gc;
-    gc.shared = dg.kv_shared;
-    gc.read_rows = dg.kv_rows.size();
-    gc.d_index = nullptr;
-    const size_t idx_bytes = dg.kv_rows.size() * sizeof(int32_t);
-    check_acl(aclrtMalloc(&gc.d_index, idx_bytes, ACL_MEM_MALLOC_HUGE_FIRST), "malloc idx");
-    check_acl(aclrtMemcpy(gc.d_index, idx_bytes, dg.kv_rows.data(), idx_bytes,
-                          ACL_MEMCPY_HOST_TO_DEVICE), "copy idx");
-    gc.index_tensor = make_tensor_1d(gc.d_index, static_cast<int64_t>(dg.kv_rows.size()),
-                                     ACL_INT32);
-    if (!gc.index_tensor) throw std::runtime_error("create idx tensor failed");
-    const size_t gather_bytes = dg.rows * static_cast<size_t>(F) * sizeof(float);
-    check_acl(aclrtMalloc(&gc.d_gathered, gather_bytes, ACL_MEM_MALLOC_HUGE_FIRST),
-              "malloc gathered");
-    gc.gathered_tensor = make_tensor_2d(gc.d_gathered, static_cast<int64_t>(dg.read_rows),
-                                        F, ACL_FLOAT);
-    if (!gc.gathered_tensor) throw std::runtime_error("create gathered tensor failed");
-    if (dg.kv_shared) {
-      const size_t inv_bytes = dg.inverse.size() * sizeof(int32_t);
-      void* d_inv = nullptr;
-      if (inv_bytes) {
-        std::vector<int32_t> inv32(dg.inverse.begin(), dg.inverse.end());
-        check_acl(aclrtMalloc(&d_inv, inv_bytes, ACL_MEM_MALLOC_HUGE_FIRST), "malloc inv");
-        check_acl(aclrtMemcpy(d_inv, inv_bytes, inv32.data(), inv_bytes,
-                              ACL_MEMCPY_HOST_TO_DEVICE), "copy inv");
-        gc.buffers.push_back(d_inv);
-      }
-      size_t max_len = 0;
-      for (const auto& m : dg.members) max_len = std::max(max_len, m.length);
-      void* d_member_rows = nullptr;
-      const size_t member_rows_bytes = max_len * static_cast<size_t>(F) * sizeof(float);
-      if (member_rows_bytes) {
-        check_acl(aclrtMalloc(&d_member_rows, member_rows_bytes,
-                              ACL_MEM_MALLOC_HUGE_FIRST),
-                  "malloc member rows");
-        gc.buffers.push_back(d_member_rows);
-      }
-      for (const auto& m : dg.members) {
-        const auto& rel = relations[m.relation_id];
-        MemberCtx mc;
-        mc.out_id = rel.output_id;
-        mc.out_tensor = out_tensors[static_cast<size_t>(mc.out_id)];
-        mc.shared = true;
-        bool identity = m.length == dg.kv_rows.size();
-        if (identity) {
-          for (size_t j = 0; j < m.length; ++j) {
-            if (dg.inverse[m.inverse_offset + j] != j) {
-              identity = false;
-              break;
-            }
-          }
-        }
-        mc.direct_from_shared = identity;
-        if (!identity) {
-          auto* inv_ptr = static_cast<int32_t*>(d_inv) + m.inverse_offset;
-          mc.inv_tensor = make_tensor_1d(inv_ptr, static_cast<int64_t>(m.length), ACL_INT32);
-          if (!mc.inv_tensor) throw std::runtime_error("create inv tensor failed");
-          gc.tensors.push_back(mc.inv_tensor);
-          auto* rows_ptr = static_cast<float*>(d_member_rows);
-          mc.rows_tensor = make_tensor_2d(rows_ptr, static_cast<int64_t>(m.length),
-                                          F, ACL_FLOAT);
-          if (!mc.rows_tensor) throw std::runtime_error("create rows tensor failed");
-          gc.tensors.push_back(mc.rows_tensor);
-        }
-        gc.members.push_back(mc);
-      }
-    } else {
-      if (dg.members.size() != 1) throw std::runtime_error("direct group member count");
-      const auto& m = dg.members[0];
-      const auto& rel = relations[m.relation_id];
-      MemberCtx mc;
-      mc.out_id = rel.output_id;
-      mc.out_tensor = out_tensors[static_cast<size_t>(mc.out_id)];
-      mc.shared = false;
-      mc.direct_from_shared = true;
-      gc.members.push_back(mc);
-    }
-    groups.push_back(std::move(gc));
-  }
-  const int64_t prepare_ns = now_ns() - prepare_t0;
+  const auto binding_key =
+      make_binding_key(relations, plan, kv, args.kv_len, args.width, is_max, args);
+  std::unique_ptr<DeviceBinding> binding;
+  kge::cache::BindingGuard guard;
+  int64_t prepare_ns = 0;
+  int64_t binding_ns = 0;
+  int64_t rebuild_ns = 0;
+  size_t binding_rebuilds = 0;
+  std::vector<float> host_out(static_cast<size_t>(R * F));
 
-  WorkspaceArena ws;
-  auto execute_once = [&]() {
-    for (auto& g : groups) {
-      launch_index_select(kv_tensor, 0, g.index_tensor, g.gathered_tensor, stream, ws);
-      for (auto& m : g.members) {
-        aclTensor* src = g.gathered_tensor;
-        if (m.shared && !m.direct_from_shared) {
-          launch_index_select(g.gathered_tensor, 0, m.inv_tensor, m.rows_tensor,
-                              stream, ws);
-          src = m.rows_tensor;
-        }
-        launch_reduce(src, dims, is_max, stream, m.out_tensor, ws);
-      }
-    }
+  auto build_binding = [&]() {
+    return std::make_unique<DeviceBinding>(relations, plan, d_kv, args.kv_len,
+                                           args.width, dims, is_max);
+  };
+  auto d2h_output = [&]() {
+    check_acl(aclrtMemcpy(host_out.data(), binding->output_bytes(), binding->d_out,
+                          binding->output_bytes(), ACL_MEMCPY_DEVICE_TO_HOST),
+              "copy out");
   };
 
-  execute_once();
-  check_acl(aclrtSynchronizeStream(stream), "warmup sync");
+  if (prepared_mode) {
+    const int64_t t0 = now_ns();
+    binding = build_binding();
+    prepare_ns = now_ns() - t0;
+    guard.bind(binding_key);
+    if (guard.validate(binding_key)) {
+      binding->execute(stream);
+      check_acl(aclrtSynchronizeStream(stream), "warmup sync");
+    }
+  } else {
+    auto warmup = build_binding();
+    warmup->execute(stream);
+    check_acl(aclrtSynchronizeStream(stream), "warmup sync");
+  }
 
-  std::vector<float> host_out(static_cast<size_t>(R * F));
   int64_t launch_ns = 0, sync_ns = 0, d2h_ns = 0, e2e_ns = 0;
   for (int it = 0; it < args.iters; ++it) {
     const int64_t t0 = now_ns();
-    execute_once();
+    if (prepared_mode) {
+      if (args.invalidate_binding_at == it) guard.invalidate();
+      if (!guard.validate(binding_key)) {
+        const int64_t rb0 = now_ns();
+        binding.reset();
+        binding = build_binding();
+        rebuild_ns += now_ns() - rb0;
+        ++binding_rebuilds;
+        guard.bind(binding_key);
+      }
+    } else {
+      binding = build_binding();
+    }
     const int64_t t1 = now_ns();
-    check_acl(aclrtSynchronizeStream(stream), "timed sync");
+    binding->execute(stream);
     const int64_t t2 = now_ns();
-    check_acl(aclrtMemcpy(host_out.data(), out_bytes, d_out, out_bytes,
-                          ACL_MEMCPY_DEVICE_TO_HOST), "copy out");
+    check_acl(aclrtSynchronizeStream(stream), "timed sync");
     const int64_t t3 = now_ns();
-    launch_ns += t1 - t0;
-    sync_ns += t2 - t1;
-    d2h_ns += t3 - t2;
-    e2e_ns += t3 - t0;
+    d2h_output();
+    const int64_t t4 = now_ns();
+    binding_ns += t1 - t0;
+    launch_ns += t2 - t1;
+    sync_ns += t3 - t2;
+    d2h_ns += t4 - t3;
+    e2e_ns += t4 - t0;
+    if (!prepared_mode) binding.reset();
+  }
+  if (!prepared_mode) {
+    // host_out already contains the last D2H result.
   }
 
   int64_t validation_total = 0, validation_ok = 0;
@@ -426,17 +553,20 @@ int main(int argc, char** argv) try {
     for (int32_t idx : r.indices) {
       const float* row = kv.data() + static_cast<size_t>(idx) * F;
       for (int64_t c = 0; c < F; ++c) {
-        if (is_max) expected[static_cast<size_t>(c)] =
-                        std::max(expected[static_cast<size_t>(c)], row[c]);
-        else expected[static_cast<size_t>(c)] += row[c];
+        if (is_max)
+          expected[static_cast<size_t>(c)] =
+              std::max(expected[static_cast<size_t>(c)], row[c]);
+        else
+          expected[static_cast<size_t>(c)] += row[c];
       }
     }
     bool ok = true;
     const float* got = host_out.data() + static_cast<size_t>(r.output_id) * F;
     for (int64_t c = 0; c < F; ++c) {
       if (!std::isfinite(got[c])) ok = false;
-      max_abs_err = std::max(max_abs_err,
-                             std::fabs(static_cast<double>(got[c]) - expected[static_cast<size_t>(c)]));
+      max_abs_err = std::max(
+          max_abs_err,
+          std::fabs(static_cast<double>(got[c]) - expected[static_cast<size_t>(c)]));
       checksum ^= reinterpret_cast<const unsigned char*>(&got[c])[0];
       checksum *= 1099511628211ULL;
     }
@@ -445,22 +575,19 @@ int main(int argc, char** argv) try {
   }
   const bool valid = validation_ok == validation_total && max_abs_err <= 0.05;
 
-  size_t read_rows = 0, output_rows = 0;
-  for (const auto& g : groups) {
-    read_rows += g.read_rows;
-    for (const auto& m : g.members) {
-      const auto& rel = relations[static_cast<size_t>(m.out_id)];
-      output_rows += rel.indices.size();
-    }
-  }
-  const char* strategy_name = args.strategy.c_str();
+  size_t read_rows = 0;
+  for (const auto& g : plan.groups) read_rows += g.kv_rows.size();
+  size_t output_rows = 0;
+  for (const auto& r : relations) output_rows += r.indices.size();
+
   std::ostringstream json;
   json.precision(10);
   json << "{\"scenario\":\"kv_device\""
        << ",\"pattern\":\"" << args.pattern << "\""
-       << ",\"strategy\":\"" << strategy_name << "\""
+       << ",\"strategy\":\"" << args.strategy << "\""
        << ",\"kv_strategy_reason\":\"" << plan.stats.kv_strategy_reason << "\""
        << ",\"op\":\"" << args.op << "\""
+       << ",\"binding_mode\":\"" << args.binding_mode << "\""
        << ",\"workers\":" << args.workers
        << ",\"relations\":" << R
        << ",\"groups\":" << plan.groups.size()
@@ -472,6 +599,13 @@ int main(int argc, char** argv) try {
        << ",\"plan_ms\":" << plan_ns / 1e6
        << ",\"h2d_kv_ms\":" << h2d_kv_ns / 1e6
        << ",\"prepare_ms\":" << prepare_ns / 1e6
+       << ",\"binding_ms\":" << binding_ns / 1e6 / args.iters
+       << ",\"binding_rebuild_ms\":" << rebuild_ns / 1e6
+       << ",\"binding_rebuilds\":" << binding_rebuilds
+       << ",\"binding_checks\":" << guard.stats().checks
+       << ",\"binding_hits\":" << guard.stats().hits
+       << ",\"binding_invalidations\":" << guard.stats().invalidations
+       << ",\"binding_binds\":" << guard.stats().binds
        << ",\"launch_ms\":" << launch_ns / 1e6 / args.iters
        << ",\"sync_wait_ms\":" << sync_ns / 1e6 / args.iters
        << ",\"d2h_ms\":" << d2h_ns / 1e6 / args.iters
@@ -488,20 +622,9 @@ int main(int argc, char** argv) try {
     f << json.str() << "\n";
   }
 
-  for (auto& g : groups) {
-    if (g.index_tensor) aclDestroyTensor(g.index_tensor);
-    if (g.gathered_tensor) aclDestroyTensor(g.gathered_tensor);
-    for (auto* t : g.tensors) aclDestroyTensor(t);
-    if (g.d_index) aclrtFree(g.d_index);
-    if (g.d_gathered) aclrtFree(g.d_gathered);
-    for (void* p : g.buffers) aclrtFree(p);
-  }
-  for (auto* t : out_tensors) aclDestroyTensor(t);
-  aclDestroyTensor(kv_tensor);
+  binding.reset();
   aclDestroyIntArray(dims);
-  ws.release();
   aclrtFree(d_kv);
-  aclrtFree(d_out);
   aclrtDestroyStream(stream);
   aclrtResetDevice(0);
   aclFinalize();

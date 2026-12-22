@@ -108,6 +108,89 @@ struct PlanCacheKeyHash {
   }
 };
 
+
+struct DeviceBindingKey {
+  uint64_t route_version = 0;
+  uint64_t weight_version = 0;
+  uint64_t kv_version = 0;
+  uint64_t config_hash = 0;
+  uint64_t data_ptr = 0;
+  size_t data_bytes = 0;
+  int64_t rows = 0;
+  int64_t cols = 0;
+  int op = 0;
+
+  bool operator==(const DeviceBindingKey& o) const {
+    return route_version == o.route_version &&
+           weight_version == o.weight_version &&
+           kv_version == o.kv_version && config_hash == o.config_hash &&
+           data_ptr == o.data_ptr && data_bytes == o.data_bytes &&
+           rows == o.rows && cols == o.cols && op == o.op;
+  }
+};
+
+struct DeviceBindingKeyHash {
+  size_t operator()(const DeviceBindingKey& k) const {
+    uint64_t h = 1469598103934665603ULL;
+    hash_mix(h, k.route_version);
+    hash_mix(h, k.weight_version);
+    hash_mix(h, k.kv_version);
+    hash_mix(h, k.config_hash);
+    hash_mix(h, k.data_ptr);
+    hash_mix(h, k.data_bytes);
+    hash_mix(h, static_cast<uint64_t>(k.rows));
+    hash_mix(h, static_cast<uint64_t>(k.cols));
+    hash_mix(h, static_cast<uint64_t>(k.op));
+    return static_cast<size_t>(h);
+  }
+};
+
+class BindingGuard {
+ public:
+  struct Stats {
+    size_t checks = 0;
+    size_t hits = 0;
+    size_t invalidations = 0;
+    size_t binds = 0;
+  };
+
+  void bind(const DeviceBindingKey& key) {
+    key_ = key;
+    bound_ = true;
+    ++stats_.binds;
+  }
+
+  bool validate(const DeviceBindingKey& key) {
+    ++stats_.checks;
+    if (bound_ && key_ == key) {
+      ++stats_.hits;
+      return true;
+    }
+    if (bound_) {
+      bound_ = false;
+      ++stats_.invalidations;
+    }
+    return false;
+  }
+
+  void invalidate() {
+    if (bound_) {
+      bound_ = false;
+      ++stats_.invalidations;
+    }
+  }
+
+  bool bound() const { return bound_; }
+  const DeviceBindingKey& key() const { return key_; }
+  const Stats& stats() const { return stats_; }
+  void reset_stats() { stats_ = Stats{}; }
+
+ private:
+  bool bound_ = false;
+  DeviceBindingKey key_;
+  Stats stats_;
+};
+
 inline bool snapshot_supersedes(const PlanCacheKey& cached,
                                 const PlanCacheKey& requested) {
   if (cached.route.token.id != requested.route.token.id ||

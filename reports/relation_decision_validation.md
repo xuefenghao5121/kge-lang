@@ -438,6 +438,50 @@ sample_relations            = 64
 - disjoint 场景所有策略正确回退到 direct，checksum 一致、无错误共享；
 - KV 设备执行与 Host 策略/计划已端到端打通。
 
+### 5.13 Device Prepared Binding
+
+在 `plan_cache.hpp` 新增 `DeviceBindingKey` 与 `BindingGuard`，在 `kge_kv_runner` 中新增：
+
+```text
+--binding-mode prepared|regular   // 默认 prepared
+--invalidate-binding-at N         // 在第 N 个测量迭代模拟 guard 失效
+```
+
+- `DeviceBinding` 负责预绑定/管理：
+  - KV table/index/gathered/inverse/member-rows device buffer；
+  - ACLNN index/output tensor；
+  - output device buffer 与 ACLNN workspace arena；
+- prepared：
+  - 启动前一次性构建 binding、bind guard；
+  - 每次调用前 `guard.validate(binding_key)` 检查 KV snapshot/数据指针/字节数/shape/op/config；
+  - 命中后只执行 ACLNN launch + sync + D2H；
+  - guard 失效时销毁旧 binding、重建并计数 `binding_rebuilds/binding_invalidations`；
+  - `prepare_ms` 单独统计，`binding_ms` 为重建均摊；
+- regular：
+  - 每次调用重建 index/tensor/buffer binding，`binding_ms` 作为单次调用成本计入 `e2e_ms`；
+- guard key 包含：KV snapshot id/version、host 数据指针/字节数、kv_len/width/op、计划规模/策略/tile/workers 配置 hash；
+- 单元测试 `BindingGuard` 覆盖 metadata 比较、mismatch 失效、显式 invalidate、rebind。
+
+真实 NPU 结果（512 关系 × 256 indices，F=64，KV=131072×64 float32，op=sum，3 iters 平均）：
+
+| 场景/策略 | binding_mode | prepare_ms | binding_ms/iter | binding_invalidations/rebuilds | launch_ms | e2e_ms | 校验/chk |
+|---|---|---:|---:|---|---:|---:|---|
+| identical shared | prepared | 1.008 | 0 | 0 / 0 | 3.028 | **5.127** | 512/512，chk 11419267396123556739 |
+| identical shared | regular | 0 | 0.329 | 0 / 0 | 3.050 | 5.465 | 同上 |
+| identical tiled | prepared | 1.966 | 0 | 0 / 0 | 3.135 | **5.387** | 同上 |
+| identical tiled | regular | 0 | 0.809 | 0 / 0 | 3.240 | 6.214 | 同上 |
+| identical direct | prepared | 19.686 | 0 | 0 / 0 | 6.593 | **8.709** | 同上 |
+| identical direct | regular | 0 | 13.327 | 0 / 0 | 6.498 | 22.470 | 同上 |
+| disjoint direct | prepared | 19.527 | 0 | 0 / 0 | 6.356 | **8.701** | 512/512，chk 1696381891955490053 |
+| disjoint direct | regular | 0 | 13.187 | 0 / 0 | 6.405 | 22.103 | 同上 |
+| identical shared，`--invalidate-binding-at 1` | prepared | 1.022 | 0.161 | **1 / 1** | 3.109 | 5.293 | 512/512，chk 同上 |
+
+- prepared 把 binding 创建成本移到 `prepare_ms`，稳态循环无 binding 重建开销；
+- direct 策略 group 数 512，regular 每次调用重建 512 组 tensor/buffer 平均 13.2ms；prepared 稳态 e2e **8.7ms vs 22.5ms（约 2.58×）**；
+- tiled prepared 5.39 vs regular 6.21ms（约 15%）；shared prepared 5.13 vs 5.47ms（约 6%）；
+- guard 失效模拟：`checks=4, hits=3, invalidations=1, rebuilds=1`，重建 0.482ms，输出校验/checksum 不变；binding invalid 后显式重建并重新 bind；
+- 所有 prepared/regular 模式校验通过、checksum 一致。
+
 ## 6. 回归与测试
 
 - `test_relation_plan`：mapping、corruption、CPU expert outputs 通过；

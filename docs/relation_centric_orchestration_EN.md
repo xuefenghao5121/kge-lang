@@ -75,6 +75,7 @@ Validated boundaries:
 - Multi-entry LRU cache and prepared mode: `--plan-cache-entries/bytes` provide LRU eviction and byte budgets; `--prepared` prebuilds plans and preallocates workspace; 1M prepared `prepare_ms=221.7ms`, measured `host_span=0.397ms`, identical validation/checksum.
 - KV decision parallelization and strategy matrix: `--kv-strategy auto|shared|tiled|direct`, `--kv-tile-relations/rows`; parallel tile/shared/direct group construction and union fast paths (ordered disjoint concat, dense seen); 512×256 identical TiledUnion W1→W8 642.8→265.0 us (2.43×), disjoint falls back direct.
 - KV device kernel integration: `kge_kv_runner` executes shared/tiled/direct plans via `aclnnIndexSelect` gather + `aclnnReduceSum/aclnnAmax` reduce; identical shared launch 3.0 vs direct 6.2 ms, e2e 5.2 vs 9.0 ms, full validation passes.
+- Device Prepared Binding: `kge_kv_runner --binding-mode prepared|regular` plus `BindingGuard` over KV snapshot/data pointer/shape/op/config; prepared prebinds device KV/index/inverse/output tensors and workspace; direct strategy prepared e2e 8.7 vs regular 22.5 ms (2.58×), tiled 5.39 vs 6.21 ms; guard invalidation rebuilds explicitly with identical validation/checksum.
 - Hot-path diagnostics isolation: `collect_diagnostics` is off by default and enabled only by `--explain`/`--explain-json`.
 
 ## 5. Build & Run

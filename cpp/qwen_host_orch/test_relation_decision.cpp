@@ -528,6 +528,25 @@ static void cache_tests() {
   require(!byte_cache.get(a).hit);
   require(byte_cache.get(b).hit && byte_cache.get(c).hit);
 
+  // Device binding guard: metadata compare, mismatch invalidation, rebind.
+  DeviceBindingKey bk;
+  bk.kv_version = 1;
+  bk.data_ptr = 0x1234;
+  bk.data_bytes = 4096;
+  bk.rows = 16;
+  bk.cols = 8;
+  BindingGuard guard;
+  require(!guard.validate(bk) && guard.stats().checks == 1);
+  guard.bind(bk);
+  require(guard.validate(bk) && guard.stats().hits == 1);
+  auto bk2 = bk;
+  bk2.kv_version = 2;
+  require(!guard.validate(bk2));
+  require(guard.stats().invalidations == 1 && !guard.bound());
+  guard.bind(bk2);
+  guard.invalidate();
+  require(guard.stats().invalidations == 2 && !guard.validate(bk2));
+
   // Oversized entry is not cached but returns a valid fallback reference.
   PlanCache<int> small(true, 8, 4);
   const auto& over = small.put(a, int{99}, 8);

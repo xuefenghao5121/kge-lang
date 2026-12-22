@@ -455,6 +455,50 @@ Real-NPU results (512 relations × 256 indices, F=64, KV=131072×64 float32, `op
 - Disjoint scenarios correctly fall back to direct with identical checksums and no erroneous sharing;
 - KV device execution is now wired end-to-end with host decision plans.
 
+### 5.13 Device Prepared Binding
+
+Added `DeviceBindingKey` and `BindingGuard` in `plan_cache.hpp`, and the following runner options in `kge_kv_runner`:
+
+```text
+--binding-mode prepared|regular   // default prepared
+--invalidate-binding-at N         // simulate guard invalidation on measured iteration N
+```
+
+- `DeviceBinding` manages/prebinds:
+  - KV table/index/gathered/inverse/member-rows device buffers;
+  - ACLNN index/output tensors;
+  - output device buffer and ACLNN workspace arena;
+- prepared:
+  - once before startup builds binding and binds guard;
+  - each call checks `guard.validate(binding_key)` over KV snapshot/data pointer/bytes/shape/op/config;
+  - on hit executes only ACLNN launches + sync + D2H;
+  - on guard invalidation destroys/rebuilds binding and counts `binding_rebuilds/binding_invalidations`;
+  - `prepare_ms` reported separately, `binding_ms` is amortized rebuild cost;
+- regular:
+  - rebuilds index/tensor/buffer binding every call; `binding_ms` is included in `e2e_ms`;
+- Guard key includes KV snapshot id/version, host data pointer/bytes, kv_len/width/op, plan scale/strategy/tile/workers config hash;
+- Unit tests cover `BindingGuard` metadata comparison, mismatch invalidation, explicit invalidate, and rebind.
+
+Real-NPU results (512 relations × 256 indices, F=64, KV=131072×64 float32, op=sum, 3 iters average):
+
+| Scenario/strategy | binding_mode | prepare_ms | binding_ms/iter | invalidations/rebuilds | launch_ms | e2e_ms | Validation/checksum |
+|---|---|---:|---:|---|---:|---:|---|
+| identical shared | prepared | 1.008 | 0 | 0 / 0 | 3.028 | **5.127** | 512/512, chk 11419267396123556739 |
+| identical shared | regular | 0 | 0.329 | 0 / 0 | 3.050 | 5.465 | same |
+| identical tiled | prepared | 1.966 | 0 | 0 / 0 | 3.135 | **5.387** | same |
+| identical tiled | regular | 0 | 0.809 | 0 / 0 | 3.240 | 6.214 | same |
+| identical direct | prepared | 19.686 | 0 | 0 / 0 | 6.593 | **8.709** | same |
+| identical direct | regular | 0 | 13.327 | 0 / 0 | 6.498 | 22.470 | same |
+| disjoint direct | prepared | 19.527 | 0 | 0 / 0 | 6.356 | **8.701** | 512/512, chk 1696381891955490053 |
+| disjoint direct | regular | 0 | 13.187 | 0 / 0 | 6.405 | 22.103 | same |
+| identical shared, `--invalidate-binding-at 1` | prepared | 1.022 | 0.161 | **1 / 1** | 3.109 | 5.293 | 512/512, same chk |
+
+- Prepared shifts binding creation cost to `prepare_ms`, leaving no binding rebuild cost in the steady loop;
+- Direct strategy has 512 groups; regular rebuilds 512 sets of tensors/buffers per call averaging 13.2ms; prepared steady e2e **8.7ms vs 22.5ms (~2.58×)**;
+- Tiled prepared 5.39 vs regular 6.21ms (~15%); shared prepared 5.13 vs 5.47ms (~6%);
+- Simulated guard invalidation: `checks=4, hits=3, invalidations=1, rebuilds=1`, rebuild 0.482ms, validation/checksum unchanged; invalid binding is explicitly rebuilt and rebound;
+- All prepared/regular modes pass validation with identical checksums.
+
 ## 6. Regression and Tests
 
 - `test_relation_plan`: mapping, corruption, and CPU expert output checks pass;
