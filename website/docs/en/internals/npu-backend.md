@@ -149,3 +149,12 @@ Following the relation plan, groups sharing one expert are concatenated by plan 
 
 - real-NPU shared MoE (stream_count=1, 4 slots): validation 1024/1024, e2e 5.519 ms;
 - per-stream GE graph/session concurrent launch and event join remains the next execution-layer implementation.
+
+
+## 19. Multi-stream GE schedule execution
+
+`ge_backend_adapter.py` now runs per-stream GE graphs/sessions: groups are partitioned by ExecutionPlan stream assignment, each stream builds its own graph/Session with resident inputs, launches on its own `torch.npu.Stream`, and joins at the end.
+
+- real-NPU short MoE with `--execution-streams 2`: `lowering_stream_count=2`, `execution_streams_used=2`, `nodes_per_stream=[2,2]`, validation 1024/1024, e2e **6.131 ms** (vs 7.349 ms single stream, ~16.6% faster);
+- shared MoE single stream (expert batch fusion) remains 4.524 ms, validation 1024/1024;
+- workspace/slot metadata is propagated from ExecutionPlan; stream-level join is currently used as the event-equivalent barrier.

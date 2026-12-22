@@ -148,3 +148,12 @@ bash cpp/qwen_host_orch/build_kv_runner.sh
 
 - 真机 shared MoE（stream_count=1，4 slots）：validation 1024/1024，e2e 5.519ms；
 - 多 stream 的 per-stream GE graph/session 并发 launch 与 event join 仍是下一步执行层实现。
+
+
+## 19. GE 多 stream 调度执行落地
+
+`ge_backend_adapter.py` 已支持 per-stream GE graph/session 执行：按 ExecutionPlan 的 group `stream` 归属拆分 lowering，每个 stream 构建独立图/Session/常驻输入，使用独立 `torch.npu.Stream` 并发提交并统一 join。
+
+- 真机短 MoE，`--execution-streams 2`：`lowering_stream_count=2`、`execution_streams_used=2`、`nodes_per_stream=[2,2]`，validation 1024/1024，e2e **6.131ms**（单 stream 7.349ms，约快 16.6%）；
+- shared MoE 单 stream（expert batch 融合）仍为 4.524ms，validation 1024/1024；
+- workspace/slot 元数据已从 ExecutionPlan 传递；显式 event 依赖 join 仍可用当前 stream join 等价替代。

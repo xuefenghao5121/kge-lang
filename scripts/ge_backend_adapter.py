@@ -100,70 +100,97 @@ def main():
         except Exception:
             graph = None
 
-    # Load each expert weight once; binding is shared across all relation groups
+    # Lowering units: one unit for single-stream, per-stream units for multi-stream
+    units = lowering["streams"] if int(lowering.get("stream_count", 1)) > 1 else [{"stream": 0, "lowering": lowering}]
     weights = {}
-    for wb in lowering["weight_bindings"]:
-        expert = int(wb["expert"])
-        ed = os.path.join(wdir, f"expert_{expert}")
-        weights[expert] = (
-            bf16_to_f32(os.path.join(ed, "gate.bin"), (K, NE)),
-            bf16_to_f32(os.path.join(ed, "up.bin"), (K, NE)),
-            bf16_to_f32(os.path.join(ed, "down.bin"), (NE, K)),
-        )
-    batch_x = {}
-    for eb in lowering["expert_batches"]:
-        expert = int(eb["expert"])
-        parts = [inp[np.asarray(g["reads"], dtype=np.int64)] for g in eb["groups"]]
-        batch_x[expert] = np.concatenate(parts, axis=0)
-
-    if graph is None:
-        b = GraphBuilder("kge_moe_ge_backend")
-        input_tensors = {}
-        for idx, spec in enumerate(lowering["graph_inputs"]):
-            t = b.create_input(idx, name=spec["name"], data_type=DataType.DT_FLOAT,
-                               shape=list(spec["shape"]))
-            input_tensors[spec["name"]] = t
-        refs = []
-        for eb in lowering["expert_batches"]:
-            expert = eb["expert"]
-            tx = input_tensors[eb["x_input"]]
-            twg = input_tensors[f"wg_e{expert}"]
-            twu = input_tensors[f"wu_e{expert}"]
-            twd = input_tensors[f"wd_e{expert}"]
-            gate = es_nn.MatMulV2(tx, twg)
-            up = es_nn.MatMulV2(tx, twu)
-            act = es_math.Mul(es_nn.Swish(gate), up)
-            y = es_nn.MatMulV2(act, twd)
-            refs.append(y)
-        graph = b.build_and_reset(refs)
-        if air_path:
-            os.makedirs(args.artifact_cache_dir, exist_ok=True)
-            graph.save_to_air(air_path)
-    graph_build_ms = (time.perf_counter() - graph_build_t0) * 1e3
-    sess = Session({"ge.exec.deviceId": "0"})
-    assert sess.add_graph(0, graph) == 0
+    for us in units:
+        for wb in us["lowering"]["weight_bindings"]:
+            expert = int(wb["expert"])
+            if expert in weights:
+                continue
+            ed = os.path.join(wdir, f"expert_{expert}")
+            weights[expert] = (
+                bf16_to_f32(os.path.join(ed, "gate.bin"), (K, NE)),
+                bf16_to_f32(os.path.join(ed, "up.bin"), (K, NE)),
+                bf16_to_f32(os.path.join(ed, "down.bin"), (NE, K)),
+            )
+    graphs, sessions, dev_inputs_list, unit_lowerings = [], [], [], []
+    graph_cache_hit = 0
     load_t0 = time.perf_counter()
-    dev_inputs = []
-    for spec in lowering["graph_inputs"]:
-        role = spec["role"]
-        expert = int(spec["expert"])
-        if role == "x":
-            dev_inputs.append(host_tensor(batch_x[expert]))
-        else:
-            wg, wu, wd = weights[expert]
-            dev_inputs.append(host_tensor({"wg": wg, "wu": wu, "wd": wd}[role]))
+    graph_build_t0 = time.perf_counter()
+    for ui, us in enumerate(units):
+        ul = us["lowering"]
+        unit_lowerings.append(ul)
+        bx = {}
+        for eb in ul["expert_batches"]:
+            expert = int(eb["expert"])
+            parts = [inp[np.asarray(g["reads"], dtype=np.int64)] for g in eb["groups"]]
+            bx[expert] = np.concatenate(parts, axis=0)
+        uair = os.path.join(args.artifact_cache_dir, f"{cache_key}_s{us.get('stream', ui)}.air") if args.artifact_cache_dir else ""
+        graph = None
+        if uair and os.path.exists(uair):
+            try:
+                graph = Graph("kge_moe_ge_backend")
+                graph.load_from_air(uair)
+                graph_cache_hit = 1
+            except Exception:
+                graph = None
+        if graph is None:
+            b = GraphBuilder("kge_moe_ge_backend")
+            input_tensors = {}
+            for idx, spec in enumerate(ul["graph_inputs"]):
+                input_tensors[spec["name"]] = b.create_input(
+                    idx, name=spec["name"], data_type=DataType.DT_FLOAT, shape=list(spec["shape"]))
+            refs = []
+            for eb in ul["expert_batches"]:
+                expert = eb["expert"]
+                tx = input_tensors[eb["x_input"]]
+                twg = input_tensors[f"wg_e{expert}"]
+                twu = input_tensors[f"wu_e{expert}"]
+                twd = input_tensors[f"wd_e{expert}"]
+                gate = es_nn.MatMulV2(tx, twg)
+                up = es_nn.MatMulV2(tx, twu)
+                act = es_math.Mul(es_nn.Swish(gate), up)
+                refs.append(es_nn.MatMulV2(act, twd))
+            graph = b.build_and_reset(refs)
+            if uair:
+                os.makedirs(args.artifact_cache_dir, exist_ok=True)
+                graph.save_to_air(uair)
+        sess = Session({"ge.exec.deviceId": "0"})
+        assert sess.add_graph(0, graph) == 0
+        dev_inputs = []
+        for spec in ul["graph_inputs"]:
+            role = spec["role"]
+            expert = int(spec["expert"])
+            if role == "x":
+                dev_inputs.append(host_tensor(bx[expert]))
+            else:
+                wg, wu, wd = weights[expert]
+                dev_inputs.append(host_tensor({"wg": wg, "wu": wu, "wd": wd}[role]))
+        graphs.append(graph)
+        sessions.append(sess)
+        dev_inputs_list.append(dev_inputs)
     load_ms = (time.perf_counter() - load_t0) * 1e3
+    graph_build_ms = (time.perf_counter() - graph_build_t0) * 1e3
 
-    stream = torch.npu.Stream()
-    out = sess.run_graph_with_stream_async(0, stream.npu_stream, dev_inputs)
-    stream.synchronize()
+    nstreams = len(units)
+    streams = [torch.npu.Stream() for _ in range(nstreams)]
+    out_list = [None] * nstreams
+    def launch_all():
+        for ui in range(nstreams):
+            out_list[ui] = sessions[ui].run_graph_with_stream_async(
+                0, streams[ui].npu_stream, dev_inputs_list[ui])
+    launch_all()
+    for st in streams:
+        st.synchronize()
 
     host_samples, sync_samples, e2e_samples = [], [], []
     for _ in range(args.iters):
         t0 = time.perf_counter()
-        out = sess.run_graph_with_stream_async(0, stream.npu_stream, dev_inputs)
+        launch_all()
         t1 = time.perf_counter()
-        stream.synchronize()
+        for st in streams:
+            st.synchronize()
         t2 = time.perf_counter()
         host_samples.append((t1 - t0) * 1e3)
         sync_samples.append((t2 - t1) * 1e3)
@@ -175,22 +202,23 @@ def main():
     ge_full = None
     if args.aclnn_output:
         ge_full = np.zeros((total, K), dtype=np.float32)
-    out_by_expert = {}
-    for oi, eb in enumerate(lowering["expert_batches"]):
-        ov = out[oi]
-        if hasattr(ov, "to_host"):
-            try:
-                ov = ov.to_host()
-            except Exception:
-                pass
-        arr = np.asarray(ov.data if hasattr(ov, "data") else ov, dtype=np.float32)
-        out_by_expert[int(eb["expert"])] = arr.reshape(int(eb["total_rows"]), K)
+    group_rows = {}
+    for ui, ul in enumerate(unit_lowerings):
+        out_unit = out_list[ui]
+        for oi, eb in enumerate(ul["expert_batches"]):
+            ov = out_unit[oi]
+            if hasattr(ov, "to_host"):
+                try:
+                    ov = ov.to_host()
+                except Exception:
+                    pass
+            arr = np.asarray(ov.data if hasattr(ov, "data") else ov, dtype=np.float32)
+            arr = arr.reshape(int(eb["total_rows"]), K)
+            for lg in eb["groups"]:
+                off = int(lg["row_offset"]); rows = int(lg["rows"])
+                group_rows[int(lg["group"])] = (arr[off:off + rows], rows)
     for gi, g in enumerate(groups):
-        expert = int(g["expert"])
-        lg = next(x for x in lowering["groups"] if int(x["group"]) == gi)
-        off = int(lg["row_offset"])
-        rows = int(lg["rows"])
-        arr = out_by_expert[expert][off:off + rows]
+        arr, rows = group_rows[gi]
         if ge_full is not None:
             for local_row, tok in enumerate(g["reads"]):
                 ge_full[int(tok)] = arr[local_row]
@@ -227,16 +255,18 @@ def main():
         "plan_fingerprint": plan.get("schedule", {}).get("fingerprint"),
         "groups": len(groups),
         "lowering_version": lowering["version"],
-        "lowering_weight_bindings": lowering["num_weight_bindings"],
+        "lowering_weight_bindings": len(weights),
         "lowering_weight_inputs_deduplicated": True,
-        "lowering_expert_batches": lowering["num_expert_batches"],
-        "lowering_group_batch_fusion": lowering["reuse"].get("group_batch_fusion", False),
-        "lowering_groups_fused_per_expert": lowering["reuse"].get("groups_fused_per_expert", {}),
+        "lowering_expert_batches": sum(len(ul["expert_batches"]) for ul in unit_lowerings),
+        "lowering_group_batch_fusion": any(ul["reuse"].get("group_batch_fusion", False) for ul in unit_lowerings),
+        "lowering_groups_fused_per_expert": {k: v for ul in unit_lowerings for k, v in ul["reuse"].get("groups_fused_per_expert", {}).items()},
         "lowering_schedule_fingerprint": (lowering.get("schedule") or {}).get("fingerprint"),
-        "lowering_stream_count": int((lowering.get("schedule") or {}).get("stream_count", 1)),
+        "lowering_stream_count": int(lowering.get("stream_count", 1)),
+        "lowering_nodes_per_stream": [len(ul["expert_batches"]) for ul in unit_lowerings],
+        "execution_streams_used": nstreams,
         "lowering_slots": len((lowering.get("schedule") or {}).get("slots", [])),
         "lowering_workspace_slots": len((lowering.get("schedule") or {}).get("slots", [])),
-        "lowering_reused_weight_groups": lowering["reuse"]["relation_groups_reusing_weight"],
+        "lowering_reused_weight_groups": {k: v for ul in unit_lowerings for k, v in ul["reuse"].get("relation_groups_reusing_weight", {}).items()},
         "rows": sum(int(g["rows"]) for g in groups),
         "iters": args.iters,
         "graph_cache_key": cache_key,
