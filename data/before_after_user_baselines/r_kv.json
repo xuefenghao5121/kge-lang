@@ -4,21 +4,21 @@
   "pattern": "identical",
   "op": "sum",
   "baseline": {
-   "host_ms": 33.045554999262094,
-   "e2e_ms": 33.14778581261635,
+   "host_ms": 32.28718414902687,
+   "e2e_ms": 32.39430580288172,
    "host_samples_ms": [
-    34.101,
-    31.8419,
-    33.0034,
-    33.0456,
-    33.0605
+    33.6385,
+    32.2943,
+    32.2872,
+    32.2541,
+    32.2569
    ],
    "e2e_samples_ms": [
-    34.2118,
-    31.9534,
-    33.1052,
-    33.1478,
-    33.1636
+    33.7495,
+    32.4003,
+    32.3943,
+    32.3588,
+    32.3605
    ],
    "validation": {
     "validation_total": 512,
@@ -54,7 +54,7 @@
     "--seed",
     "123",
     "--json-out",
-    "/tmp/kge_before_after_frysqjrl.json"
+    "/tmp/kge_before_after_tnv0qy67.json"
    ],
    "raw_last": {
     "scenario": "kv_device",
@@ -77,33 +77,33 @@
     "direct_groups": 0,
     "read_rows": 256,
     "output_rows": 131072,
-    "plan_ms": 0.994167,
-    "h2d_kv_ms": 7.438987,
-    "prepare_ms": 1.010207,
-    "binding_ms": 0.000108,
+    "plan_ms": 0.972256,
+    "h2d_kv_ms": 7.397325,
+    "prepare_ms": 0.991576,
+    "binding_ms": 0.000116,
     "binding_rebuild_ms": 0,
     "binding_rebuilds": 0,
     "binding_checks": 6,
     "binding_hits": 6,
     "binding_invalidations": 0,
     "binding_binds": 1,
-    "launch_ms": 3.1109794,
-    "sync_wait_ms": 1.9702656,
-    "d2h_ms": 0.0242342,
-    "e2e_ms": 5.1055872,
+    "launch_ms": 3.0526876,
+    "sync_wait_ms": 1.9040802,
+    "d2h_ms": 0.0242642,
+    "e2e_ms": 4.981148,
     "validation_ok": 512,
     "validation_total": 512,
     "max_abs_err": 1.14440918e-05,
     "checksum": "11419267396123556739",
     "valid": 1
    },
-   "plan_ms": 0.1988334,
-   "binding_ms": 2.16e-05,
-   "launch_ms": 0.62219588,
-   "sync_wait_ms": 0.39405312000000003,
-   "d2h_ms": 0.00484684,
-   "e2e_ms": 1.02111744,
-   "prepare_ms": 1.010207,
+   "plan_ms": 0.1944512,
+   "binding_ms": 2.32e-05,
+   "launch_ms": 0.6105375200000001,
+   "sync_wait_ms": 0.38081603999999997,
+   "d2h_ms": 0.00485284,
+   "e2e_ms": 0.9962296,
+   "prepare_ms": 0.991576,
    "validation_total": 512,
    "validation_ok": 512,
    "max_abs_err": 1.14440918e-05,
@@ -111,7 +111,7 @@
    "valid": 1,
    "strategy": "auto",
    "kv_strategy_reason": "kv_auto",
-   "host_span_ms": 0.62221748
+   "host_span_ms": 0.6105607200000001
   }
  }
 ]
