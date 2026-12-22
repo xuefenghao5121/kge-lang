@@ -511,43 +511,131 @@ void ensure_ws(OpWs& slot, u64 need, const char* what) {
   }
 }
 
-void submit_expert(ExpertCtx& ec, ModeCtx& ctx, int out_slot) {
-  // gate matmul: x @ wg -> gate
+void submit_expert_with_tensors(ExpertCtx& ec, ModeCtx& ctx, aclTensor* tx,
+                                aclTensor* tgate, aclTensor* tup, aclTensor* tsilu,
+                                aclTensor* tact, aclTensor* tout) {
   u64 ws = 0; aclOpExecutor* ex = nullptr;
-  int ret = aclnnMatmulGetWorkspaceSize(ec.t_x, ec.t_wg, ec.t_gate, 0, &ws, &ex);
+  int ret = aclnnMatmulGetWorkspaceSize(tx, ec.t_wg, tgate, 0, &ws, &ex);
   if (ret != 0) throw std::runtime_error("matmul gate ws ret=" + std::to_string(ret));
   ensure_ws(ec.ws[0], ws, "malloc ws0");
   ret = aclnnMatmul(ws ? ec.ws[0].d : nullptr, ws, ex, ctx.stream);
   if (ret != 0) throw std::runtime_error("matmul gate ret=" + std::to_string(ret));
-  // up matmul: x @ wu -> up
   ws = 0; ex = nullptr;
-  ret = aclnnMatmulGetWorkspaceSize(ec.t_x, ec.t_wu, ec.t_up, 0, &ws, &ex);
+  ret = aclnnMatmulGetWorkspaceSize(tx, ec.t_wu, tup, 0, &ws, &ex);
   if (ret != 0) throw std::runtime_error("matmul up ws ret=" + std::to_string(ret));
   ensure_ws(ec.ws[1], ws, "malloc ws1");
   ret = aclnnMatmul(ws ? ec.ws[1].d : nullptr, ws, ex, ctx.stream);
   if (ret != 0) throw std::runtime_error("matmul up ret=" + std::to_string(ret));
-  // silu(gate) -> silu
   ws = 0; ex = nullptr;
-  ret = aclnnSiluGetWorkspaceSize(ec.t_gate, ec.t_silu, &ws, &ex);
+  ret = aclnnSiluGetWorkspaceSize(tgate, tsilu, &ws, &ex);
   if (ret != 0) throw std::runtime_error("silu ws ret=" + std::to_string(ret));
   ensure_ws(ec.ws[2], ws, "malloc ws2");
   ret = aclnnSilu(ws ? ec.ws[2].d : nullptr, ws, ex, ctx.stream);
   if (ret != 0) throw std::runtime_error("silu ret=" + std::to_string(ret));
-  // silu * up -> act
   ws = 0; ex = nullptr;
-  ret = aclnnMulGetWorkspaceSize(ec.t_silu, ec.t_up, ec.t_act, &ws, &ex);
+  ret = aclnnMulGetWorkspaceSize(tsilu, tup, tact, &ws, &ex);
   if (ret != 0) throw std::runtime_error("mul ws ret=" + std::to_string(ret));
   ensure_ws(ec.ws[3], ws, "malloc ws3");
   ret = aclnnMul(ws ? ec.ws[3].d : nullptr, ws, ex, ctx.stream);
   if (ret != 0) throw std::runtime_error("mul ret=" + std::to_string(ret));
-  // act @ wd -> out (double-buffered output)
-  aclTensor* tout = out_slot ? ec.t_out2 : ec.t_out;
   ws = 0; ex = nullptr;
-  ret = aclnnMatmulGetWorkspaceSize(ec.t_act, ec.t_wd, tout, 0, &ws, &ex);
+  ret = aclnnMatmulGetWorkspaceSize(tact, ec.t_wd, tout, 0, &ws, &ex);
   if (ret != 0) throw std::runtime_error("matmul down ws ret=" + std::to_string(ret));
   ensure_ws(ec.ws[4], ws, "malloc ws4");
   ret = aclnnMatmul(ws ? ec.ws[4].d : nullptr, ws, ex, ctx.stream);
   if (ret != 0) throw std::runtime_error("matmul down ret=" + std::to_string(ret));
+}
+
+void submit_expert(ExpertCtx& ec, ModeCtx& ctx, int out_slot) {
+  aclTensor* tout = out_slot ? ec.t_out2 : ec.t_out;
+  submit_expert_with_tensors(ec, ctx, ec.t_x, ec.t_gate, ec.t_up, ec.t_silu, ec.t_act, tout);
+}
+
+struct MoEGroupBinding {
+  int expert = -1;
+  i64 rows = 0;
+  aclTensor* t_x = nullptr;
+  aclTensor* t_gate = nullptr;
+  aclTensor* t_up = nullptr;
+  aclTensor* t_silu = nullptr;
+  aclTensor* t_act = nullptr;
+  aclTensor* t_out = nullptr;
+};
+
+struct MoEDeviceBinding {
+  std::vector<MoEGroupBinding> groups;
+
+  MoEDeviceBinding(const kge::moe::ExecutionPlan& plan, const WorkloadData& w,
+                   ModeCtx& ctx) {
+    groups.reserve(plan.groups.size());
+    for (const auto& g : plan.groups) {
+      if (g.expert < 0 || g.expert >= w.E) throw std::runtime_error("bad binding expert");
+      i64 rows = static_cast<i64>(g.reads.size());
+      auto& ec = ctx.experts[static_cast<size_t>(g.expert)];
+      if (rows <= 0 || rows > ec.capacity)
+        throw std::runtime_error("invalid expert batch size");
+      MoEGroupBinding b;
+      b.expert = g.expert;
+      b.rows = rows;
+      b.t_x = make_tensor(ec.d_x, rows, w.K, ACL_BF16);
+      b.t_gate = make_tensor(ec.d_gate, rows, w.NE, ACL_BF16);
+      b.t_up = make_tensor(ec.d_up, rows, w.NE, ACL_BF16);
+      b.t_silu = make_tensor(ec.d_silu, rows, w.NE, ACL_BF16);
+      b.t_act = make_tensor(ec.d_act, rows, w.NE, ACL_BF16);
+      b.t_out = make_tensor(ec.d_out, rows, w.K, ACL_BF16);
+      if (!b.t_x || !b.t_gate || !b.t_up || !b.t_silu || !b.t_act || !b.t_out)
+        throw std::runtime_error("create binding tensor failed");
+      groups.push_back(b);
+    }
+  }
+
+  ~MoEDeviceBinding() { release(); }
+  MoEDeviceBinding(const MoEDeviceBinding&) = delete;
+  MoEDeviceBinding& operator=(const MoEDeviceBinding&) = delete;
+
+  void release() {
+    for (auto& b : groups) {
+      if (b.t_x) aclDestroyTensor(b.t_x);
+      if (b.t_gate) aclDestroyTensor(b.t_gate);
+      if (b.t_up) aclDestroyTensor(b.t_up);
+      if (b.t_silu) aclDestroyTensor(b.t_silu);
+      if (b.t_act) aclDestroyTensor(b.t_act);
+      if (b.t_out) aclDestroyTensor(b.t_out);
+    }
+    groups.clear();
+  }
+
+  void submit_group(size_t index, ExpertCtx& ec, ModeCtx& ctx) const {
+    const auto& b = groups.at(index);
+    submit_expert_with_tensors(ec, ctx, b.t_x, b.t_gate, b.t_up, b.t_silu, b.t_act, b.t_out);
+  }
+};
+
+kge::cache::DeviceBindingKey make_moe_binding_key(
+    const WorkloadData& w, const kge::moe::ExecutionPlan& plan,
+    const std::string& mode, i64 row_limit) {
+  kge::cache::DeviceBindingKey key;
+  key.route_version = w.route_snapshot.token.version;
+  key.weight_version = w.weight_snapshot.token.version;
+  key.kv_version = w.kv_snapshot.token.version;
+  key.data_ptr = reinterpret_cast<uint64_t>(w.input.data());
+  key.data_bytes = w.input.size() * sizeof(uint16_t);
+  key.rows = w.total;
+  key.cols = w.K;
+  key.op = 0;
+  uint64_t h = 1469598103934665603ULL;
+  auto mix = [&](uint64_t v) { kge::cache::hash_mix(h, v); };
+  mix(static_cast<uint64_t>(mode == "relation_exec" ? 1ULL : 2ULL));
+  mix(static_cast<uint64_t>(row_limit));
+  mix(static_cast<uint64_t>(plan.tokens));
+  mix(static_cast<uint64_t>(plan.relations));
+  mix(static_cast<uint64_t>(plan.groups.size()));
+  for (const auto& g : plan.groups) {
+    mix(static_cast<uint64_t>(g.expert));
+    mix(static_cast<uint64_t>(g.reads.size()));
+  }
+  key.config_hash = h;
+  return key;
 }
 
 void run_submit(const WorkloadData& w, ModeCtx& ctx, int out_slot) {
@@ -701,7 +789,7 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
                i64 row_limit, int repeat, int iters, double tol, const std::string& json_out,
                const std::string& policy, int planner_threads, size_t min_tokens,
                bool plan_cache, ReferenceCheckMode ref_mode, bool prepared,
-               int cache_entries, size_t cache_bytes) {
+               int cache_entries, size_t cache_bytes, int invalidate_binding_at) {
   kge::moe::Planner planner(mode == "relation_exec", policy, planner_threads);
   const kge::moe::Limits limits{w.E, static_cast<size_t>(w.chunk_size), static_cast<size_t>(row_limit), min_tokens};
   const bool cache_enabled = plan_cache || prepared;
@@ -717,6 +805,10 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
   int failed = 0;
   size_t ref_counter = 0;
   kge::moe::ExecutionWorkspace<uint16_t> workspace;
+  std::unique_ptr<MoEDeviceBinding> moe_binding;
+  kge::cache::BindingGuard moe_guard;
+  size_t binding_rebuilds = 0, binding_groups = 0;
+  i64 binding_rebuild_ns = 0;
   i64 prepare_ns = 0;
   if (prepared) {
     const auto pt0 = now_ns();
@@ -724,6 +816,10 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
     cp.plan = planner.build(w.req_lengths, w.route, limits, cp.stats);
     const auto key = make_online_cache_key(w, mode, row_limit, w.E, w.chunk_size);
     workspace.prepare(cp.plan, w.K);
+    const auto bkey = make_moe_binding_key(w, cp.plan, mode, row_limit);
+    moe_binding = std::make_unique<MoEDeviceBinding>(cp.plan, w, ctx);
+    binding_groups = moe_binding->groups.size();
+    moe_guard.bind(bkey);
     const size_t bytes = cached_online_bytes(cp);
     (void)cache.put(key, std::move(cp), bytes);
     prepare_ns = now_ns() - pt0;
@@ -740,18 +836,27 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
     double max_error = 0;
     u64 checksum = 0;
     i64 valid = 0;
+    size_t compute_group = 0;
     auto compute = [&](int expert, size_t rows, const uint16_t* src, uint16_t* dst) {
       auto& ec = ctx.experts.at(expert);
-      bind_rows(ec, rows, w.K, w.NE);
+      bool use_bound = prepared && moe_binding &&
+                       compute_group < moe_binding->groups.size();
+      if (use_bound) {
+        const auto& gb = moe_binding->groups[compute_group];
+        use_bound = gb.expert == expert && gb.rows == static_cast<i64>(rows);
+      }
+      if (!use_bound) bind_rows(ec, rows, w.K, w.NE);
       const size_t bytes = rows * w.K * sizeof(uint16_t);
       auto t0 = now_ns();
       check_acl(aclrtMemcpy(ec.d_x, bytes, src, bytes, ACL_MEMCPY_HOST_TO_DEVICE), "pack H2D");
       auto t1 = now_ns();
-      submit_expert(ec, ctx, 0);
+      if (use_bound) moe_binding->submit_group(compute_group, ec, ctx);
+      else submit_expert(ec, ctx, 0);
       auto t2 = now_ns();
       run_sync(ctx);  // The next group may change the tensor views and reuse the buffers.
       auto t3 = now_ns();
       check_acl(aclrtMemcpy(dst, bytes, ec.d_out, bytes, ACL_MEMCPY_DEVICE_TO_HOST), "result D2H");
+      ++compute_group;
       h2d_ns += t1 - t0;
       launch_ns += t2 - t1;
       sync_ns += t3 - t2;
@@ -788,6 +893,19 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
       }
       plan_ns += now_ns() - start;
       relations = cp->plan.relations;
+      if (prepared) {
+        const auto bkey = make_moe_binding_key(w, cp->plan, mode, row_limit);
+        if (rep >= 0 && invalidate_binding_at == it) moe_guard.invalidate();
+        if (!moe_guard.validate(bkey)) {
+          const auto rb0 = now_ns();
+          moe_binding = std::make_unique<MoEDeviceBinding>(cp->plan, w, ctx);
+          binding_rebuild_ns += now_ns() - rb0;
+          ++binding_rebuilds;
+          moe_guard.bind(bkey);
+          binding_groups = moe_binding->groups.size();
+              }
+      }
+      compute_group = 0;
       const auto& output =
           kge::moe::execute_with_workspace(cp->plan, w.input, w.K, compute, stats, workspace);
       wall_ns += now_ns() - start;
@@ -848,6 +966,14 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
         << ",\"plan_cache_enabled\":" << (cache_enabled ? 1 : 0)
         << ",\"prepared_mode\":" << (prepared ? 1 : 0)
         << ",\"prepare_ms\":" << prepare_ns / 1e6
+        << ",\"binding_enabled\":" << (prepared ? 1 : 0)
+        << ",\"binding_checks\":" << moe_guard.stats().checks
+        << ",\"binding_hits\":" << moe_guard.stats().hits
+        << ",\"binding_invalidations\":" << moe_guard.stats().invalidations
+        << ",\"binding_binds\":" << moe_guard.stats().binds
+        << ",\"binding_rebuilds\":" << binding_rebuilds
+        << ",\"binding_rebuild_ms\":" << binding_rebuild_ns / 1e6
+        << ",\"binding_groups\":" << binding_groups
         << ",\"plan_cache_hits\":" << cache_hits
         << ",\"plan_cache_misses\":" << cache_misses
         << ",\"plan_cache_invalidations\":" << cache_invalidations
@@ -1048,7 +1174,7 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
                  const kge::decision::CostModel& cost_model, bool prepared,
                  int cache_entries, size_t cache_bytes,
                  kge::decision::KvStrategy kv_strategy, size_t kv_tile_relations,
-                 size_t kv_tile_rows, size_t memory_budget_bytes) {
+                 size_t kv_tile_rows, size_t memory_budget_bytes, int invalidate_binding_at) {
   kge::decision::Options opt;
   opt.row_limit = static_cast<size_t>(row_limit);
   opt.workers = planner_threads;
@@ -1080,6 +1206,10 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
   bool diag_written = false;
   size_t ref_counter = 0;
   kge::moe::ExecutionWorkspace<uint16_t> workspace;
+  std::unique_ptr<MoEDeviceBinding> moe_binding;
+  kge::cache::BindingGuard moe_guard;
+  size_t binding_rebuilds = 0, binding_groups = 0;
+  i64 binding_rebuild_ns = 0;
   i64 prepare_ns = 0;
   if (prepared) {
     const auto pt0 = now_ns();
@@ -1091,6 +1221,10 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
     cp.execution = to_execution_plan(cp.decision, cp.workload, w.E);
     const auto key = make_decision_cache_key(w, row_limit, opt);
     workspace.prepare(cp.execution, w.K);
+    const auto bkey = make_moe_binding_key(w, cp.execution, mode_label, row_limit);
+    moe_binding = std::make_unique<MoEDeviceBinding>(cp.execution, w, ctx);
+    binding_groups = moe_binding->groups.size();
+    moe_guard.bind(bkey);
     const size_t bytes = cached_decision_bytes(cp);
     (void)cache.put(key, std::move(cp), bytes);
     prepare_ns = now_ns() - pt0;
@@ -1120,18 +1254,27 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
     double max_error = 0;
     u64 checksum = 0;
     i64 valid = 0;
+    size_t compute_group = 0;
     auto compute = [&](int expert, size_t rows, const uint16_t* src, uint16_t* dst) {
       auto& ec = ctx.experts.at(expert);
-      bind_rows(ec, rows, w.K, w.NE);
+      bool use_bound = prepared && moe_binding &&
+                       compute_group < moe_binding->groups.size();
+      if (use_bound) {
+        const auto& gb = moe_binding->groups[compute_group];
+        use_bound = gb.expert == expert && gb.rows == static_cast<i64>(rows);
+      }
+      if (!use_bound) bind_rows(ec, rows, w.K, w.NE);
       const size_t bytes = rows * w.K * sizeof(uint16_t);
       auto t0 = now_ns();
       check_acl(aclrtMemcpy(ec.d_x, bytes, src, bytes, ACL_MEMCPY_HOST_TO_DEVICE), "pack H2D");
       auto t1 = now_ns();
-      submit_expert(ec, ctx, 0);
+      if (use_bound) moe_binding->submit_group(compute_group, ec, ctx);
+      else submit_expert(ec, ctx, 0);
       auto t2 = now_ns();
       run_sync(ctx);
       auto t3 = now_ns();
       check_acl(aclrtMemcpy(dst, bytes, ec.d_out, bytes, ACL_MEMCPY_DEVICE_TO_HOST), "result D2H");
+      ++compute_group;
       h2d_ns += t1 - t0;
       launch_ns += t2 - t1;
       sync_ns += t3 - t2;
@@ -1202,6 +1345,19 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
         explained = true;
       }
       plan_ns += now_ns() - start;
+      if (prepared) {
+        const auto bkey = make_moe_binding_key(w, cp->execution, mode_label, row_limit);
+        if (rep >= 0 && invalidate_binding_at == it) moe_guard.invalidate();
+        if (!moe_guard.validate(bkey)) {
+          const auto rb0 = now_ns();
+          moe_binding = std::make_unique<MoEDeviceBinding>(cp->execution, w, ctx);
+          binding_rebuild_ns += now_ns() - rb0;
+          ++binding_rebuilds;
+          moe_guard.bind(bkey);
+          binding_groups = moe_binding->groups.size();
+              }
+      }
+      compute_group = 0;
       relations = dplan.stats.relations;
       groups = dplan.groups.size();
       decision_workers = std::max(decision_workers, dplan.stats.workers);
@@ -1280,6 +1436,14 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
         << ",\"plan_cache_enabled\":" << (cache_enabled ? 1 : 0)
         << ",\"prepared_mode\":" << (prepared ? 1 : 0)
         << ",\"prepare_ms\":" << prepare_ns / 1e6
+        << ",\"binding_enabled\":" << (prepared ? 1 : 0)
+        << ",\"binding_checks\":" << moe_guard.stats().checks
+        << ",\"binding_hits\":" << moe_guard.stats().hits
+        << ",\"binding_invalidations\":" << moe_guard.stats().invalidations
+        << ",\"binding_binds\":" << moe_guard.stats().binds
+        << ",\"binding_rebuilds\":" << binding_rebuilds
+        << ",\"binding_rebuild_ms\":" << binding_rebuild_ns / 1e6
+        << ",\"binding_groups\":" << binding_groups
         << ",\"plan_cache_hits\":" << cache_hits
         << ",\"plan_cache_misses\":" << cache_misses
         << ",\"plan_cache_invalidations\":" << cache_invalidations
@@ -1374,6 +1538,7 @@ int main(int argc, char** argv) {
   size_t kv_tile_relations = 32;
   size_t kv_tile_rows = 0;
   size_t memory_budget_bytes = 0;
+  int invalidate_binding_at = -1;
   bool kv_flags_set = false;
   i64 validate_rows = 0, row_limit = 0, min_tokens = 0;
   std::string policy = "serial";
@@ -1421,6 +1586,7 @@ int main(int argc, char** argv) {
     else if (a == "--kv-tile-relations") { kv_tile_relations = std::stoull(need("--kv-tile-relations")); kv_flags_set = true; }
     else if (a == "--kv-tile-rows") { kv_tile_rows = std::stoull(need("--kv-tile-rows")); kv_flags_set = true; }
     else if (a == "--memory-budget-bytes") memory_budget_bytes = std::stoull(need("--memory-budget-bytes"));
+    else if (a == "--invalidate-binding-at") invalidate_binding_at = std::stoi(need("--invalidate-binding-at"));
     else { std::cerr << "unknown arg " << a << "\n"; return 2; }
   }
   ReferenceCheckMode ref_mode = ReferenceCheckMode::Off;
@@ -1504,10 +1670,10 @@ int main(int argc, char** argv) {
                                       planner_threads, explain, plan_cache, ref_mode,
                                       explain_json_path, decision_strategy, cost_model, prepared,
                                       cache_entries, cache_bytes, kv_strategy, kv_tile_relations,
-                                      kv_tile_rows, memory_budget_bytes)
+                                      kv_tile_rows, memory_budget_bytes, invalidate_binding_at)
                        : run_online(w, ctx, mode, row_limit, repeat, iters, tol, json_out, policy,
                                     planner_threads, min_tokens, plan_cache, ref_mode, prepared,
-                                    cache_entries, cache_bytes);
+                                    cache_entries, cache_bytes, invalidate_binding_at);
       cleanup(ctx);
       aclFinalize();
       return status;

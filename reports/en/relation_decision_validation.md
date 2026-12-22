@@ -538,6 +538,54 @@ Performance regression fix and re-test: the initial `finalize_resources` scanned
 
 Versus pre-TIGA (`831aae3`): 16384 W4 325.2→250.4 us (~1.30×), 65536 W8 1653.5→663.0 us (~2.49×); 4096 automatically falls back serial with no regression.
 
+### 5.15 MoE Device Prepared Binding
+
+`kge_moe_runner --prepared` now adds MoE device binding on top of the existing plan cache and Host `ExecutionWorkspace`:
+
+- Added `MoEDeviceBinding`: creates per-group `x/gate/up/silu/act/out` `aclTensor` views over expert shared device buffers in `ExecutionPlan.groups` order;
+- Refactored `submit_expert` into `submit_expert_with_tensors`, preserving the legacy `out_slot` double-buffer/regular path;
+- `BindingGuard` key covers route/weight/kv snapshot versions, input pointer/bytes, rows/cols, mode/row_limit, and plan group fingerprint (expert/rows); on hit it executes with prebound tensors, and falls back to `bind_rows + submit_expert` when the group mismatches or binding was not prepared;
+- Both `relation_exec --planner serial` and `relation_exec --planner decision` support `--prepared`;
+- Output fields: `binding_enabled/checks/hits/invalidations/binds/rebuilds/rebuild_ms/groups`; `--invalidate-binding-at N` simulates guard invalidation/rebuild on the measured iteration.
+
+Real NPU results (short workload, `--reference-check full`):
+
+| Case | prepared | prepare_ms | binding (checks/hits/inv/rebuild/groups) | host_pre_npu_ms | e2e_ms | Validation |
+|---|---:|---:|---|---:|---:|---|
+| relation_exec serial regular | 0 | 0 | 0/0/0/0/0 | 2.289 | 14.196 | 10240/10240, chk 2282858104718064917 |
+| relation_exec serial prepared | 1 | 1.055 | 11/11/0/0/4 | 2.183 | 13.832 | same |
+| relation_exec decision prepared | 1 | 1.130 | 11/11/0/0/4 | 2.353 | 14.265 | 10240/10240, same chk |
+| relation_exec serial prepared, `--invalidate-binding-at 3` | 1 | 1.073 | 6/5/1/1/4 | 1.125 | 7.129 | 5120/5120, same chk |
+
+Long workload and many-group cases:
+
+| Workload | Mode | binding_groups | host_pre_npu_ms | e2e_ms | Validation |
+|---|---|---:|---:|---:|---|
+| 1M long workload | regular | 0 | 963.725 | 5985.891 | 3145728/3145728, chk 1896061428968061850 |
+| 1M long workload | prepared | 4 | 940.706 | 6027.063 | same |
+| short `--row-limit 1` | regular | 0 | 2.226 | 418.966 | 5120/5120, chk 116816717835312425 |
+| short `--row-limit 1` | prepared | 1024 | 1.959 | 419.334 | same |
+
+- Prepared shifts binding creation to `prepare_ms` (~1.0–1.1 ms on short workload); the steady loop only checks the guard;
+- Long workload host pre-NPU 963.7→940.7 ms (~2.4%, mainly from plan cache/binding reuse; e2e is dominated by H2D/D2H/sync and differences are within noise);
+- `--row-limit 1` creates 1024 groups; binding reuse reduces host pre-NPU 2.226→1.959 ms (~12%);
+- Simulated guard invalidation: `checks=6, hits=5, invalidations=1, binds=2, rebuilds=1, rebuild_ms=0.033`, validation/checksum unchanged;
+- Unit tests `test_relation_plan` and `test_relation_decision` pass.
+
+Reproduction commands:
+
+```bash
+./cpp/qwen_host_orch/kge_moe_runner --mode relation_exec \
+  --workload-dir /mnt/workspace/models/qwen_moe_workload \
+  --repeat 1 --iters 10 --reference-check full --prepared
+./cpp/qwen_host_orch/kge_moe_runner --mode relation_exec --planner decision \
+  --workload-dir /mnt/workspace/models/qwen_moe_workload \
+  --repeat 1 --iters 10 --reference-check full --prepared
+./cpp/qwen_host_orch/kge_moe_runner --mode relation_exec \
+  --workload-dir /mnt/workspace/models/qwen_moe_workload \
+  --row-limit 1 --repeat 1 --iters 5 --reference-check sampled --prepared
+```
+
 ## 6. Regression and Tests
 
 - `test_relation_plan`: mapping, corruption, and CPU expert output checks pass;

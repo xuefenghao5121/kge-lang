@@ -11,7 +11,7 @@
 | KV union/tiled inverse | 支持 | 支持 | 全量前向与反向映射校验 |
 | KV 设备 prepared binding | 支持 | 支持 | `BindingGuard`：snapshot/指针/bytes/shape/op/config |
 | MoE Host plan cache / prepared workspace | 支持 | 支持 | `--plan-cache`、`--prepared` |
-| MoE device prepared binding | 不支持 | 计划中 | 当前仅 KV runner 已实现 device binding |
+| MoE device prepared binding | 支持 | 支持 | `kge_moe_runner --prepared`；`BindingGuard`：snapshot/指针/rows/cols/mode/row_limit/plan 指纹；`--invalidate-binding-at` |
 | 分布式 halo / paged offload | 规划中 | 不支持 | 仅 Host 设计方向 |
 | Autograd/VJP | 不支持 | 不支持 | 预留 MappingContract 双向契约 |
 

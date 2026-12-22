@@ -521,6 +521,54 @@ sample_relations            = 64
 
 相对 TIGA 前（831aae3）：16384 W4 325.2→250.4us（约 1.30×），65536 W8 1653.5→663.0us（约 2.49×）；4096 自动回退串行无回退。
 
+### 5.15 MoE Device Prepared Binding
+
+`kge_moe_runner --prepared` 在原有计划缓存与 Host `ExecutionWorkspace` 基础上新增 MoE device binding：
+
+- 新增 `MoEDeviceBinding`：按 `ExecutionPlan.groups` 顺序为每组预创建指向 expert 共享 device buffer 的 `x/gate/up/silu/act/out` `aclTensor`；
+- `submit_expert` 重构为 `submit_expert_with_tensors`，旧有 `out_slot` 双缓冲/常规路径保持兼容；
+- `BindingGuard` 绑定 key 包含 route/weight/kv snapshot version、输入指针/bytes、rows/cols、mode/row_limit 以及 plan group 指纹（expert/rows）；命中时直接走预绑定 tensor，group 不匹配或未 prepare 时回退 `bind_rows + submit_expert`；
+- `relation_exec --planner serial` 与 `relation_exec --planner decision` 均支持 `--prepared`；
+- 输出字段：`binding_enabled/checks/hits/invalidations/binds/rebuilds/rebuild_ms/groups`；新增 `--invalidate-binding-at N` 在测量迭代模拟 guard 失效并触发显式重建。
+
+真机 NPU 结果（short workload，`--reference-check full`）：
+
+| 场景 | prepared | prepare_ms | binding (checks/hits/inv/rebuild/groups) | host_pre_npu_ms | e2e_ms | 校验 |
+|---|---:|---:|---|---:|---:|---|
+| relation_exec serial regular | 0 | 0 | 0/0/0/0/0 | 2.289 | 14.196 | 10240/10240，chk 2282858104718064917 |
+| relation_exec serial prepared | 1 | 1.055 | 11/11/0/0/4 | 2.183 | 13.832 | 同上 |
+| relation_exec decision prepared | 1 | 1.130 | 11/11/0/0/4 | 2.353 | 14.265 | 10240/10240，同上 chk |
+| relation_exec serial prepared，`--invalidate-binding-at 3` | 1 | 1.073 | 6/5/1/1/4 | 1.125 | 7.129 | 5120/5120，同上 chk |
+
+长负载与多 group 场景：
+
+| 负载 | 模式 | binding_groups | host_pre_npu_ms | e2e_ms | 校验 |
+|---|---|---:|---:|---:|---|
+| 1M long workload | regular | 0 | 963.725 | 5985.891 | 3145728/3145728，chk 1896061428968061850 |
+| 1M long workload | prepared | 4 | 940.706 | 6027.063 | 同上 |
+| short `--row-limit 1` | regular | 0 | 2.226 | 418.966 | 5120/5120，chk 116816717835312425 |
+| short `--row-limit 1` | prepared | 1024 | 1.959 | 419.334 | 同上 |
+
+- prepared 将 binding 创建移到 `prepare_ms`（短负载约 1.0–1.1ms），稳态循环仅做 guard 校验；
+- 长负载 host pre-NPU 963.7→940.7ms（约 2.4%，主要来自计划缓存/binding 复用；e2e 受 H2D/D2H/sync 主导，差异在噪声内）；
+- row-limit=1 产生 1024 个 group，binding 复用使 host pre-NPU 2.226→1.959ms（约 12%）；
+- guard 失效模拟：`checks=6, hits=5, invalidations=1, binds=2, rebuilds=1, rebuild_ms=0.033`，校验/checksum 不变；
+- 单元测试 `test_relation_plan`、`test_relation_decision` 通过。
+
+复现命令：
+
+```bash
+./cpp/qwen_host_orch/kge_moe_runner --mode relation_exec \
+  --workload-dir /mnt/workspace/models/qwen_moe_workload \
+  --repeat 1 --iters 10 --reference-check full --prepared
+./cpp/qwen_host_orch/kge_moe_runner --mode relation_exec --planner decision \
+  --workload-dir /mnt/workspace/models/qwen_moe_workload \
+  --repeat 1 --iters 10 --reference-check full --prepared
+./cpp/qwen_host_orch/kge_moe_runner --mode relation_exec \
+  --workload-dir /mnt/workspace/models/qwen_moe_workload \
+  --row-limit 1 --repeat 1 --iters 5 --reference-check sampled --prepared
+```
+
 ## 6. 回归与测试
 
 - `test_relation_plan`：mapping、corruption、CPU expert outputs 通过；

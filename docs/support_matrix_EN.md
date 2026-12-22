@@ -11,7 +11,7 @@
 | KV union/tiled inverse | Supported | Supported | Full forward and reverse mapping validation |
 | KV device prepared binding | Supported | Supported | `BindingGuard`: snapshot/pointer/bytes/shape/op/config |
 | MoE Host plan cache / prepared workspace | Supported | Supported | `--plan-cache`, `--prepared` |
-| MoE device prepared binding | Not implemented | Planned | Only KV runner currently implements device binding |
+| MoE device prepared binding | Supported | Supported | `kge_moe_runner --prepared`; `BindingGuard` over snapshot/pointer/rows/cols/mode/row_limit/plan fingerprint; `--invalidate-binding-at` |
 | Distributed halo / paged offload | Planned | Not supported | Host design direction only |
 | Autograd/VJP | Not supported | Not supported | Bidirectional MappingContract reserved |
 
