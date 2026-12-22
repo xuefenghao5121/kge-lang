@@ -190,3 +190,11 @@ Real-NPU 1M FP32 test: `--tile-rows 32768/131072` timed out after 240s, so no tr
 - Baseline cold includes per-iteration input H2D + compute + output D2H: short MoE 4.070, shared MoE 3.959, shared multi-tower 4.021, MoE 1M 4107.673, multi-tower 1M 3718.661;
 - KGE without `--prepared` includes pack/H2D in the loop; cold-start comparison must report plan_ms/prepare_ms separately;
 - Conclusion: comparing KGE prepared steady against baseline cold overstates Host gain; aligned steady-state shows ~1.42x for short MoE, ~1.10-1.11x for shared cases, ~1.02-1.06x at 1M.
+
+
+## 22. GE adapter host tensor binding optimization
+
+Added `scripts/ge_host_tensor.py`: bypasses GE Python `Tensor(data=list)` and builds host tensors directly from contiguous NumPy buffers via ctypes `EsCreateEsCTensor` then `to_device()`; used by MoE/KV/Beam adapters.
+
+- real-NPU shared MoE: `load_ms` drops to ~**35.2 ms** (from ~2.7-10.2 s list path), e2e 4.569 ms, validation 1024/1024;
+- 1M tiled GE still times out at 180 s, but Python list serialization is ruled out; remaining bottleneck is 1M FP32 GE graph build/large MatMul compute and multi-tile execution, requiring per-tile profiling (no fabricated numbers).

@@ -189,3 +189,11 @@ bash cpp/qwen_host_orch/build_kv_runner.sh
 - Baseline cold 包含每轮输入 H2D + compute + 输出 D2H：短 MoE 4.070、共享 MoE 3.959、共享多塔 4.021、1M MoE 4107.673、多塔 1M 3718.661；
 - KGE 非 prepared（`--prepared` 关闭）会将 plan/pack/H2D 计入循环，冷启动与 baseline 的差异需要配合 plan_ms/prepare_ms 单独度量；
 - 结论：之前把 KGE prepared steady 对 baseline cold 会高估 Host 收益；稳态同边界下短 MoE Host 编排收益约 1.42×，共享场景约 1.10–1.11×，1M 约 1.02–1.06×。
+
+
+## 22. GE Adapter Host Tensor 绑定优化
+
+新增 `scripts/ge_host_tensor.py`：绕过 GE Python `Tensor(data=list)`，用 NumPy 连续 buffer + ctypes 直接调用 `EsCreateEsCTensor` 构造 host tensor 后 `to_device()`；MoE/KV/Beam adapter 统一使用。
+
+- shared MoE 真机：`load_ms` 降至约 **35.2ms**（原 list 路径约 2.7–10.2s），e2e 4.569ms，validation 1024/1024；
+- 1M tiled GE 仍 180s 超时，但已排除 Python list 序列化；剩余瓶颈转向 1M FP32 GE 图构建/大 MatMul 计算与多 tile 运行，需要逐 tile profiling，不能伪造数字。

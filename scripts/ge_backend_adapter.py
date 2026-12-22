@@ -23,6 +23,7 @@ from ge.ge_global import GeApi
 from ge.es import GraphBuilder, nn as es_nn, math as es_math
 from ge.graph import Graph, Tensor, DataType, Format, Placement
 from ge.session import Session
+from ge_host_tensor import host_tensor_fast
 from kge_ge_lowering import lower_moe_plan, lower_moe_plan_streams, lower_moe_plan_tiled
 
 
@@ -33,12 +34,8 @@ def bf16_to_f32(path, shape=None):
     return torch.from_numpy(arr.astype(np.int16)).view(torch.bfloat16).float().numpy()
 
 
-def host_tensor(arr):
-    a = np.ascontiguousarray(arr, dtype=np.float32)
-    t = Tensor(data=a.reshape(-1).tolist(), data_type=DataType.DT_FLOAT, format=Format.FORMAT_ND,
-               shape=list(a.shape), placement=Placement.PLACEMENT_HOST)
-    return t.to_device()
-
+def host_tensor(arr, dtype=np.float32):
+    return host_tensor_fast(arr, dtype)
 
 def main():
     ap = argparse.ArgumentParser()

@@ -6,16 +6,12 @@ from ge.ge_global import GeApi
 from ge.es import GraphBuilder, nn as es_nn, math as es_math
 from ge.graph import Graph, Tensor, DataType, Format, Placement
 from ge.session import Session
+from ge_host_tensor import host_tensor_fast
 from kge_ge_lowering import lower_kv_plan
 
 
 def host_tensor(arr, dtype=np.float32):
-    a = np.ascontiguousarray(arr, dtype=dtype)
-    dt = DataType.DT_INT32 if dtype == np.int32 else DataType.DT_FLOAT
-    t = Tensor(data=a.reshape(-1).tolist(), data_type=dt, format=Format.FORMAT_ND,
-               shape=list(a.shape), placement=Placement.PLACEMENT_HOST)
-    return t.to_device()
-
+    return host_tensor_fast(arr, dtype)
 
 def to_host(t):
     if hasattr(t, "to_host"):
