@@ -44,6 +44,19 @@ From stored per-commit raw results (separate NPU sessions; absolute values inclu
 
 Stages: S0 `c3dc761`; S1 `6dc05a0` parallel Host pack/scatter + sparse Beam; S2 `420d8d7` shared-weight physical grouping; S3 `3212508` plan-level async execution.
 
+## Latest delivered feature: same-expert multi-slot async
+
+| Scenario | Baseline E2E | KGE before | KGE after | vs Baseline | Before→After |
+|---|---:|---:|---:|---:|---:|
+| Short MoE 1024 | 2.321 ms | 1.232 ms | 1.232 ms | 1.88× | 1.00× |
+| Shared-weight MoE | 2.438 ms | 1.285 ms | **1.089 ms** | **2.24×** | **1.18×** |
+| MoE 1M | 1892.127 ms | 1747.485 ms | 1747.485 ms | 1.08× | 1.00× |
+| Multi-tower 1M | 1888.426 ms | 1825.076 ms | 1825.076 ms | 1.03× | 1.00× |
+| Constrained Beam | 2.598 ms | 2.665 ms | 2.665 ms | 0.97× | 1.00× |
+| KV identical sum | 33.581 ms | 1.018 ms | 1.018 ms | 32.99× | 1.00× |
+
+Shared-weight before→after E2E 1.285→1.089 ms (1.18×), Host 0.404→0.369 ms (1.10×); full reference-check 3072/3072 passes. Other scenarios do not use the duplicate-expert path and remain unchanged.
+
 ## What the direct comparison shows
 
 1. **KV is a clear win.** Replacing the per-relation Python `index_select + reduce` loop with KGE planning/sharing/prepared binding improves Host 28–56× and E2E 20–44×.

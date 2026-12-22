@@ -54,27 +54,24 @@ Stage attribution:
 - **S2→S3**: plan-level async execution (distinct-expert groups, one sync) cut short MoE E2E 1.516→1.232 ms; long/multi-tower vary ±5% across sessions but remain 1.08×/1.03× over their same-stage PyTorch baseline; shared-weight same-expert groups still take the sync fallback.
 - **Caveat**: cross-commit measurements are not same-session strict A/B; short/KV absolute values are highly session-sensitive. Prefer within-stage baseline ratios for publication, or rerun old/new binaries in one NPU session for strict attribution.
 
-## 2.2 Feature Delivery Before/After
+## 2.2 Latest Delivered Feature: Same-Expert Multi-Slot Async (baseline + before/after delivery)
 
-Each row compares before/after the feature delivery. Measurements were taken in separate NPU sessions; rows marked * include session-to-session absolute variation, so within-stage baseline ratios should be preferred for attribution.
+"Before" is the version prior to `d17b8f5` (shared same-expert physical groups used the sync fallback); "After" is the current multi-slot async path. Other workloads do not use this duplicate-expert path, so their before/after is unchanged. Absolute values include session variation.
 
-| Feature | Before | After | Change | Impact / validation |
-|---|---:|---:|---:|---|
-| Parallel Host pack/scatter (S0→S1) | MoE 1M E2E 2100.700 ms / Host 316.129 ms; multi 2065.960 / 317.757 ms | MoE 1M E2E 1760.316 ms / Host 98.522 ms; multi 1722.550 / 97.773 ms | E2E -16.2%/-16.6%; Host -68.8%/-69.2% | Large-workload Host row-copy bottleneck reduced |
-| Sparse Beam Trie planning | E2E 26.463 ms / Host 25.278 ms | E2E 2.665 ms / Host 0.197 ms | E2E 9.93× / Host 128× | Removed full-vocab dense mask scan; vs baseline 0.18×→0.97× |
-| Shared-weight physical grouping (S1→S2) | E2E 2.927 ms / Host 0.245 ms | E2E 1.232 ms / Host 0.378 ms | E2E 2.38×; Host +54% | Device improvement outweighs Host increase; full reference-check passes |
-| Plan-level async (distinct experts) | Short MoE E2E 1.516 ms / sync≈0.41 ms | Short MoE E2E 1.232 ms / sync≈0.15 ms | E2E -18.7%; sync -63% | One sync replaces per-group sync; long/multi have ±~5% session variation |
-| Same-expert multi-slot async | Shared MoE E2E 1.285 ms / Host 0.404 ms | Shared MoE E2E 1.089 ms / Host 0.369 ms | E2E -15.3% / Host -8.7% | ExtraSlot per duplicate expert (≤4/expert, ≤512 MB); vs baseline 1.96×→2.24×; 3072/3072 full check |
-| Backend Contract/Capability | No unified capability/fallback | ACLNN/GE capability registry + typed fallback; BF16 GE falls back | New capability | Explicit backend reason; unit tests; no E2E change |
-| GE backend adapter (plan JSON) | Separate GE baseline script only | `--dump-plan` + GE adapter; 1024/1024 validation | New capability | FP32 `MatMulV2/Swish/Mul`, max_abs_err 0.009891; load≈10.1 s separate |
-| ACLNN↔GE differential | None | `--dump-output` + `--aclnn-output` | New capability | Differential 1024/1024 OK, max_abs_err 0.009891, bad_rows 0 |
-| BackendPlan lowering/list | No explicit backend plan | version=1 BackendPlan JSON/DOT; 4 commands | New capability | Unit + NPU dump; no E2E change |
-| Disk artifact cache | Re-lower every run | `--artifact-cache-dir`; first hit=0, second hit=1, 389 B | New capability | Persistent lowered backend plan; no E2E change |
-| Artifact budget | None | `--backend-budget-bytes`; budget=1 fails closed | New capability | Normal pass; over-budget `backend artifact budget exceeded` |
-| GE AIR graph cache | Rebuild graph, graph_build 43.221 ms | AIR hit, graph_build 34.363 ms; graph_cache_hit 0→1 | graph build -20.5% | Session compile/load still ~10 s (GE engine boundary); load 10079→10328 ms* |
-| Offline Host policy profile | Scattered CLI/defaults | `--policy-profile`; example `shared_group_rows=128` applied | New capability | NPU `physical_group_rows=128`, `planner_threads=2`, validation 1024/1024 |
+| Scenario | Baseline E2E (Host) | KGE before delivery E2E (Host) | KGE after delivery E2E (Host) | vs Baseline | Before→After |
+|---|---:|---:|---:|---:|---:|
+| Short MoE 1024 | 2.321 (0.517) | 1.232 (0.413) | 1.232 (0.413) | 1.88× | 1.00× |
+| Shared-weight MoE | 2.438 (0.509) | 1.285 (0.404) | **1.089 (0.369)** | **2.24×** | **1.18×** |
+| MoE 1M | 1892.127 (0.549) | 1747.485 (200.884) | 1747.485 (200.884) | 1.08× | 1.00× |
+| Multi-tower 1M | 1888.426 (0.455) | 1825.076 (214.579) | 1825.076 (214.579) | 1.03× | 1.00× |
+| Constrained Beam | 2.598 (0.242) | 2.665 (0.197) | 2.665 (0.197) | 0.97× | 1.00× |
+| KV identical sum | 33.581 (33.466) | 1.018 (0.624) | 1.018 (0.624) | 32.99× | 1.00× |
+| KV disjoint sum | 35.259 (35.157) | 1.794 (1.244) | 1.794 (1.244) | 19.66× | 1.00× |
+| KV identical max | 33.927 (33.823) | 0.779 (0.608) | 0.779 (0.608) | 43.54× | 1.00× |
 
-*Cross-session note: absolute E2E/Host values depend on NPU session state; this table is for per-feature attribution and capability validation, not a substitute for strict same-session A/B.*
+- This feature only affects same-expert multi-group plans (shared-weight physical tiles): E2E `1.285→1.089 ms` (1.18×), Host `0.404→0.369 ms` (1.10×), baseline ratio `1.96×→2.24×`;
+- Validation: shared-weight `--reference-check full` passes with `validation=3072/3072`, `plan_equivalent=1`, `physical_group_rows=256`;
+- Other scenarios are unchanged before/after (1.00×) and retain their baseline comparison status.
 
 ## 3. Optimizations in this round
 

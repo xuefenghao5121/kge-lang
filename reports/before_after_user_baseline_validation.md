@@ -54,27 +54,24 @@
 - **S2→S3**：计划级异步执行（distinct-expert groups 单次 sync）后短 MoE E2E 1.516→1.232ms；长负载/多塔跨会话波动约 ±5%，但同阶段相对 PyTorch baseline 仍为 1.08×/1.03×；共享权重物理分组因同 expert 复用仍走同步回退。
 - **注意**：跨提交测量不是同一 NPU 会话的严格 A/B；短/KV 的绝对值强烈依赖会话状态，用于对外发布时建议以同阶段 baseline 相对值为主，或重新做新旧二进制同会话 A/B。
 
-## 2.2 各特性交付前后对比
+## 2.2 最近交付特性：同 expert 多 slot 异步（含 baseline 与交付前后）
 
-以下是每次特性交付的独立前后对比；不同特性在独立 NPU 会话测量，标 * 的为跨会话绝对值波动，优先看同一阶段 baseline 相对值。
+交付前为 `d17b8f5` 之前一版（shared 同 expert 物理组走同步回退），交付后为当前多 slot 异步；其他场景该特性不改变分组路径，数值保持同一行。不同列为对应会话测量值，绝对值有会话波动。
 
-| 特性 | 交付前 | 交付后 | 变化 | 影响/验证 |
-|---|---:|---:|---:|---|
-| Host pack/scatter 并行化（S0→S1） | MoE 1M E2E 2100.700ms / Host 316.129ms；多塔 2065.960 / 317.757ms | MoE 1M E2E 1760.316ms / Host 98.522ms；多塔 1722.550 / 97.773ms | E2E -16.2%/-16.6%；Host -68.8%/-69.2% | 大负载 Host 行拷贝瓶颈显著下降 |
-| Beam 稀疏 Trie 规划 | E2E 26.463ms / Host 25.278ms | E2E 2.665ms / Host 0.197ms | E2E 9.93× / Host 128× | 去掉全词表 dense mask 扫描；相对 baseline 0.18×→0.97× |
-| 共享权重物理分组解耦（S1→S2） | E2E 2.927ms / Host 0.245ms | E2E 1.232ms / Host 0.378ms | E2E 2.38×；Host +54% | 设备执行改善覆盖 Host 轻微增加；full reference-check 通过 |
-| 计划级异步提交（distinct-expert） | 短 MoE E2E 1.516ms / sync≈0.41ms | 短 MoE E2E 1.232ms / sync≈0.15ms | E2E -18.7%；sync -63% | 单次 sync 替代每 group sync；long/multi 有会话波动（±~5%） |
-| 同 expert 多 slot 异步 | 共享 MoE E2E 1.285ms / Host 0.404ms | 共享 MoE E2E 1.089ms / Host 0.369ms | E2E -15.3% / Host -8.7% | 重复 expert 分配 ExtraSlot（≤4/专家、≤512MB）；相对 baseline 1.96×→2.24×；3072/3072 full check |
-| Backend Contract/Capability | 无统一 capability/fallback | ACLNN/GE 能力注册、typed fallback；BF16 GE 回退 ACLNN | 功能新增 | 显式 backend reason；unit test 通过；无 E2E 变化 |
-| GE backend adapter（plan JSON） | 只有独立 GE baseline 脚本 | `--dump-plan` + GE adapter；1024/1024 校验 | 功能新增 | 图 FP32 `MatMulV2/Swish/Mul`，max_abs_err 0.009891；load≈10.1s 单列 |
-| ACLNN↔GE differential | 无 | `--dump-output` + `--aclnn-output` | 功能新增 | differential 1024/1024 OK，max_abs_err 0.009891，bad_rows 0 |
-| BackendPlan lowering/list | 无显式 backend plan | version=1 BackendPlan JSON/DOT；4 commands | 功能新增 | 单测 + 真机 dump；无 E2E 变化 |
-| Disk artifact cache | 每次重新 lower | `--artifact-cache-dir`；首次 hit=0、二次 hit=1，389B | 功能新增 | 持久化 lowered backend plan；无 E2E 变化 |
-| Artifact 预算 | 无 | `--backend-budget-bytes`；budget=1 fail-closed | 功能新增 | 正常通过；预算超限报错 `backend artifact budget exceeded` |
-| GE AIR graph cache | 每次重建图，graph_build 43.221ms | 命中 AIR 图，graph_build 34.363ms；graph_cache_hit 0→1 | graph build -20.5% | session 编译/加载仍约 10s（GE 引擎内部边界），load 10079→10328ms* |
-| Offline Host policy profile | 参数硬编码/CLI 分散 | `--policy-profile` 加载 profile；示例 `shared_group_rows=128` 生效 | 功能新增 | 真机 `physical_group_rows=128`、`planner_threads=2`，校验 1024/1024 |
+| 场景 | Baseline E2E (Host) | KGE 交付前 E2E (Host) | KGE 交付后 E2E (Host) | vs Baseline | 交付前后 |
+|---|---:|---:|---:|---:|---:|
+| 短 MoE 1024 | 2.321 (0.517) | 1.232 (0.413) | 1.232 (0.413) | 1.88× | 1.00× |
+| 共享权重 MoE | 2.438 (0.509) | 1.285 (0.404) | **1.089 (0.369)** | **2.24×** | **1.18×** |
+| MoE 1M | 1892.127 (0.549) | 1747.485 (200.884) | 1747.485 (200.884) | 1.08× | 1.00× |
+| 多塔 1M | 1888.426 (0.455) | 1825.076 (214.579) | 1825.076 (214.579) | 1.03× | 1.00× |
+| 约束 Beam | 2.598 (0.242) | 2.665 (0.197) | 2.665 (0.197) | 0.97× | 1.00× |
+| KV identical sum | 33.581 (33.466) | 1.018 (0.624) | 1.018 (0.624) | 32.99× | 1.00× |
+| KV disjoint sum | 35.259 (35.157) | 1.794 (1.244) | 1.794 (1.244) | 19.66× | 1.00× |
+| KV identical max | 33.927 (33.823) | 0.779 (0.608) | 0.779 (0.608) | 43.54× | 1.00× |
 
-*跨会话测量说明：绝对 E2E/Host 会随 NPU 会话状态波动；上表用于逐特性归因和能力验收，不替代同会话严格 A/B。*
+- 本特性只影响同 expert 多 group（共享权重物理 tile）：E2E `1.285→1.089ms`（1.18×），Host `0.404→0.369ms`（1.10×），相对 baseline 从 `1.96×→2.24×`；
+- 验证：共享权重 `--reference-check full` 通过，`validation=3072/3072`，`plan_equivalent=1`，`physical_group_rows=256`；
+- 其他场景交付前后不变（1.00×），本表同时保留它们相对 baseline 的现状。
 
 ## 3. 本轮优化
 
