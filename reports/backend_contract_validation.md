@@ -11,9 +11,9 @@
 - **Artifact Cache（`backend.hpp`）**
   - 多条目/字节预算 LRU，key 含 backend、route/weight/kv 版本、plan/config hash、指针/bytes、rows/cols；
   - 统计 hits/misses/invalidations/evictions/oversized；用于缓存后端产物（GE 图/绑定对象等）。
-- **Differential Verification（`backend.hpp` + 测试）**
+- **Differential Verification（`backend.hpp` + 测试 + GE adapter）**
   - 对两份输出向量做全量容差比较与 checksum，覆盖 float 与 BF16 位模式；不一致 fail-closed；
-  - 单测验证 mismatch 检出。
+  - 单测验证 mismatch 检出；`kge_moe_runner --dump-output PATH` 导出 ACLNN 输出，GE adapter `--aclnn-output PATH` 逐 token 做 ACLNN vs GE differential 校验。
 - **GE backend 适配（`scripts/ge_backend_adapter.py` + runner `--dump-plan`）**
   - C++ runner 通过 `--dump-plan PATH` 导出关系中心 `ExecutionPlan`（groups/reads/writes + schedule/fingerprint），`.dot` 后缀输出 DOT；
   - 适配器以计划 JSON 为唯一分组依据，构造 CANN GE ES GraphBuilder 图（FP32 MatMulV2/Swish/Mul），执行并按 token 映射回 workload reference 做全量校验；
@@ -78,6 +78,15 @@ backend=ge, plan_fingerprint=8185461634376695654, groups=4, rows=1024
 load_ms=10157.23 (一次图加载)
 host_submit_ms_median=0.235, sync_wait_ms_median=7.136, e2e_ms_median=7.355
 validation_total=1024, validation_ok=1024, max_abs_err=0.009891, valid=1
+```
+
+ACLNN vs GE differential（`--dump-output` + `--aclnn-output`）：
+
+```text
+differential_total=1024
+differential_ok=1
+differential_max_abs_err=0.009891
+differential_bad_rows=0
 ```
 
 GE 图使用 FP32（MatMulV2/Swish/Mul），与 BF16 ACLNN 保持计划/分组/行映射一致，输出按同一 reference 全量校验通过；图加载成本与稳态执行分开报告。

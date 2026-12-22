@@ -798,6 +798,14 @@ void write_plan_dump(const std::string& path, const kge::moe::ExecutionPlan& pla
     f << kge::moe::plan_to_json(plan, sched) << "\n";
 }
 
+void write_output_bin(const std::string& path, const std::vector<uint16_t>& output) {
+  if (path.empty()) return;
+  std::ofstream f(path, std::ios::binary);
+  if (!f) throw std::runtime_error("cannot open output dump path");
+  f.write(reinterpret_cast<const char*>(output.data()),
+          static_cast<std::streamsize>(output.size() * sizeof(uint16_t)));
+}
+
 struct BackendInfo {
   std::string name;
   std::string reason;
@@ -818,7 +826,8 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
                const std::string& policy, int planner_threads, size_t min_tokens,
                bool plan_cache, ReferenceCheckMode ref_mode, bool prepared,
                int cache_entries, size_t cache_bytes, int invalidate_binding_at,
-               const BackendInfo& backend, const std::string& dump_plan_path) {
+               const BackendInfo& backend, const std::string& dump_plan_path,
+               const std::string& dump_output_path) {
   kge::moe::Planner planner(mode == "relation_exec", policy, planner_threads);
   const kge::moe::Limits limits{w.E, static_cast<size_t>(w.chunk_size), static_cast<size_t>(row_limit), min_tokens};
   const bool cache_enabled = plan_cache || prepared;
@@ -985,6 +994,9 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
               }
       }
       const auto& output = run_plan(cp->plan);
+      if (!dump_output_path.empty() && rep == repeat - 1 &&
+          it == (rep < 0 ? 1 : iters) - 1)
+        write_output_bin(dump_output_path, output);
       wall_ns += now_ns() - start;
       totals.reason = cp->stats.reason;
       totals.workers = std::max(totals.workers, cp->stats.workers);
@@ -1261,7 +1273,7 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
                  kge::decision::KvStrategy kv_strategy, size_t kv_tile_relations,
                  size_t kv_tile_rows, size_t memory_budget_bytes, int invalidate_binding_at,
                  size_t physical_group_rows, const BackendInfo& backend,
-                 const std::string& dump_plan_path) {
+                 const std::string& dump_plan_path, const std::string& dump_output_path) {
   kge::decision::Options opt;
   opt.row_limit = static_cast<size_t>(row_limit);
   opt.physical_group_rows = physical_group_rows;
@@ -1526,6 +1538,9 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
       decision_fb_non_det += dplan.stats.fallback_non_deterministic;
       decision_imbalance = std::max(decision_imbalance, dplan.stats.load_imbalance);
       const auto& output = run_plan(cp->execution);
+      if (!dump_output_path.empty() && rep == repeat - 1 &&
+          it == (rep < 0 ? 1 : iters) - 1)
+        write_output_bin(dump_output_path, output);
       wall_ns += now_ns() - start;
       auto vr = validate_tokens(w, output, tol);
       valid += vr.ok;
@@ -1697,6 +1712,7 @@ int main(int argc, char** argv) {
   size_t physical_group_rows = 0;
   std::string backend_flag = "auto";
   std::string dump_plan_path;
+  std::string dump_output_path;
   bool kv_flags_set = false;
   i64 validate_rows = 0, row_limit = 0, min_tokens = 0;
   std::string policy = "serial";
@@ -1749,6 +1765,7 @@ int main(int argc, char** argv) {
     else if (a == "--cost-shared-group-rows") cost_model.shared_group_rows = std::stoull(need("--cost-shared-group-rows"));
     else if (a == "--backend") backend_flag = need("--backend");
     else if (a == "--dump-plan") dump_plan_path = need("--dump-plan");
+    else if (a == "--dump-output") dump_output_path = need("--dump-output");
     else { std::cerr << "unknown arg " << a << "\n"; return 2; }
   }
   ReferenceCheckMode ref_mode = ReferenceCheckMode::Off;
@@ -1854,11 +1871,12 @@ int main(int argc, char** argv) {
                                       explain_json_path, decision_strategy, cost_model, prepared,
                                       cache_entries, cache_bytes, kv_strategy, kv_tile_relations,
                                       kv_tile_rows, memory_budget_bytes, invalidate_binding_at,
-                                      physical_group_rows, backend_info, dump_plan_path)
+                                      physical_group_rows, backend_info, dump_plan_path,
+                                      dump_output_path)
                        : run_online(w, ctx, mode, row_limit, repeat, iters, tol, json_out, policy,
                                     planner_threads, min_tokens, plan_cache, ref_mode, prepared,
                                     cache_entries, cache_bytes, invalidate_binding_at,
-                                    backend_info, dump_plan_path);
+                                    backend_info, dump_plan_path, dump_output_path);
       cleanup(ctx);
       aclFinalize();
       return status;

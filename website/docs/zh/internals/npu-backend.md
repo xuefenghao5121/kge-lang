@@ -57,6 +57,7 @@ bash cpp/qwen_host_orch/build_kv_runner.sh
 - 注册 ACLNN（BF16/FP32 matmul/silu/mul/index_select/reduce）和 GE（FP32 matmul/swish/mul）能力；不支持的请求 fail-closed 或显式回退（如 GE BF16 回退 ACLNN 并给出原因）。
 - `kge_moe_runner --dump-plan PATH` 导出关系中心 `ExecutionPlan` + schedule/fingerprint（JSON 或 DOT）；`scripts/ge_backend_adapter.py` 读取计划 JSON，通过 CANN GE ES GraphBuilder/Session 执行计划分组，并按同一 reference 做全量校验。
 - `execution_schedule.hpp` 生成计划级 buffer slot 调度（`schedule_slots/peak_rows/peak_bytes/fingerprint`）与 JSON/DOT 计划导出，用于诊断与 golden fixture。
+- `--dump-output PATH` 导出 ACLNN 输出，配合 `scripts/ge_backend_adapter.py --aclnn-output PATH` 逐 token 做 ACLNN vs GE differential 校验（短 MoE：`differential_ok=1`，最大误差 0.009891）。
 - 详见 `reports/backend_contract_validation.md` 与 `test_backend.cpp`。
 
 ## 边界

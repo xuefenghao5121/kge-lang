@@ -58,6 +58,7 @@ For custom AscendC kernels in the repository, use `--npu-arch=dav-2201`; see the
 - ACLNN is registered with BF16/FP32 matmul/silu/mul/index_select/reduce; GE is registered with FP32 matmul/swish/mul. Unsupported requests fail closed or fall back explicitly (e.g., GE BF16 falls back to ACLNN with a typed reason).
 - `kge_moe_runner --dump-plan PATH` exports the relation-centric `ExecutionPlan` plus schedule/fingerprint (JSON or DOT). `scripts/ge_backend_adapter.py` consumes that plan JSON and executes the planned groups through CANN GE ES GraphBuilder/Session, validating all rows against the same reference.
 - `execution_schedule.hpp` builds plan-level buffer-slot schedules (`schedule_slots/peak_rows/peak_bytes/fingerprint`) and JSON/DOT plan dumps for diagnostics and golden fixtures.
+- `--dump-output PATH` exports ACLNN output for per-token ACLNN-vs-GE differential validation in `scripts/ge_backend_adapter.py --aclnn-output PATH` (short MoE: `differential_ok=1`, max abs diff 0.009891).
 - See `reports/backend_contract_validation.md` and `test_backend.cpp`.
 
 ## Boundaries

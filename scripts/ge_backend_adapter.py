@@ -45,6 +45,7 @@ def main():
     ap.add_argument("--out-json", required=True)
     ap.add_argument("--iters", type=int, default=5)
     ap.add_argument("--tol", type=float, default=0.05)
+    ap.add_argument("--aclnn-output", default="")
     args = ap.parse_args()
 
     wdir = args.workload_dir
@@ -130,6 +131,9 @@ def main():
     validation_total = 0
     validation_ok = 0
     max_err = 0.0
+    ge_full = None
+    if args.aclnn_output:
+        ge_full = np.zeros((total, K), dtype=np.float32)
     for gi, g in enumerate(groups):
         ov = out[gi]
         if hasattr(ov, "to_host"):
@@ -139,6 +143,9 @@ def main():
                 pass
         arr = np.asarray(ov.data if hasattr(ov, "data") else ov, dtype=np.float32)
         arr = arr.reshape(int(g["rows"]), K)
+        if ge_full is not None:
+            for local_row, tok in enumerate(g["reads"]):
+                ge_full[int(tok)] = arr[local_row]
         for local_row, tok in enumerate(g["reads"]):
             expected = refs_by_token.get(int(tok))
             if expected is None:
@@ -148,6 +155,22 @@ def main():
             validation_total += 1
             if err <= args.tol:
                 validation_ok += 1
+
+    diff_fields = {}
+    if args.aclnn_output:
+        raw = np.fromfile(args.aclnn_output, dtype=np.uint16)
+        assert raw.size == total * K, (raw.size, total * K)
+        aclnn_full = torch.from_numpy(raw.astype(np.int16)).view(torch.bfloat16).float().numpy().reshape(total, K)
+        err = np.abs(ge_full - aclnn_full)
+        diff_max = float(err.max())
+        diff_bad = int((err > args.tol).any(axis=1).sum())
+        diff_fields = {
+            "aclnn_output": args.aclnn_output,
+            "differential_total": total,
+            "differential_ok": int(diff_bad == 0),
+            "differential_max_abs_err": diff_max,
+            "differential_bad_rows": diff_bad,
+        }
 
     result = {
         "backend": "ge",
@@ -165,6 +188,7 @@ def main():
         "validation_ok": validation_ok,
         "max_abs_err": max_err,
         "valid": int(validation_total > 0 and validation_total == validation_ok),
+        **diff_fields,
     }
     json.dump(result, open(args.out_json, "w"), indent=2)
     print(json.dumps(result, indent=2))

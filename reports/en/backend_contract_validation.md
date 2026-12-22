@@ -11,8 +11,9 @@ Measured on 2026-12-22 on real NPU `Ascend910_9362` with CANN 9.2.0.
 - **Artifact Cache (`backend.hpp`)**
   - multi-entry/byte-budget LRU keyed by backend, route/weight/kv snapshots, plan/config hash, pointer/bytes, rows/cols;
   - reports hits/misses/invalidations/evictions/oversized for backend artifacts (GE graphs, bindings, etc.).
-- **Differential Verification (`backend.hpp` + tests)**
-  - full tolerance comparison and checksums over float/BF16 outputs; mismatch fails closed.
+- **Differential Verification (`backend.hpp` + tests + GE adapter)**
+  - full tolerance comparison and checksums over float/BF16 outputs; mismatch fails closed;
+  - unit tests cover mismatch detection; `kge_moe_runner --dump-output PATH` exports ACLNN output and GE adapter `--aclnn-output PATH` performs per-token ACLNN-vs-GE differential validation.
 - **GE backend adapter (`scripts/ge_backend_adapter.py` + runner `--dump-plan`)**
   - C++ runner dumps the relation-centric `ExecutionPlan` (groups/reads/writes + schedule/fingerprint) to JSON or DOT;
   - adapter consumes the plan JSON as the sole grouping source, builds a CANN GE ES GraphBuilder graph (FP32 `MatMulV2`/`Swish`/`Mul`), executes it, and validates all rows against the workload reference by token mapping;
@@ -77,6 +78,15 @@ backend=ge, plan_fingerprint=8185461634376695654, groups=4, rows=1024
 load_ms=10157.23 (one-time graph load)
 host_submit_ms_median=0.235, sync_wait_ms_median=7.136, e2e_ms_median=7.355
 validation_total=1024, validation_ok=1024, max_abs_err=0.009891, valid=1
+```
+
+ACLNN vs GE differential (`--dump-output` + `--aclnn-output`):
+
+```text
+differential_total=1024
+differential_ok=1
+differential_max_abs_err=0.009891
+differential_bad_rows=0
 ```
 
 GE uses FP32 (`MatMulV2`/`Swish`/`Mul`); plan/groups/row mapping match the BF16 ACLNN plan, output validates fully against the same reference, and graph load is reported separately from steady-state execution.

@@ -39,6 +39,7 @@ source /home/developer/Ascend/cann-9.2.0/set_env.sh
 | `--physical-group-rows N` | `0` | Physical group row cap after decision merge (0 = auto/no extra cap) |
 | `--backend auto\|aclnn\|ge` | `auto` | Backend capability selection (GE BF16 fails closed to ACLNN) |
 | `--dump-plan PATH` | — | Dump ExecutionPlan/schedule JSON or DOT |
+| `--dump-output PATH` | — | Dump final ACLNN BF16 output for backend differential check |
 | `--cost-shared-group-rows N` | `256` | CostModel physical tile for shared-weight dense groups |
 | `--experts` | `4` | Expert count |
 | `--repeat` | `1` | Repetitions (each includes warmup) |
