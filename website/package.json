@@ -1,0 +1,15 @@
+{
+  "name": "kge-lang-docs",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "docmd dev",
+    "build": "docmd build",
+    "validate": "docmd validate",
+    "preview": "docmd serve"
+  },
+  "dependencies": {
+    "@docmd/core": "0.10.3"
+  }
+}

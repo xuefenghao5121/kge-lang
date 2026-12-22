@@ -1,0 +1,58 @@
+---
+title: "NPU Backend"
+description: "ACLNN kernel integration and synchronization model for MoE, KV, beam, and tower workloads on Ascend NPU."
+---
+
+# NPU Backend
+
+KGE-LANG targets real Ascend NPU execution through ACL / ACLNN. Verified hardware in the reports is `Ascend910_9362` with CANN 9.2.0 and `dav-2201` compilation.
+
+## Runtime layers
+
+- **ACL runtime**: device/stream management, H2D/D2H copies, buffer allocation/free, event timing.
+- **ACLNN**: op workspace query and execution for matmul, activation, elementwise, gather, and reduction.
+- **Runner**: owns Host workloads, device buffers, tensor descriptors, workspaces, and validation/scatter logic.
+
+## Kernel mapping
+
+| Workload | ACLNN sequence |
+|---|---|
+| MoE expert MLP | `aclnnMatmul` (gate) → `aclnnMatmul` (up) → `aclnnSilu` → `aclnnMul` → `aclnnMatmul` (down) |
+| KV sum | `aclnnIndexSelect` (gather) → `aclnnReduceSum` |
+| KV max | `aclnnIndexSelect` (gather) → `aclnnAmax` |
+| Beam / towers | ACLNN projection/LM-head matmul with shared buffers and async streams |
+
+## Buffer and workspace ownership
+
+- Device buffers for hidden states, weights, intermediate activations, and outputs are allocated once per expert/plan group and reused.
+- ACLNN workspaces are obtained via `GetWorkspaceSize` and grown only when a larger size is required.
+- Host `ExecutionWorkspace` reuses output/packed/result vectors to avoid large allocations every iteration.
+- Prepared bindings precreate tensor views that reference these buffers; guard invalidation rebuilds the views without changing data ownership semantics.
+
+## Execution and synchronization model
+
+- Planning and validation run on CPU; ACL submissions occur from the coordinating thread with the active stream.
+- After each group callback, the current implementation synchronizes before reusing the same device input/output buffers for the next group unless an async double-buffer slot is used.
+- Async pipelines use two buffer sets and wait on the prior submission before reusing a slot, overlapping Host packing/launch with device execution.
+- Timing uses host `clock_gettime` around phases and ACL events where appropriate; reported `launch_ms_total`, `sync_wait_ms`, `h2d_ms`, `d2h_ms`, and `e2e_ms` are separate from Host pre-NPU metrics.
+
+## Validation
+
+Every runner performs full token/row validation against a CPU reference or deterministic expected value and emits validation counters and a checksum. Prepared/cache paths additionally support `--reference-check` to compare the optimized plan against an independent serial plan.
+
+## Build requirements
+
+Build scripts source CANN headers/libraries:
+
+```bash
+source /home/developer/Ascend/cann-9.2.0/set_env.sh
+bash cpp/qwen_host_orch/build_moe.sh
+bash cpp/qwen_host_orch/build_kv_runner.sh
+```
+
+For custom AscendC kernels in the repository, use `--npu-arch=dav-2201`; see the repository README and `cpp/minimal_npu_op/` for a minimal standalone example.
+
+## Boundaries
+
+- `kge_moe_runner` and `kge_kv_runner` require a real NPU; CPU-only containers cannot run ACL device kernels.
+- Validation of numerical outputs depends on the workload's reference data and tolerance; always inspect `validation_ok`, `max_abs_err`, and checksums.

@@ -1,0 +1,150 @@
+[
+  {
+    "title": "概览",
+    "path": "/",
+    "icon": "home"
+  },
+  {
+    "title": "开始使用",
+    "icon": "rocket",
+    "collapsible": true,
+    "children": [
+      {
+        "title": "快速上手",
+        "path": "/getting-started/",
+        "icon": "zap"
+      },
+      {
+        "title": "核心概念",
+        "path": "/concepts/",
+        "icon": "boxes"
+      }
+    ]
+  },
+  {
+    "title": "使用指南",
+    "icon": "book-open",
+    "collapsible": true,
+    "children": [
+      {
+        "title": "Relation Exec",
+        "path": "/guides/relation-exec/",
+        "icon": "workflow"
+      },
+      {
+        "title": "KV Runner",
+        "path": "/guides/kv-runner/",
+        "icon": "database"
+      },
+      {
+        "title": "诊断与调优",
+        "path": "/guides/diagnostics/",
+        "icon": "activity"
+      }
+    ]
+  },
+  {
+    "title": "示例",
+    "icon": "flask-conical",
+    "collapsible": true,
+    "children": [
+      {
+        "title": "MoE 推理",
+        "path": "/examples/moe/",
+        "icon": "cpu"
+      },
+      {
+        "title": "多塔与异步流水",
+        "path": "/examples/multitower/",
+        "icon": "layers"
+      },
+      {
+        "title": "约束 Beam",
+        "path": "/examples/beam/",
+        "icon": "git-branch"
+      }
+    ]
+  },
+  {
+    "title": "架构与实现",
+    "icon": "blocks",
+    "collapsible": true,
+    "children": [
+      {
+        "title": "架构总览",
+        "path": "/internals/architecture/",
+        "icon": "network"
+      },
+      {
+        "title": "关系规划层",
+        "path": "/internals/relation-planning/",
+        "icon": "split"
+      },
+      {
+        "title": "关系级决策层",
+        "path": "/internals/decision-layer/",
+        "icon": "git-merge"
+      },
+      {
+        "title": "缓存与预绑定",
+        "path": "/internals/cache-binding/",
+        "icon": "hard-drive"
+      },
+      {
+        "title": "NPU 后端",
+        "path": "/internals/npu-backend/",
+        "icon": "cpu"
+      }
+    ]
+  },
+  {
+    "title": "基准测试",
+    "icon": "bar-chart-3",
+    "collapsible": true,
+    "children": [
+      {
+        "title": "实测结果",
+        "path": "/benchmarks/results/",
+        "icon": "trending-up"
+      },
+      {
+        "title": "方法论与协议",
+        "path": "/benchmarks/methodology/",
+        "icon": "ruler"
+      }
+    ]
+  },
+  {
+    "title": "参考",
+    "icon": "library",
+    "collapsible": true,
+    "children": [
+      {
+        "title": "CLI 参考",
+        "path": "/reference/cli/",
+        "icon": "terminal"
+      },
+      {
+        "title": "支持矩阵",
+        "path": "/reference/support-matrix/",
+        "icon": "table"
+      },
+      {
+        "title": "对比与定位",
+        "path": "/reference/comparison/",
+        "icon": "scale"
+      },
+      {
+        "title": "路线图",
+        "path": "/reference/roadmap/",
+        "icon": "map"
+      }
+    ]
+  },
+  {
+    "title": "GitHub",
+    "path": "https://github.com/xuefenghao5121/kge-lang",
+    "icon": "github",
+    "external": true
+  }
+]

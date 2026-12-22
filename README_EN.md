@@ -83,6 +83,15 @@ Full details: [reports/en/relation_decision_validation.md](reports/en/relation_d
 English versions are maintained under `reports/en/` and `docs/relation_centric_orchestration_EN.md`;
 Chinese originals live in `reports/` and `docs/relation_centric_orchestration.md`.
 
+## Documentation Site
+
+A bilingual documentation site built with [docmd](https://docmd.io) lives in [`website/`](website/) and covers overview, quick start, core concepts, user guides, examples, architecture, benchmarks, and reference:
+
+- Chinese entry: https://xuefenghao5121.github.io/kge-lang/zh/
+- English entry: https://xuefenghao5121.github.io/kge-lang/
+- Local preview: `cd website && npm install && npm run dev`; build: `npm run build` (outputs `website/site/`); validate: `npm run validate`
+- docmd also emits offline search, `llms.txt` / `llms-full.txt`, an OKF knowledge bundle, and an MCP-ready documentation cache; English and Chinese locales have independent navigation.
+
 ## Directory
 
 | Path | Contents |
@@ -94,6 +103,7 @@ Chinese originals live in `reports/` and `docs/relation_centric_orchestration.md
 | `data/` | Real-NPU validation artifacts (JSON/log) |
 | `reports/` | Final real-NPU validation reports (`reports/en/` for English) |
 | `docs/` | Framework design overview |
+| `website/` | Bilingual docmd documentation site source (`cd website && npm run dev/build`) |
 | `proto/`, `ge/` | Legacy x86 prototype and GE simulation source code (retained as source only) |
 
 ## Build & Run

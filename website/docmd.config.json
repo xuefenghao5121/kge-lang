@@ -1,0 +1,220 @@
+{
+  "title": "KGE-LANG",
+  "url": "https://xuefenghao5121.github.io/kge-lang",
+  "src": "docs",
+  "out": "site",
+  "engine": "js",
+  "static": "assets",
+  "logo": {
+    "light": "assets/images/kge-logo.svg",
+    "dark": "assets/images/kge-logo-dark.svg",
+    "href": "/",
+    "alt": "KGE-LANG",
+    "height": "30px"
+  },
+  "favicon": "assets/images/favicon.svg",
+  "i18n": {
+    "default": "en",
+    "locales": [
+      {
+        "id": "en",
+        "label": "English"
+      },
+      {
+        "id": "zh",
+        "label": "简体中文"
+      }
+    ],
+    "position": "sidebar-top"
+  },
+  "layout": {
+    "spa": true,
+    "header": {
+      "enabled": true
+    },
+    "sidebar": {
+      "collapsible": true,
+      "defaultCollapsed": false
+    },
+    "optionsMenu": {
+      "position": "sidebar-top",
+      "components": {
+        "search": true,
+        "themeSwitch": true
+      }
+    },
+    "footer": {
+      "style": "minimal",
+      "content": "© 2026 KGE-LANG contributors · Built with docmd",
+      "branding": true
+    }
+  },
+  "theme": {
+    "name": "default",
+    "palette": "ocean",
+    "appearance": "system",
+    "codeHighlight": true
+  },
+  "markdown": {
+    "headingIds": "github"
+  },
+  "minify": true,
+  "autoTitleFromH1": true,
+  "copyCode": true,
+  "pageNavigation": true,
+  "plugins": {
+    "seo": {
+      "defaultDescription": "KGE-LANG: relation-centric Host orchestration for dynamic heterogeneous inference on Ascend NPU."
+    }
+  },
+  "navigation": [
+    {
+      "title": "Overview",
+      "path": "/",
+      "icon": "home"
+    },
+    {
+      "title": "Getting Started",
+      "icon": "rocket",
+      "collapsible": true,
+      "children": [
+        {
+          "title": "Quick Start",
+          "path": "/getting-started/",
+          "icon": "zap"
+        },
+        {
+          "title": "Core Concepts",
+          "path": "/concepts/",
+          "icon": "boxes"
+        }
+      ]
+    },
+    {
+      "title": "User Guide",
+      "icon": "book-open",
+      "collapsible": true,
+      "children": [
+        {
+          "title": "Relation Exec",
+          "path": "/guides/relation-exec/",
+          "icon": "workflow"
+        },
+        {
+          "title": "KV Runner",
+          "path": "/guides/kv-runner/",
+          "icon": "database"
+        },
+        {
+          "title": "Diagnostics & Tuning",
+          "path": "/guides/diagnostics/",
+          "icon": "activity"
+        }
+      ]
+    },
+    {
+      "title": "Examples",
+      "icon": "flask-conical",
+      "collapsible": true,
+      "children": [
+        {
+          "title": "MoE Serving",
+          "path": "/examples/moe/",
+          "icon": "cpu"
+        },
+        {
+          "title": "Multi-Tower & Async",
+          "path": "/examples/multitower/",
+          "icon": "layers"
+        },
+        {
+          "title": "Constrained Beam",
+          "path": "/examples/beam/",
+          "icon": "git-branch"
+        }
+      ]
+    },
+    {
+      "title": "Architecture & Internals",
+      "icon": "blocks",
+      "collapsible": true,
+      "children": [
+        {
+          "title": "Architecture Overview",
+          "path": "/internals/architecture/",
+          "icon": "network"
+        },
+        {
+          "title": "Relation Planning",
+          "path": "/internals/relation-planning/",
+          "icon": "split"
+        },
+        {
+          "title": "Decision Layer",
+          "path": "/internals/decision-layer/",
+          "icon": "git-merge"
+        },
+        {
+          "title": "Cache & Prepared Binding",
+          "path": "/internals/cache-binding/",
+          "icon": "hard-drive"
+        },
+        {
+          "title": "NPU Backend",
+          "path": "/internals/npu-backend/",
+          "icon": "cpu"
+        }
+      ]
+    },
+    {
+      "title": "Benchmarks",
+      "icon": "bar-chart-3",
+      "collapsible": true,
+      "children": [
+        {
+          "title": "Results",
+          "path": "/benchmarks/results/",
+          "icon": "trending-up"
+        },
+        {
+          "title": "Methodology",
+          "path": "/benchmarks/methodology/",
+          "icon": "ruler"
+        }
+      ]
+    },
+    {
+      "title": "Reference",
+      "icon": "library",
+      "collapsible": true,
+      "children": [
+        {
+          "title": "CLI Reference",
+          "path": "/reference/cli/",
+          "icon": "terminal"
+        },
+        {
+          "title": "Support Matrix",
+          "path": "/reference/support-matrix/",
+          "icon": "table"
+        },
+        {
+          "title": "Comparison",
+          "path": "/reference/comparison/",
+          "icon": "scale"
+        },
+        {
+          "title": "Roadmap",
+          "path": "/reference/roadmap/",
+          "icon": "map"
+        }
+      ]
+    },
+    {
+      "title": "GitHub",
+      "path": "https://github.com/xuefenghao5121/kge-lang",
+      "icon": "github",
+      "external": true
+    }
+  ]
+}

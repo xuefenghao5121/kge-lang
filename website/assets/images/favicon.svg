@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="KGE-LANG">
+  <defs>
+    <linearGradient id="g" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#0f766e"/>
+      <stop offset="1" stop-color="#2563eb"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#g)"/>
+  <g fill="none" stroke="#e0f2fe" stroke-width="3" stroke-linecap="round">
+    <path d="M18 20 L32 32 L46 18"/>
+    <path d="M18 20 L16 44 L32 32"/>
+    <path d="M16 44 L46 46 L32 32"/>
+    <path d="M46 18 L46 46"/>
+  </g>
+  <g fill="#f8fafc">
+    <circle cx="18" cy="20" r="5"/>
+    <circle cx="46" cy="18" r="5"/>
+    <circle cx="16" cy="44" r="5"/>
+    <circle cx="46" cy="46" r="5"/>
+  </g>
+  <circle cx="32" cy="32" r="6" fill="#f97316" stroke="#fff7ed" stroke-width="2"/>
+</svg>

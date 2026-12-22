@@ -75,6 +75,15 @@
   - [reports/ge_baseline_validation.md](reports/ge_baseline_validation.md)
   - [reports/final_supplement_validation.md](reports/final_supplement_validation.md)
 
+## 文档站点
+
+基于 [docmd](https://docmd.io) 的双语介绍站点位于 [`website/`](website/)，覆盖概览、快速上手、核心概念、使用指南、示例、架构实现、基准测试与参考：
+
+- 中文入口：https://xuefenghao5121.github.io/kge-lang/zh/
+- 英文入口：https://xuefenghao5121.github.io/kge-lang/
+- 本地预览：`cd website && npm install && npm run dev`；构建：`npm run build`（输出 `website/site/`）；校验：`npm run validate`
+- docmd 同时生成离线搜索、`llms.txt` / `llms-full.txt`、OKF 知识包与本地 MCP 文档缓存；`website/` 源码支持中英文独立导航。
+
 ## 目录
 
 | 路径 | 内容 |
@@ -87,6 +96,7 @@
 | `data/` | 真机验证产物（JSON/log） |
 | `reports/` | 最终真机验证报告 |
 | `docs/` | 框架设计总览 |
+| `website/` | 基于 docmd 的中英文文档站点源码（`cd website && npm run dev/build`） |
 
 ## 构建运行
 

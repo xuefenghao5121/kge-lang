@@ -1,0 +1,119 @@
+---
+title: "CLI Reference"
+description: "Command-line options for KGE-LANG runners, planners, caches, bindings, diagnostics, and validation."
+---
+
+# CLI Reference
+
+All runners are built as native C++ binaries under `cpp/qwen_host_orch/` and require a sourced CANN environment:
+
+```bash
+source /home/developer/Ascend/cann-9.2.0/set_env.sh
+```
+
+## Build scripts
+
+| Script | Output |
+|---|---|
+| `build_planner_agg.sh` | Two-level planner/aggregate prototype |
+| `build_moe.sh` | `kge_moe_runner` |
+| `build_kv_runner.sh` | `kge_kv_runner` |
+| `build_decision_bench.sh` | Decision benchmark |
+| `build.sh` | Qwen single-layer runner |
+
+## `kge_moe_runner`
+
+```bash
+./cpp/qwen_host_orch/kge_moe_runner \
+  --workload-dir PATH --mode relation_exec --planner decision ...
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `--mode` | required | `grouped_exec` or `relation_exec` |
+| `--workload-dir` | — | Workload directory with requests/route/input/weights |
+| `--planner` | `serial` | `serial`, `parallel`, `auto`, `decision` |
+| `--planner-threads` | `8` | Worker cap for parallel planning |
+| `--planner-min-tokens` | `0` | Override auto threshold (only with `--planner auto`) |
+| `--row-limit` | `0` | Max rows per submitted group (0 = unlimited) |
+| `--experts` | `4` | Expert count |
+| `--repeat` | `1` | Repetitions (each includes warmup) |
+| `--iters` | `5` | Measured iterations per repetition |
+| `--tol` | float | Validation tolerance |
+| `--validate-rows` | `0` | Optional row sample/validation count |
+| `--parallel-plan` | flag | Force legacy parallel plan path |
+| `--json-out PATH` | — | Write result JSON array |
+| `--explain` | flag | Human-readable decision explanation |
+| `--explain-json PATH` | — | Write typed diagnostic JSON |
+| `--plan-cache` | flag | Enable snapshot-keyed plan cache |
+| `--plan-cache-entries N` | `8` | LRU entries limit |
+| `--plan-cache-bytes N` | `0` | LRU byte budget (0 = unlimited) |
+| `--prepared` | flag | Prebuild plan/workspace/MoE binding |
+| `--invalidate-binding-at N` | `-1` | Simulate binding guard invalidation |
+| `--reference-check MODE` | `off` | `off`, `sampled`, `full` |
+| `--decision-strategy MODE` | `auto` | `auto`, `serial`, `parallel` |
+| `--cost-serial-ns N` | built-in | Cost model calibration |
+| `--cost-parallel-fixed-us N` | built-in | Cost model calibration |
+| `--cost-parallel-serial-fraction R` | built-in | Cost model calibration |
+| `--cost-parallel-gain-margin R` | built-in | Cost model calibration |
+| `--kv-strategy S` | `auto` | `auto`, `shared`, `tiled`, `direct` |
+| `--kv-tile-relations N` | built-in | Tiled KV relations per tile |
+| `--kv-tile-rows N` | built-in | Tiled KV row limit |
+| `--memory-budget-bytes N` | `0` | Fail-closed metadata budget |
+
+### Important output fields
+
+`plan_ms_total`, `select_ms`, `decision_ms`, `group_plan_ms`, `pack_ms`, `host_pre_npu_ms`, `host_span_ms`, `h2d_ms`, `launch_ms_total`, `sync_wait_ms`, `d2h_ms`, `e2e_ms`, `group_submissions`, `gather_rows`, `peak_row_bytes`, `validation_total`, `validation_ok`, `max_abs_err`, `checksum`, `plan_equivalent`, `plan_cache_*`, `binding_*`, `reference_check*`, `decision_*`.
+
+## `kge_kv_runner`
+
+| Option | Default | Description |
+|---|---|---|
+| `--pattern` | `identical` | `identical` or `disjoint` |
+| `--strategy` | `auto` | `auto`, `shared`, `tiled`, `direct` |
+| `--op` | `sum` | `sum` or `max` |
+| `--binding-mode` | `prepared` | `prepared` or `regular` |
+| `--workers` | `1` | Planner workers |
+| `--tile-relations` | `32` | Relations per tile |
+| `--relations` | `512` | Relation count |
+| `--topk` | `256` | Rows per relation |
+| `--kv-len` | `131072` | Source KV rows |
+| `--width` | `64` | Feature width |
+| `--iters` | `3` | Measured iterations |
+| `--seed` | `123` | Pattern seed |
+| `--invalidate-binding-at N` | `-1` | Simulate binding invalidation |
+| `--json-out PATH` | — | Write JSON result |
+
+## `kge_beam_runner`
+
+| Option | Default | Description |
+|---|---|---|
+| `--workload-dir` | built-in path | Beam workload (hidden/weight/trie/branches/ref) |
+| `--mode` | `relation` | Planner mode |
+| `--iters` | `4` | Measured iterations |
+| `--planner-threads` | `8` | Worker threads |
+| `--repeat` | `1` | Repetitions |
+| `--json-out PATH` | — | Write JSON result |
+
+## Host planning unit tests
+
+```bash
+g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror \
+  cpp/qwen_host_orch/test_relation_plan.cpp -o /tmp/kge-test-plan
+/tmp/kge-test-plan
+
+g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror \
+  cpp/qwen_host_orch/test_relation_decision.cpp -o /tmp/kge-test-decision
+/tmp/kge-test-decision
+```
+
+## Documentation site commands
+
+From `website/` (Node.js 20+):
+
+```bash
+npm install
+npm run dev       # development server
+npm run build     # static output in website/site/
+npm run validate  # link/metadata validation
+```
