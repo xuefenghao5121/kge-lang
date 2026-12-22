@@ -123,3 +123,11 @@ bash cpp/qwen_host_orch/build_kv_runner.sh
 
 - shared MoE/多塔：`lowering_expert_batches=1`，groups `e0=[0,1,2,3]` 融合为单个 expert batch；
 - validation 全部 1024/1024；短 MoE 4 expert batches（无共享，节点数不变）。
+
+
+## 16. KV GE Plan/Graph Artifact Cache
+
+`ge_kv_adapter.py` 新增基于 lowering+plan fingerprint 的 artifact cache（`--artifact-cache-dir`）：缓存 KV lowering JSON 与 GE graph `.air`，二次运行直接复用图，避免重复 lowering/构图。
+
+- 真机 identical sum 512 relations：首次 `kv_plan_cache_hit=0, kv_graph_cache_hit=0, graph_build=1.567ms`；二次 `hit=1/1, graph_build=0.513ms`；
+- 执行 E2E 0.159/0.162ms，validation 512/512；KGE plan 开销仍需通过 runner 侧 plan cache 摊销（下一项）。

@@ -247,3 +247,11 @@ Following the relation plan, groups sharing one expert are concatenated by plan 
 
 - shared MoE/multi-tower: `lowering_expert_batches=1`, groups `e0=[0,1,2,3]` fused into one expert batch;
 - validation 1024/1024; short MoE has 4 distinct experts (no fusion, node count unchanged).
+
+
+## 16. KV GE Plan/Graph Artifact Cache
+
+`ge_kv_adapter.py` now caches KV lowering JSON and GE `.air` graph keyed by lowering + plan fingerprint (`--artifact-cache-dir`), reusing the graph on repeated runs.
+
+- real-NPU identical sum 512 relations: first `kv_plan_cache_hit=0, kv_graph_cache_hit=0, graph_build=1.567 ms`; second `hit=1/1, graph_build=0.513 ms`;
+- execution E2E 0.159/0.162 ms, validation 512/512; KGE plan cost still needs runner-side plan cache amortization (next step).
