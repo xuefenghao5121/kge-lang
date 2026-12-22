@@ -5,7 +5,7 @@
 int main(int argc, char** argv) {
   if (argc < 2) { std::cerr << "usage: test_ge_worker <socket>\n"; return 2; }
   kge::backend::GeWorkerClient c(argv[1]);
-  std::vector<float> x{1,2,3,4}, w{1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+  std::vector<float> x{1,2,3,4}, w{1,0,0,1};
   int hit0 = 0, hit1 = 0;
   auto y0 = c.matmul(1, 4, 4, x, w, &hit0);
   auto y1 = c.matmul(1, 4, 4, x, w, &hit1);
