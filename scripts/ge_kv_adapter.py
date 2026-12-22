@@ -6,6 +6,7 @@ from ge.ge_global import GeApi
 from ge.es import GraphBuilder, nn as es_nn, math as es_math
 from ge.graph import Tensor, DataType, Format, Placement
 from ge.session import Session
+from kge_ge_lowering import lower_kv_plan
 
 
 def host_tensor(arr, dtype=np.float32):
@@ -57,8 +58,12 @@ def main():
                    "members": [{"relation_id": i, "length": topk, "inverse_offset": 0}]}
                   for i in range(R)]
         op = args.op
-    # Use plan-driven graph for shared union groups; keep batched direct graph for all-direct plans.
-    any_shared = any(g.get("shared") for g in groups)
+    # Explicit KGE->GE lowering: relation plan -> graph inputs/outputs/op groups.
+    lowering = lower_kv_plan(plan if plan else None, args.pattern, R, topk, F, args.op)
+    any_shared = bool(lowering["any_shared"])
+    if not plan:
+        # fill direct indices for lowering metadata when using generated workload
+        lowering["groups"][0]["indices"] = idx_np.tolist()
     acl.init(); acl.rt.set_device(0)
     GeApi.ge_initialize({"ge.exec.deviceId": "0"})
     b = GraphBuilder("kge_kv_ge_plan")
@@ -132,6 +137,11 @@ def main():
         exp[oid] = vals.numpy()
     err = np.abs(got - exp); maxerr = float(err.max()); ok = int((err <= 0.05).all(axis=1).sum())
     res = {"backend": "ge", "backend_capability": "fp32_plan_driven_gather_reduce",
+           "lowering_version": lowering["version"],
+           "lowering_single_graph": lowering["single_graph"],
+           "lowering_graph_inputs": len(lowering["graph_inputs"]),
+           "lowering_graph_outputs": len(lowering["graph_outputs"]),
+           "lowering_reuse": lowering["reuse"],
            "pattern": args.pattern, "op": op, "plan_fingerprint": (plan.get("plan_fingerprint") if plan else None),
            "kge_plan_ms": (plan.get("plan_ms") if plan else None),
            "groups": len(groups), "relations": R, "topk": topk,
