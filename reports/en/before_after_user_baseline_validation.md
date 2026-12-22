@@ -78,8 +78,14 @@ Stage attribution:
 Shared-weight merging is now verified beyond MoE on the multi-tower dense path (same `weight_groups.txt` + `relation_exec --planner decision` mechanism):
 
 - Added `scripts/prepare_shared_multitower_workload.py` to generate a 4-tower shared-weight workload (`qwen_multitower_shared_workload`);
-- Real-NPU comparison: PyTorch eager per-tower baseline E2E 2.586 ms / Host 0.519 ms vs KGE decision E2E 1.163 ms / Host 0.415 ms, **E2E 2.22×**, Host 1.25×;
-- KGE automatically applies relation merge + CostModel physical grouping (`physical_group_rows=256`); `--reference-check full` passes (`2048/2048`, `plan_equivalent=1`);
+- Real-NPU comparison (5 iters):
+
+| Scenario | Baseline Host | Baseline E2E | KGE Host | KGE E2E | E2E speedup | Host speedup |
+|---|---:|---:|---:|---:|---:|---:|
+| Shared-weight multi-tower 1024 tokens | 0.519 ms | 2.586 ms | 0.415 ms | **1.163 ms** | **2.22×** | 1.25× |
+
+- KGE automatically applies relation merge + CostModel physical grouping (`physical_group_rows=256`, `schedule_slots=4`); `--reference-check full` passes (`5120/5120`, `plan_equivalent=1`); KGE `prepare_ms=2.219 ms` reported separately;
+- Delivery before/after: this change promoted the existing shared-weight relation merge/physical group path to the multi-tower workload and validation; no separate old multi-tower shared performance number exists, and other scenarios are unchanged (1.00×);
 - KV/Beam have no multi-dense-weight sharing semantics and are marked not applicable in the support matrix.
 
 ## 3. Optimizations in this round

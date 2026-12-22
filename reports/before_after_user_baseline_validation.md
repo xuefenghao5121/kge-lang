@@ -78,8 +78,14 @@
 共享权重合并已从 MoE 推广到多塔 dense 路径（同一 `weight_groups.txt` + `relation_exec --planner decision` 机制）：
 
 - 新增 `scripts/prepare_shared_multitower_workload.py`，生成 4 towers 共享权重 workload（`qwen_multitower_shared_workload`）；
-- 真机前后对比：PyTorch eager per-tower baseline E2E 2.586ms / Host 0.519ms vs KGE decision E2E 1.163ms / Host 0.415ms，**E2E 2.22×**、Host 1.25×；
-- KGE 自动应用关系合并 + CostModel 物理分组（`physical_group_rows=256`），`--reference-check full` 通过（`2048/2048`，`plan_equivalent=1`）；
+- 真机对比（5 iters）：
+
+| 场景 | Baseline Host | Baseline E2E | KGE Host | KGE E2E | E2E 加速 | Host 加速 |
+|---|---:|---:|---:|---:|---:|---:|
+| 共享权重多塔 1024 tokens | 0.519 ms | 2.586 ms | 0.415 ms | **1.163 ms** | **2.22×** | 1.25× |
+
+- KGE 自动应用关系合并 + CostModel 物理分组（`physical_group_rows=256`，`schedule_slots=4`），`--reference-check full` 通过（`5120/5120`，`plan_equivalent=1`）；KGE `prepare_ms=2.219ms` 单列；
+- 交付前后：本特性主要是将已有共享权重关系决策/物理分组推广到多塔 workload 并补充验证，未修改该路径的既有执行算法，因此没有独立旧版多塔共享性能数字；其他场景前后不变（1.00×）；
 - KV/Beam 无多 dense 权重共享语义，支持矩阵中明确标注不适用。
 
 ## 3. 本轮优化
