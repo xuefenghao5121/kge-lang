@@ -7,6 +7,18 @@ description: "How KGE-LANG defines timing boundaries, correctness checks, and re
 
 KGE-LANG separates Host orchestration cost from device execution and makes correctness checks part of the benchmark protocol.
 
+## Before/after typical-user protocol
+
+The primary benchmark answer is: **how much faster is a typical user workload with KGE-LANG compared with the same user code without it?**
+
+- **Before**: straightforward PyTorch + torch_npu user code (Python routing/grouping/dispatch loop). It must perform the same semantic work on the same weights/inputs/routing/Trie/KV, dtype, and device.
+- **After**: the matching KGE-LANG runner (`relation_exec`, `kge_kv_runner`, or `kge_beam_runner`).
+- Both sides run full output validation against the same reference and report the actual implementation.
+- Do not use our own `grouped_packed` / `bucketed_padded` runners or a static CANN GE graph as the primary before baseline. Keep them in an ablation/reference appendix.
+- Report **Host dispatch/CPU work** and **E2E** separately; E2E includes each side's data transfer and synchronization boundary. State exactly what is in Host (KGE `plan + pack + launch`; baseline Python enqueue) and what is excluded (H2D/D2H counted in E2E).
+- `prepare_ms` is one-time setup and reported separately from steady-state metrics.
+- Raw results and reproduction: `scripts/bench_before_after_npu.py`, `data/before_after_user_baselines/`, `reports/before_after_user_baseline_validation.md`.
+
 ## Timing boundaries
 
 ### Host pre-NPU

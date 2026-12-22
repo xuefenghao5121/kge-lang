@@ -36,62 +36,17 @@ python3 scripts/prepare_qwen_moe_long_chunk512.py
 python3 scripts/prepare_shared_weight_workload.py
 ```
 
-## Host 规划对比
+## 一般用户前后对比
 
-```bash
-# grouped 基线路径
-./cpp/qwen_host_orch/kge_moe_runner \
-  --workload-dir /mnt/workspace/models/qwen_moe_workload \
-  --mode grouped_exec --planner serial --repeat 2 --iters 10 \
-  --json-out /tmp/grouped.json
+`scripts/bench_before_after_npu.py` 在相同负载上用普通 PyTorch/torch_npu per-expert 循环与 KGE-LANG 对比（相同 BF16 算子与全量校验）：
 
-# 关系中心路径
-./cpp/qwen_host_orch/kge_moe_runner \
-  --workload-dir /mnt/workspace/models/qwen_moe_workload \
-  --mode relation_exec --planner serial --repeat 2 --iters 10 \
-  --json-out /tmp/relation.json
+| 场景 | 一般用户 before（Host / E2E） | KGE-LANG after（Host / E2E） | E2E 加速 |
+|---|---|---:|---:|
+| MoE 1024 tokens（111 关系） | 0.513 / 4.968 ms | 0.396 / 5.145 ms | 0.97× |
+| 共享权重 MoE 1024 tokens | 0.513 / 4.997 ms | 0.264 / 6.265 ms | 0.80× |
+| MoE 1M tokens（2048 关系） | 0.567 / 1891.031 ms | 316.129 / 2100.700 ms | 0.90× |
 
-# 并行关系规划
-./cpp/qwen_host_orch/kge_moe_runner \
-  --workload-dir /mnt/workspace/models/qwen_moe_workload \
-  --mode relation_exec --planner parallel --planner-threads 4 \
-  --repeat 2 --iters 20 --json-out /tmp/relation-w4.json
-```
-
-真实负载结果（111 关系，1024 tokens）：
-
-- Host plan 串行 2.50ms → 并行 0.382ms（6.55×）；
-- Host span ≈0.56ms vs grouped ≈2.68ms、bucketed ≈2.70ms；
-- 全量 token 校验通过，checksum 稳定。
-
-## 共享权重专家
-
-存在 `weight_groups.txt` 时，decision planner 会合并共享权重专家：
-
-```bash
-./cpp/qwen_host_orch/kge_moe_runner \
-  --workload-dir /mnt/workspace/models/qwen_moe_shared_workload \
-  --mode relation_exec --planner decision --row-limit 0 \
-  --repeat 2 --iters 5 --explain
-```
-
-实测：物理组 4→1；launch 0.808–0.862→0.264–0.274ms；Host span 0.858–0.918→0.329–0.350ms（约 2.6×）。
-
-## 1M 长序列与异步 batch
-
-```bash
-./cpp/qwen_host_orch/kge_moe_runner \
-  --workload-dir /mnt/workspace/models/qwen_moe_long_workload \
-  --mode relation_exec --planner parallel --planner-threads 8 \
-  --repeat 1 --iters 3 --json-out /tmp/long.json
-```
-
-Host 隔离结果（2048 关系）：
-
-- Host span 93.94ms → 8.08ms（11.6×）；
-- 同 exact-packed device wait 均约 125.6ms，确认收益来自 Host 侧。
-
-1M×4 batch 异步服务化流水（8192 关系）：Host span 1499ms → 114–121ms，p50 吞吐 2.58M → 7.76–7.93M tok/s，校验误差为 0。完整协议见 `reports/async_overlap_validation.md`。
+当前结论：短 MoE 的 Host 提交更快，但设备计算主导 E2E，整体接近持平；共享权重合并降低了 Host 工作但当前单组 E2E 较慢；大 MoE 当前受 KGE Host 行打包（`pack_ms` 约 316ms）拖累。详见[实测结果](../benchmarks/results.md)与 `reports/before_after_user_baseline_validation.md`。
 
 ## 计划缓存与预绑定
 

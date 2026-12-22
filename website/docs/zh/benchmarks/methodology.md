@@ -7,6 +7,18 @@ description: "KGE-LANG 如何定义计时边界、正确性校验与可复现基
 
 KGE-LANG 将 Host 编排成本与设备执行分开，并把正确性校验纳入基准协议。
 
+## 一般用户 before/after 协议
+
+主结果回答的是：**同一个场景下，普通用户在使用 KGE-LANG 前后实际快多少？**
+
+- **Before**：普通 PyTorch + torch_npu 用户代码（Python 路由/分组/循环下发），与 after 使用相同权重/输入/路由/Trie/KV、dtype 和设备，完成相同语义工作；
+- **After**：对应的 KGE-LANG runner（`relation_exec`、`kge_kv_runner` 或 `kge_beam_runner`）；
+- 双端都对同一参考做全量输出校验，并如实记录实现方式；
+- 不把自家 `grouped_packed` / `bucketed_padded` runner 或静态 CANN GE 图当主 before 基线，只放消融/参考附录；
+- 分别报告 **Host 提交/CPU 工作** 与 **E2E**；E2E 包含双方各自的数据搬运与同步边界。明确说明 Host 口径（KGE 为 `plan + pack + launch`，baseline 为 Python enqueue）以及不计入 Host 的部分（H2D/D2H 计入 E2E）；
+- `prepare_ms` 是一次性准备成本，与稳态指标分开报告；
+- 原始数据与复现：`scripts/bench_before_after_npu.py`、`data/before_after_user_baselines/`、`reports/before_after_user_baseline_validation.md`。
+
 ## 计时边界
 
 ### Host pre-NPU

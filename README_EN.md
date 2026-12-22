@@ -19,7 +19,24 @@ Homogeneous dense decode is explicitly marked as a batching fallback.
    detect weight sharing, compute KV row union/dedup, schedule dependency DAGs, and verify
    relation/member coverage; integrated into the main path via `relation_exec --planner decision`.
 
-## Real-NPU Results (Ascend910_9362, CANN 9.2.0)
+## Typical-User Before/After (Current Primary Table)
+
+Ordinary PyTorch/torch_npu implementation without KGE-LANG (before) vs KGE-LANG (after), identical workload/dtype/full validation (`Ascend910_9362` + CANN 9.2.0):
+
+| Scenario | Before (Host / E2E ms) | After (Host / E2E ms) | E2E speedup |
+|---|---|---:|---:|
+| KV identical sum (512 relations) | 32.860 / 33.144 | 0.608 / **1.589** | **20.86×** |
+| KV disjoint sum | 32.737 / 33.138 | 1.234 / **2.225** | **14.89×** |
+| KV identical max | 32.660 / 33.112 | 0.592 / **0.823** | **40.21×** |
+| MoE 1024 tokens (111 relations) | 0.513 / 4.968 | 0.396 / 5.145 | 0.97× |
+| Shared-weight MoE 1024 tokens | 0.513 / 4.997 | 0.264 / 6.265 | 0.80× |
+| MoE 1M tokens (2048 relations) | 0.567 / 1891.031 | 316.129 / 2100.700 | 0.90× |
+| Multi-tower 1M tokens (3 towers) | 0.454 / 1877.449 | 317.757 / 2065.960 | 0.91× |
+| Constrained Beam (256 branches) | 0.245 / 4.815 | 25.278 / 26.463 | 0.18× |
+
+Takeaways: KV wins consistently and strongly; short MoE improves Host but is near-tied in E2E; large MoE/multi-tower currently lose on Host row packing (`pack_ms`), and Beam loses on full-vocab dense-mask planning. Full protocol/raw data/reproduction: [reports/en/before_after_user_baseline_validation.md](reports/en/before_after_user_baseline_validation.md); script `scripts/bench_before_after_npu.py`, raw results `data/before_after_user_baselines/`.
+
+## Internal Baselines/Ablations and Historical Real-NPU Results (Ascend910_9362, CANN 9.2.0)
 
 | Scenario | Key Host-side results |
 |---|---|
@@ -34,7 +51,7 @@ Homogeneous dense decode is explicitly marked as a batching fallback.
 See [reports/en/consolidated_results.md](reports/en/consolidated_results.md) and
 [reports/en/final_supplement_validation.md](reports/en/final_supplement_validation.md) for the full summary and scope boundaries.
 
-## Latest Relation-Decision and `relation_exec` Host Results
+## Internal Ablations: Relation-Decision and `relation_exec` Host Results
 
 | Scenario | Key Host-side results |
 |---|---|
@@ -66,6 +83,7 @@ Full details: [reports/en/relation_decision_validation.md](reports/en/relation_d
 
 ## Design & Reports
 
+- Typical-user before/after report: [reports/en/before_after_user_baseline_validation.md](reports/en/before_after_user_baseline_validation.md)
 - Design overview and code/report index: [docs/relation_centric_orchestration_EN.md](docs/relation_centric_orchestration_EN.md)
 - Consolidated results: [reports/en/consolidated_results.md](reports/en/consolidated_results.md)
 - Detailed real-NPU reports (English):

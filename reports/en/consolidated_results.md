@@ -1,5 +1,7 @@
 # Consolidated Real-NPU Results
 
+> Primary results now use the typical-user before/after protocol: see `reports/en/before_after_user_baseline_validation.md`. This file retains internal ablations and historical summaries.
+
 Hardware: real NPU Ascend910_9362, CANN 9.2.0. Focus: Host-side orchestration (Host span = planning + launch);
 homogeneous dense decode is marked as a batching fallback.
 

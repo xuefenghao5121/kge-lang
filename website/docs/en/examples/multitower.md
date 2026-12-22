@@ -26,17 +26,16 @@ The workload encodes multiple tower projections with different shapes/weights. T
 
 For asynchronous 1M×4-batch pipelines, use the validation workload/scripts referenced in `reports/multitower_async_validation.md` and `scripts/prepare_qwen_multitower_workload.py`.
 
-## Measured result
+## Typical-user before/after result
 
-On real `Ascend910_9362` (1M tokens × 4 batches, 6144 relations):
+On real `Ascend910_9362` (1M tokens, 3 towers):
 
-| Metric | Baseline | Relation-centric | Improvement |
-|---|---:|---:|---:|
-| Host span | 1123.5 ms | **84.6 ms** | **13.3×** |
-| E2E | ~1250–1295 ms | ~526.7 ms | ~2.37–2.46× |
-| Throughput | 3.35M tok/s | **7.96M tok/s** | ~2.4× |
+| Implementation | Host | E2E |
+|---|---:|---:|
+| PyTorch/torch_npu eager per-tower loop (typical user) | 0.454 ms | 1877.449 ms |
+| KGE-LANG parallel + prepared | 317.757 ms | 2065.960 ms |
 
-The gain comes from parallel Host planning plus aggregate packing; double-buffered submission overlaps Host preparation with device execution.
+KGE currently spends ~317 ms in Host row packing (`pack_ms`), making E2E ~9% slower than the typical PyTorch implementation on this large workload; the older 13.3× grouped/bucketed comparison was an internal ablation, not a typical-user baseline. See [Results](../benchmarks/results.md).
 
 ## How async double buffering works
 

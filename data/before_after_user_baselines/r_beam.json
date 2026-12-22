@@ -1,0 +1,68 @@
+[
+ {
+  "scenario": "beam",
+  "workdir": "/mnt/workspace/models/onerec_beam_workload",
+  "baseline": {
+   "host_ms": 0.24546217173337936,
+   "e2e_ms": 4.815163090825081,
+   "host_samples_ms": [
+    0.2606,
+    0.2455,
+    0.2663,
+    0.2455,
+    0.2387
+   ],
+   "e2e_samples_ms": [
+    4.7938,
+    4.825,
+    4.7896,
+    4.8495,
+    4.8152
+   ],
+   "validation": {
+    "validation_total": 705536,
+    "validation_ok": 705536,
+    "max_abs_err": 0.0,
+    "valid": 1
+   },
+   "name": "PyTorch/torch_npu eager batched lm_head + Python trie traversal"
+  },
+  "kge": {
+   "cmd": [
+    "/mnt/workspace/xuefenghao/kge-lang/cpp/qwen_host_orch/kge_beam_runner",
+    "--workload-dir",
+    "/mnt/workspace/models/onerec_beam_workload",
+    "--mode",
+    "relation",
+    "--iters",
+    "5",
+    "--planner-threads",
+    "8",
+    "--repeat",
+    "1",
+    "--json-out",
+    "/tmp/kge_before_after_7ahq8spp.json"
+   ],
+   "raw_last": {
+    "repeat": 0,
+    "mode": "relation",
+    "iters": 5,
+    "branches": 256,
+    "plan_total_ms": 125.647,
+    "launch_total_ms": 0.741006,
+    "host_span_ms": 126.388,
+    "sync_wait_ms": 5.92799,
+    "e2e_ms": 132.317,
+    "max_abs_err": 0,
+    "bad": 0
+   },
+   "plan_total_ms": 25.1294,
+   "launch_total_ms": 0.1482012,
+   "host_span_ms": 25.2776,
+   "sync_wait_ms": 1.1855980000000002,
+   "e2e_ms": 26.4634,
+   "max_abs_err": 0,
+   "bad": 0
+  }
+ }
+]

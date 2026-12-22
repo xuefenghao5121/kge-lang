@@ -1,0 +1,217 @@
+[
+  {
+    "scenario": "beam",
+    "baseline_name": "PyTorch/torch_npu eager batched lm_head + Python trie traversal",
+    "baseline_host_ms": 0.2455,
+    "kge_host_ms": 25.2776,
+    "host_speedup": 0.01,
+    "baseline_e2e_ms": 4.8152,
+    "kge_e2e_ms": 26.4634,
+    "e2e_speedup": 0.18,
+    "baseline_validation": {
+      "validation_total": 705536,
+      "validation_ok": 705536,
+      "max_abs_err": 0.0,
+      "valid": 1
+    },
+    "kge_validation": {
+      "validation_total": 705536,
+      "validation_ok": 705536,
+      "max_abs_err": 0,
+      "bad": 0
+    },
+    "kge_prepare_ms": null,
+    "kge_pack_ms": null,
+    "kge_plan_ms": null,
+    "kge_sync_wait_ms": 1.1856
+  },
+  {
+    "scenario": "kv_identical_sum",
+    "baseline_name": "PyTorch/torch_npu eager per-relation index_select + reduce",
+    "baseline_host_ms": 32.8599,
+    "kge_host_ms": 0.6081,
+    "host_speedup": 54.03,
+    "baseline_e2e_ms": 33.1442,
+    "kge_e2e_ms": 1.5892,
+    "e2e_speedup": 20.86,
+    "baseline_validation": {
+      "validation_total": 512,
+      "validation_ok": 512,
+      "max_abs_err": 5.7220458984375e-06,
+      "valid": 1
+    },
+    "kge_validation": {
+      "validation_total": 512,
+      "validation_ok": 512,
+      "max_abs_err": 1.14440918e-05,
+      "checksum": "11419267396123556739",
+      "bad": null
+    },
+    "kge_prepare_ms": 1.0232,
+    "kge_pack_ms": null,
+    "kge_plan_ms": 0.2095,
+    "kge_sync_wait_ms": 0.9761
+  },
+  {
+    "scenario": "kv_disjoint_sum",
+    "baseline_name": "PyTorch/torch_npu eager per-relation index_select + reduce",
+    "baseline_host_ms": 32.7368,
+    "kge_host_ms": 1.2343,
+    "host_speedup": 26.52,
+    "baseline_e2e_ms": 33.1383,
+    "kge_e2e_ms": 2.2255,
+    "e2e_speedup": 14.89,
+    "baseline_validation": {
+      "validation_total": 512,
+      "validation_ok": 512,
+      "max_abs_err": 1.1444091796875e-05,
+      "valid": 1
+    },
+    "kge_validation": {
+      "validation_total": 512,
+      "validation_ok": 512,
+      "max_abs_err": 2.670288086e-05,
+      "checksum": "1696381891955490053",
+      "bad": null
+    },
+    "kge_prepare_ms": 20.3346,
+    "kge_pack_ms": null,
+    "kge_plan_ms": 0.2837,
+    "kge_sync_wait_ms": 0.9854
+  },
+  {
+    "scenario": "kv_identical_max",
+    "baseline_name": "PyTorch/torch_npu eager per-relation index_select + reduce",
+    "baseline_host_ms": 32.6595,
+    "kge_host_ms": 0.5916,
+    "host_speedup": 55.21,
+    "baseline_e2e_ms": 33.1121,
+    "kge_e2e_ms": 0.8235,
+    "e2e_speedup": 40.21,
+    "baseline_validation": {
+      "validation_total": 512,
+      "validation_ok": 512,
+      "max_abs_err": 0.0,
+      "valid": 1
+    },
+    "kge_validation": {
+      "validation_total": 512,
+      "validation_ok": 512,
+      "max_abs_err": 0,
+      "checksum": "3530065161801757571",
+      "bad": null
+    },
+    "kge_prepare_ms": 1.1262,
+    "kge_pack_ms": null,
+    "kge_plan_ms": 0.2105,
+    "kge_sync_wait_ms": 0.2247
+  },
+  {
+    "scenario": "moe",
+    "baseline_name": "PyTorch/torch_npu eager per-expert loop (host input/output boundary)",
+    "baseline_host_ms": 0.5125,
+    "kge_host_ms": 0.3963,
+    "host_speedup": 1.29,
+    "baseline_e2e_ms": 4.9677,
+    "kge_e2e_ms": 5.1447,
+    "e2e_speedup": 0.97,
+    "baseline_validation": {
+      "validation_total": 1024,
+      "validation_ok": 1024,
+      "max_abs_err": 0.001953125,
+      "valid": 1
+    },
+    "kge_validation": {
+      "validation_total": 5120,
+      "validation_ok": 5120,
+      "max_abs_err": 0.001953125,
+      "checksum": "2282858104718064917",
+      "bad": null
+    },
+    "kge_prepare_ms": 0.8846,
+    "kge_pack_ms": 0.2291,
+    "kge_plan_ms": 0.0012,
+    "kge_sync_wait_ms": 4.0911
+  },
+  {
+    "scenario": "moe_long",
+    "baseline_name": "PyTorch/torch_npu eager per-expert loop (host input/output boundary)",
+    "baseline_host_ms": 0.5674,
+    "kge_host_ms": 316.1286,
+    "host_speedup": 0.0,
+    "baseline_e2e_ms": 1891.0315,
+    "kge_e2e_ms": 2100.6999,
+    "e2e_speedup": 0.9,
+    "baseline_validation": {
+      "validation_total": 1048576,
+      "validation_ok": 1048576,
+      "max_abs_err": 0.0,
+      "valid": 1
+    },
+    "kge_validation": {
+      "validation_total": 2097152,
+      "validation_ok": 2097152,
+      "max_abs_err": 0,
+      "checksum": "1896061428968061850",
+      "bad": null
+    },
+    "kge_prepare_ms": 214.8596,
+    "kge_pack_ms": 315.7291,
+    "kge_plan_ms": 0.0,
+    "kge_sync_wait_ms": 133.4196
+  },
+  {
+    "scenario": "moe_shared",
+    "baseline_name": "PyTorch/torch_npu eager per-expert loop (host input/output boundary)",
+    "baseline_host_ms": 0.513,
+    "kge_host_ms": 0.2644,
+    "host_speedup": 1.94,
+    "baseline_e2e_ms": 4.9968,
+    "kge_e2e_ms": 6.2649,
+    "e2e_speedup": 0.8,
+    "baseline_validation": {
+      "validation_total": 1024,
+      "validation_ok": 1024,
+      "max_abs_err": 0.0,
+      "valid": 1
+    },
+    "kge_validation": {
+      "validation_total": 5120,
+      "validation_ok": 5120,
+      "max_abs_err": 0.001953125,
+      "checksum": "531386386703359772",
+      "bad": null
+    },
+    "kge_prepare_ms": 1.5325,
+    "kge_pack_ms": 0.1978,
+    "kge_plan_ms": 0.0015,
+    "kge_sync_wait_ms": 3.5656
+  },
+  {
+    "scenario": "multitower",
+    "baseline_name": "PyTorch/torch_npu eager per-expert loop (host input/output boundary)",
+    "baseline_host_ms": 0.454,
+    "kge_host_ms": 317.7568,
+    "host_speedup": 0.0,
+    "baseline_e2e_ms": 1877.4489,
+    "kge_e2e_ms": 2065.9595,
+    "e2e_speedup": 0.91,
+    "baseline_validation": {
+      "validation_total": 1048576,
+      "validation_ok": 1048576,
+      "max_abs_err": 0.0009765625,
+      "valid": 1
+    },
+    "kge_validation": {
+      "validation_total": 2097152,
+      "validation_ok": 2097152,
+      "max_abs_err": 0.0009765625,
+      "checksum": "1778625531664026539",
+      "bad": null
+    },
+    "kge_prepare_ms": 274.4758,
+    "kge_pack_ms": 317.4525,
+    "kge_plan_ms": 0.0,
+    "kge_sync_wait_ms": 132.7295
+  }
+]

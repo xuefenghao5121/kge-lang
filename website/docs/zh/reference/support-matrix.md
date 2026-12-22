@@ -37,6 +37,7 @@ description: "KGE-LANG 支持能力、策略回退与基准协议。"
 
 ## 3. 基准协议
 
+- **主对比口径**：一般用户未使用 KGE-LANG 的常规 PyTorch/torch_npu 实现（before） vs 使用 KGE-LANG runner（after）；相同负载/dtype/全量校验；Host 与 E2E 分开报告；内部 grouped/bucketed 与 CANN GE 仅作消融/参考；
 - **Host pre-NPU**：`plan_ms_total`、`select_ms`、`decision_ms`、`group_plan_ms`、`pack_ms`、`host_pre_npu_ms`；
 - **执行分段**：`launch_ms_total`、`sync_wait_ms`、`d2h_ms`、`e2e_ms` 单独报告；
 - **KV device**：`plan_ms`、`h2d_kv_ms`、`prepare_ms`、`binding_ms`、`launch_ms`、`sync_wait_ms`、`e2e_ms`；

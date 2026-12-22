@@ -82,21 +82,20 @@ Dynamic heterogeneous inference usually pays two hidden costs on the Host: repea
 
 ## Measured at a glance
 
-Verified on `Ascend910_9362` with CANN 9.2.0; Host and device metrics are reported separately:
+Direct before/after comparison on `Ascend910_9362` + CANN 9.2.0: a typical PyTorch/torch_npu user implementation (before) vs KGE-LANG (after), same workload/dtype/validation:
 
-| Scenario | Key Host-side result |
-|---|---|
-| Real MoE, 111 relations | Host plan 2.50→0.38 ms (6.55×); Host span ~0.56 ms vs grouped ~2.68 ms |
-| MoE 1M long sequence, 2048 relations | Host span 93.94→8.08 ms (11.6×); identical exact-packed device wait ~125.6 ms |
-| MoE 1M×4 batch async, 8192 relations | Host span 1499→114–121 ms; p50 throughput 2.58M→7.76–7.93M tok/s |
-| Multi-tower 1M×4 batch | Host span 1123→84.6 ms (13.3×); e2e ~2.4× |
-| Constrained Beam (real OneRec SID Trie, 256 branches) | Host span 790→53.6 ms (14.7×); e2e 13.5×; logits max error 0 |
-| Relation decision (16384 / 65536 relations) | 16384 W1→W4 399.3→250.4 µs (1.30× after fix); 65536 W8 1653.5→663.0 µs (2.49×) |
-| Plan cache (1M long workload) | plan 4.943→0.0006 ms; host_span 5.344→0.409 ms |
-| MoE prepared binding | 1M `host_pre_npu_ms` 963.7→940.7 ms; 1024-group workload 2.226→1.959 ms (~12%) |
-| KV prepared binding | Direct strategy e2e 22.47→8.71 ms (2.58×); tiled 6.21→5.39 ms |
+| Scenario | Typical user (before) | KGE-LANG (after) | E2E speedup |
+|---|---|---|---:|
+| KV identical, sum (512 relations) | 33.144 ms | **1.589 ms** | **20.86×** |
+| KV disjoint, sum | 33.138 ms | **2.225 ms** | **14.89×** |
+| KV identical, max | 33.112 ms | **0.823 ms** | **40.21×** |
+| MoE 1024 tokens (111 relations) | 4.968 ms | 5.145 ms | 0.97× |
+| Shared-weight MoE 1024 tokens | 4.997 ms | 6.265 ms | 0.80× |
+| MoE 1M tokens (2048 relations) | 1891.031 ms | 2100.700 ms | 0.90× |
+| Multi-tower 1M tokens | 1877.449 ms | 2065.960 ms | 0.91× |
+| Constrained Beam (256 branches) | 4.815 ms | 26.463 ms | 0.18× |
 
-See [Results](benchmarks/results.md) for full tables and [Methodology](benchmarks/methodology.md) for measurement boundaries.
+KV wins strongly (Host 26–55× faster too). Short MoE is close in E2E, while large MoE/multi-tower currently suffer from Host row packing and Beam from dense-mask planning. See [Results](benchmarks/results.md) for the full table, bottlenecks, and internal ablations/references.
 
 ## What is inside this site
 

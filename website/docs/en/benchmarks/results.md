@@ -1,71 +1,56 @@
 ---
 title: "Results"
-description: "Measured Host pre-NPU, device, and end-to-end results on Ascend910_9362 with CANN 9.2.0."
+description: "Before/after typical-user comparisons on Ascend910_9362 with CANN 9.2.0."
 ---
 
 # Benchmark Results
 
-All numbers below are from real NPU reports in the repository (`reports/`). Host optimization results are reported separately from device/transport time.
+The primary table compares **a typical user implementation without KGE-LANG (before)** against **the KGE-LANG runner (after)** on the same real-NPU workload, dtype, and validation data.
 
-## Scenario summary
+- **Before**: straightforward PyTorch + torch_npu code (Python routing/dispatch/loop submission).
+- **After**: the corresponding KGE-LANG runner (MoE/multi-tower with `relation_exec`; KV with `kge_kv_runner` prepared binding; constrained beam with `kge_beam_runner`).
+- Host = Host dispatch/CPU work; E2E includes each side's data-transfer and synchronization boundary.
+- Internal `grouped_packed` / `bucketed_padded` and static CANN GE numbers are no longer the primary baseline; they remain in the appendix as mechanism/static-graph references.
 
-| # | Scenario | Baseline vs KGE-LANG | Key conclusion |
-|---:|---|---|---|
-| 1 | Homogeneous dense decode (Qwen/OneRec) | Two-level 286.9 tok/s vs batching 283.4; equal-length B8 299.3 vs 310.7 | Known boundary; falls back to batching |
-| 2 | OneRec-1.7B E2E | Python batching B8 213.5; Python multiprocess W8 95.3; C++ batching B8 310.7; two-level variable-length 286.9 tok/s | Matches strong batching; 3.01× vs Python W8, 2.06× vs Python batching |
-| 3 | 15 dynamic scenarios (two-level packed vs padded batching) | 14/15 wins, 1.04–4.28×; dense decode falls back batching | Large gains for heterogeneous/padding-heavy workloads |
-| 4 | Heterogeneous 3 weight groups (48 relations) | Packed 0.575 ms vs padded 3.133 ms (5.45×) | Grouping + no padding works |
-| 5 | Real MoE component (111 relations) | Host span 0.56 ms vs grouped 2.68 / bucketed 2.70 ms (~4.8×); GE static graph Host submit 0.430 ms | Relation Host beats grouped/bucketed; GE has lower static submit but no dynamic planning |
-| 6 | Real MoE 1M long sequence (2048 relations) | Host span 8.08 ms vs grouped 93.94 / bucketed 94.18 ms (11.6×); device wait ~125.6 ms | Host gain independent of device work |
-| 7 | MoE 1M×4 async (8192 relations) | Host span 114–121 ms vs 1499/1509 ms (~12.4×); E2E 528.6 vs 1625/1707 ms; p50 throughput 7.76–7.93M vs 2.58/2.46M tok/s | Async hides Host work |
-| 8 | Multi-tower 1M×4 async (6144 relations) | Host span 84.6 ms vs 1123.5/1122.7 ms (13.3×); E2E 526.7 vs 1250.5/1295.5 ms (2.37–2.46×) | Towers benefit similarly |
-| 9 | Constrained Beam (OneRec SID Trie) | Host span 53.6 ms vs 790.4 ms (14.7×); E2E 58.7 vs 794.5 ms (13.5×); logits max error 0 | Real constrained beam on NPU |
+Full protocol, raw data, and reproduction commands: `reports/before_after_user_baseline_validation.md` and `data/before_after_user_baselines/`.
 
-## Relation decision and Host planning
+## Typical-user before/after
 
-| Scenario | Result |
-|---|---|
-| `relation_exec` 1M long workload parallel | W1→W8 plan 6.053→2.420 ms (2.50×), host_span 6.453→2.821 ms; checksum identical |
-| Shared-weight 4 experts (`--planner decision`) | groups 4→1; launch 0.808–0.862→0.264–0.274 ms; Host span 0.858–0.918→0.329–0.350 ms (~2.6×) |
-| Decision parallel sweep (fixed regression) | 4096 auto-serial 87.7µs; 16384 W4 250.4µs (1.30× vs pre-fix); 65536 W8 663.0µs (2.49×) |
-| Plan cache 1024 tokens | plan 0.084–0.104→0.0024–0.0031 ms |
-| Plan cache 1M long | plan 4.943→0.0006 ms; host_span 5.344→0.409 ms |
-| Online planner cache 1M | plan 7.112→~0 ms; host_span 7.548→0.383 ms |
-| Runtime reference check | `plan_equivalent=1` on optimized/cached plans, fail-closed on mismatch |
+| Scenario | Typical user without KGE-LANG (before) | With KGE-LANG (after) | Host speedup | E2E speedup | Validation |
+|---|---|---:|---:|---:|---|
+| MoE 1024 tokens (4 experts, 111 relations) | PyTorch eager per-expert loop: Host 0.513 ms / E2E 4.968 ms | KGE `relation_exec --planner decision --prepared`: 0.396 / 5.145 ms | 1.29× | 0.97× | 1024/1024 vs 5120/5120 pass |
+| Shared-weight MoE 1024 tokens | PyTorch eager per-expert loop (shared weights): 0.513 / 4.997 ms | KGE decision (weight merge): 0.264 / 6.265 ms | 1.94× | 0.80× | 1024/1024 vs 5120/5120 pass |
+| MoE 1M tokens (2048 relations) | PyTorch eager per-expert loop: 0.567 / 1891.031 ms | KGE parallel + prepared: 316.129 / 2100.700 ms | 0.00× | 0.90× | 1048576/1048576 vs 2097152/2097152 pass |
+| Multi-tower 1M tokens (3 towers, 6144 relations) | PyTorch eager per-tower loop: 0.454 / 1877.449 ms | KGE parallel + prepared: 317.757 / 2065.960 ms | 0.00× | 0.91× | 1048576/1048576 vs 2097152/2097152 pass |
+| Constrained Beam (256 branches, OneRec SID Trie) | PyTorch batched lm_head + Python trie traversal: 0.245 / 4.815 ms | KGE beam runner: 25.278 / 26.463 ms | 0.01× | 0.18× | 705536/705536 vs 705536/705536 pass |
+| KV identical, sum (512×topk 256, 131072×64) | torch_npu per-relation `index_select` + `sum`: 32.860 / 33.144 ms | KGE KV auto + prepared: 0.608 / 1.589 ms | **54.03×** | **20.86×** | 512/512 vs 512/512 pass |
+| KV disjoint, sum | torch_npu per-relation `index_select` + `sum`: 32.737 / 33.138 ms | KGE KV auto + prepared: 1.234 / 2.225 ms | **26.52×** | **14.89×** | 512/512 vs 512/512 pass |
+| KV identical, max | torch_npu per-relation `index_select` + `amax`: 32.660 / 33.112 ms | KGE KV auto + prepared: 0.592 / 0.823 ms | **55.21×** | **40.21×** | 512/512 vs 512/512 pass |
 
-## KV device execution and binding
+KGE `prepare_ms` is separate from steady-state metrics: short MoE 0.885 ms, shared-weight MoE 1.533 ms, long MoE 214.860 ms, multi-tower 274.476 ms, KV identical sum 1.023 ms, KV disjoint sum 20.335 ms.
 
-| Metric | Result |
-|---|---|
-| KV decision parallel (512×256 identical TiledUnion) | W1→W8 642.8→265.0 µs (2.43×); disjoint falls back direct |
-| KV identical shared vs direct | shared launch 3.0 vs direct 6.2 ms; E2E 5.2 vs 9.0 ms |
-| KV prepared binding direct | E2E 22.47→8.71 ms (2.58×) |
-| KV prepared binding tiled | E2E 6.21→5.39 ms (~15%) |
-| KV prepared binding shared | E2E 5.47→5.13 ms (~6%) |
-| Guard invalidation | explicit rebuild, validation/checksum unchanged |
+## What the direct comparison shows
 
-## MoE prepared binding
+1. **KV is a clear win.** Replacing the per-relation Python `index_select + reduce` loop with KGE planning/sharing/prepared binding improves Host 26–55× and E2E 15–40×.
+2. **Short MoE is Host-faster but E2E-tied.** Host submission is 1.3–1.9× faster; device compute (~4 ms) dominates E2E. Shared-weight merging reduces Host work but the current single-group E2E result is ~20% slower.
+3. **Large MoE / multi-tower currently regress in Host CPU work.** PyTorch enqueues work asynchronously in 0.45–0.57 ms, while the current KGE Host path spends ~316–318 ms in Host row packing (`pack_ms`). E2E is ~9–10% slower. This is a real current bottleneck, not a favorable baseline artifact.
+4. **Beam currently regresses due to dense mask planning.** PyTorch batched lm_head + sparse trie traversal runs in 4.8 ms E2E; the KGE beam runner's `plan_one` scans the full vocabulary per branch to build a dense mask/checksum (~25 ms Host), making E2E ~5.5× slower. It needs sparse allowed-token planning to become competitive.
+5. **Old internal grouped/bucketed and CANN GE results** are retained as ablations/references, but are not evidence against a typical user baseline.
 
-| Workload | Mode | binding_groups | `host_pre_npu_ms` | Validation |
-|---|---|---:|---:|---|
-| Short (1024 tokens) | regular | 0 | 2.289 | 10240/10240, checksum stable |
-| Short (1024 tokens) | prepared | 4 | 2.183 | same |
-| Short decision | prepared | 4 | 2.353 | 10240/10240, checksum stable |
-| 1M long | regular | 0 | 963.725 | 3145728/3145728, checksum stable |
-| 1M long | prepared | 4 | **940.706** | same |
-| Short `--row-limit 1` | regular | 0 | 2.226 | 5120/5120, checksum stable |
-| Short `--row-limit 1` | prepared | 1024 | **1.959** | same |
+## Existing model-level dense decode baseline
 
-## ResourcePlan and correctness
+From `reports/consolidated_results.md` (existing OneRec-1.7B measurement):
 
-- Default workload metadata: 8288 bytes; budget 1 MB passes, budget 1 byte fails closed (exit 1).
-- Mapping verified=true; bidirectional validation enabled.
-- Full token checks pass across all reported workloads.
-- Unit tests (`test_relation_plan`, `test_relation_decision`) pass; ASan/UBSan sweeps reported pass.
+- Python batching B8: 213.5 tok/s; Python multiprocess W8: 95.3 tok/s;
+- C++ batching B8: 310.7 tok/s; KGE two-level variable-length: 286.9 tok/s;
+- homogeneous dense decode explicitly falls back to batching; it is not a KGE relation-orchestration advantage case.
 
-## Boundaries
+## Appendix: internal ablations / static references
 
-- Results apply to the specified hardware/software (`Ascend910_9362`, CANN 9.2.0) and workloads; always re-measure on your target.
-- Host planning optimizations are not claims about NPU kernel execution time.
-- Homogeneous dense decode is explicitly excluded from relation-orchestration advantage claims.
-- See individual reports in `reports/` for complete protocols, logs, and per-case details.
+These numbers are not primary before/after results:
+
+- internal grouped/bucketed C++ baselines on the same ACLNN backend were used to isolate planning/packing mechanisms (e.g., 111-relation MoE Host plan serial 2.50 ms → parallel 0.38 ms; grouped/bucketed E2E 3.08/3.11 ms vs KGE relation 0.97 ms in that internal configuration);
+- plan cache: 1M plan 4.943 → 0.0006 ms; prepared KV binding direct E2E 22.47 → 8.71 ms;
+- static CANN GE graph reference (`reports/ge_baseline_validation.md`): FP32 MatMulV2, graph-resident inputs/weights, ~10.3 s load excluded; GE graph execution 9.253 ms and Host submit 0.430 ms. This is a static-vs-dynamic reference, not a typical-user before/after baseline.
+
+See `reports/` for all historical protocols and per-scenario logs.

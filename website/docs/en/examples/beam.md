@@ -40,15 +40,16 @@ g++ -std=c++17 -O2 -pthread -Icpp/qwen_host_orch \
   --json-out /tmp/beam.json
 ```
 
-## Measured result
+## Typical-user before/after result
 
-Real OneRec SID Trie, 256 branches, 4-batch async pipeline:
+Real OneRec SID Trie workload (256 branches):
 
-| Metric | bucketed_batched | relation-centric | Improvement |
-|---|---:|---:|---:|
-| Host span | 790.4 ms | **53.6 ms** | **14.7×** |
-| E2E | 794.5 ms | **58.7 ms** | **13.5×** |
-| Logits max abs error | — | **0** | exact |
+| Implementation | Host | E2E |
+|---|---:|---:|
+| PyTorch batched lm_head + Python trie traversal (typical user) | 0.245 ms | 4.815 ms |
+| KGE beam runner | 25.278 ms | 26.463 ms |
+
+The current KGE beam runner's `plan_one` scans the full vocabulary per branch to build a dense mask/checksum (~25 ms Host), making E2E ~5.5× slower than the typical batched PyTorch implementation. Constraint planning should be changed to sparse allowed-token planning before it can show a gain. The older 14.7× grouped/bucketed comparison was an internal ablation, not a typical-user baseline. See [Results](../benchmarks/results.md).
 
 ## How the plan stays correct
 

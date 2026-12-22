@@ -40,15 +40,16 @@ g++ -std=c++17 -O2 -pthread -Icpp/qwen_host_orch \
   --json-out /tmp/beam.json
 ```
 
-## 实测结果
+## 一般用户前后对比
 
-真实 OneRec SID Trie，256 分支，4 batch 异步流水：
+真实 OneRec SID Trie 负载（256 branches）：
 
-| 指标 | bucketed_batched | 关系中心 | 提升 |
-|---|---:|---:|---:|
-| Host span | 790.4 ms | **53.6 ms** | **14.7×** |
-| E2E | 794.5 ms | **58.7 ms** | **13.5×** |
-| Logits max abs error | — | **0** | 精确一致 |
+| 实现 | Host | E2E |
+|---|---:|---:|
+| PyTorch 批量 lm_head + Python Trie 遍历（一般用户） | 0.245 ms | 4.815 ms |
+| KGE beam runner | 25.278 ms | 26.463 ms |
+
+当前 KGE beam runner 的 `plan_one` 对每个 branch 扫描全词表构造 dense mask/checksum（Host 约 25ms），使 E2E 比一般 PyTorch 批量实现慢约 5.5×；需要改为稀疏 allowed-token 规划后才能体现收益。旧 14.7× grouped/bucketed 对比属于内部消融，不是一般用户基线。详见[实测结果](../benchmarks/results.md)。
 
 ## 正确性保障
 

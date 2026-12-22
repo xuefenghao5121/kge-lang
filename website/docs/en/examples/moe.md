@@ -36,62 +36,17 @@ python3 scripts/prepare_qwen_moe_long_chunk512.py
 python3 scripts/prepare_shared_weight_workload.py
 ```
 
-## Host planning comparison
+## Typical-user before/after measurement
 
-```bash
-# Baseline grouped path
-./cpp/qwen_host_orch/kge_moe_runner \
-  --workload-dir /mnt/workspace/models/qwen_moe_workload \
-  --mode grouped_exec --planner serial --repeat 2 --iters 10 \
-  --json-out /tmp/grouped.json
+`scripts/bench_before_after_npu.py` compares a straightforward PyTorch/torch_npu per-expert loop against KGE-LANG on the same workload (same BF16 ops, full validation):
 
-# Relation-centered path
-./cpp/qwen_host_orch/kge_moe_runner \
-  --workload-dir /mnt/workspace/models/qwen_moe_workload \
-  --mode relation_exec --planner serial --repeat 2 --iters 10 \
-  --json-out /tmp/relation.json
+| Scenario | Typical user before (Host / E2E) | KGE-LANG after (Host / E2E) | E2E speedup |
+|---|---|---:|---:|
+| MoE 1024 tokens (111 relations) | 0.513 / 4.968 ms | 0.396 / 5.145 ms | 0.97× |
+| Shared-weight MoE 1024 tokens | 0.513 / 4.997 ms | 0.264 / 6.265 ms | 0.80× |
+| MoE 1M tokens (2048 relations) | 0.567 / 1891.031 ms | 316.129 / 2100.700 ms | 0.90× |
 
-# Parallel relation planning
-./cpp/qwen_host_orch/kge_moe_runner \
-  --workload-dir /mnt/workspace/models/qwen_moe_workload \
-  --mode relation_exec --planner parallel --planner-threads 4 \
-  --repeat 2 --iters 20 --json-out /tmp/relation-w4.json
-```
-
-Real workload result (111 relations, 1024 tokens):
-
-- Host plan serial 2.50 ms → parallel 0.382 ms (6.55×);
-- Host span ≈0.56 ms vs grouped ≈2.68 ms and bucketed ≈2.70 ms;
-- full token validation passes and checksum is stable.
-
-## Shared-weight experts
-
-With `weight_groups.txt`, the decision planner merges experts sharing weights:
-
-```bash
-./cpp/qwen_host_orch/kge_moe_runner \
-  --workload-dir /mnt/workspace/models/qwen_moe_shared_workload \
-  --mode relation_exec --planner decision --row-limit 0 \
-  --repeat 2 --iters 5 --explain
-```
-
-Observed: 4 physical groups → 1; launch 0.808–0.862 → 0.264–0.274 ms; Host span 0.858–0.918 → 0.329–0.350 ms (~2.6×).
-
-## 1M long sequence and async batching
-
-```bash
-./cpp/qwen_host_orch/kge_moe_runner \
-  --workload-dir /mnt/workspace/models/qwen_moe_long_workload \
-  --mode relation_exec --planner parallel --planner-threads 8 \
-  --repeat 1 --iters 3 --json-out /tmp/long.json
-```
-
-Host-isolated result (2048 relations):
-
-- Host span 93.94 ms → 8.08 ms (11.6×);
-- Exact-packed device wait is equal (~125.6 ms), confirming the gain is Host-side.
-
-For 1M×4-batch asynchronous service-style pipelines (8192 relations), Host span drops from 1499 ms to 114–121 ms and p50 throughput rises from 2.58M to 7.76–7.93M tok/s with zero validation error. See `reports/async_overlap_validation.md` for the full protocol.
+Current findings: short MoE improves Host submission but is near-tied in E2E because device compute dominates; shared-weight merging reduces Host but the single-group E2E is slower; large MoE is currently limited by ~316 ms of Host row packing (`pack_ms`) in the KGE runner. See [Results](../benchmarks/results.md) and `reports/before_after_user_baseline_validation.md`.
 
 ## Prepared binding and plan cache
 

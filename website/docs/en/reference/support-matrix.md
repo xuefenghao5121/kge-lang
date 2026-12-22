@@ -37,6 +37,7 @@ description: "Supported capabilities, strategy fallbacks, and benchmark protocol
 
 ## 3. Benchmark protocol
 
+- **Primary comparison**: ordinary PyTorch/torch_npu user implementation without KGE-LANG (before) vs KGE-LANG runner (after); identical workload/dtype/full validation; Host and E2E reported separately; internal grouped/bucketed and CANN GE are ablation/reference only;
 - **Host pre-NPU**: `plan_ms_total`, `select_ms`, `decision_ms`, `group_plan_ms`, `pack_ms`, `host_pre_npu_ms`;
 - **Execution segments**: `launch_ms_total`, `sync_wait_ms`, `d2h_ms`, `e2e_ms` reported separately;
 - **KV device**: `plan_ms`, `h2d_kv_ms`, `prepare_ms`, `binding_ms`, `launch_ms`, `sync_wait_ms`, `e2e_ms`;

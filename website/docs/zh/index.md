@@ -82,21 +82,20 @@ ExecutionPlan(groups, members, reads, writes, expert, reducer, mapping)
 
 ## 实测速览
 
-以下结果在 `Ascend910_9362` + CANN 9.2.0 真机验证；Host 与设备指标分开报告：
+`Ascend910_9362` + CANN 9.2.0 上直接对比一般 PyTorch/torch_npu 用户实现（before）与 KGE-LANG（after）；相同负载/数据类型/校验：
 
-| 场景 | 关键 Host 侧结果 |
-|---|---|
-| 真实 MoE，111 关系 | Host plan 2.50→0.38ms（6.55×）；Host span ~0.56ms vs grouped ~2.68ms |
-| MoE 1M 长序列，2048 关系 | Host span 93.94→8.08ms（11.6×）；同 exact-packed device wait ~125.6ms |
-| MoE 1M×4 batch 异步，8192 关系 | Host span 1499→114–121ms；p50 吞吐 2.58M→7.76–7.93M tok/s |
-| 多塔 1M×4 batch | Host span 1123→84.6ms（13.3×）；e2e ~2.4× |
-| 约束 Beam（真实 OneRec SID Trie，256 分支） | Host span 790→53.6ms（14.7×）；e2e 13.5×；logits max error 0 |
-| 关系级决策（16384 / 65536 关系） | 16384 W1→W4 399.3→250.4µs（修复后 1.30×）；65536 W8 1653.5→663.0µs（2.49×） |
-| 计划缓存（1M 长负载） | plan 4.943→0.0006ms；host_span 5.344→0.409ms |
-| MoE prepared binding | 1M `host_pre_npu_ms` 963.7→940.7ms；1024 组负载 2.226→1.959ms（约 12%） |
-| KV prepared binding | direct 策略 e2e 22.47→8.71ms（2.58×）；tiled 6.21→5.39ms |
+| 场景 | 一般用户（before） | KGE-LANG（after） | E2E 加速 |
+|---|---|---:|---:|
+| KV identical，sum（512 关系） | 33.144 ms | **1.589 ms** | **20.86×** |
+| KV disjoint，sum | 33.138 ms | **2.225 ms** | **14.89×** |
+| KV identical，max | 33.112 ms | **0.823 ms** | **40.21×** |
+| MoE 1024 tokens（111 关系） | 4.968 ms | 5.145 ms | 0.97× |
+| 共享权重 MoE 1024 tokens | 4.997 ms | 6.265 ms | 0.80× |
+| MoE 1M tokens（2048 关系） | 1891.031 ms | 2100.700 ms | 0.90× |
+| 多塔 1M tokens | 1877.449 ms | 2065.960 ms | 0.91× |
+| 约束 Beam（256 branches） | 4.815 ms | 26.463 ms | 0.18× |
 
-完整表格见[实测结果](benchmarks/results.md)，测量边界见[方法论与协议](benchmarks/methodology.md)。
+KV 收益明显（Host 也快 26–55×）；短 MoE E2E 接近，大 MoE/多塔当前受 Host 行打包拖累，Beam 受 dense mask 规划拖累。完整表格、瓶颈说明与内部消融/参考见[实测结果](benchmarks/results.md)。
 
 ## 这个站点包含什么
 

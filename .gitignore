@@ -22,3 +22,5 @@ cpp/qwen_host_orch/kge_qwen_runner
 cpp/qwen_host_orch/kge_moe_runner
 cpp/qwen_host_orch/kge_planner_agg_runner
 cpp/qwen_host_orch/kge_beam_runner
+
+cpp/qwen_host_orch/kge_kv_runner

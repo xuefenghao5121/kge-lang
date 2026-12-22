@@ -1,5 +1,7 @@
 # 关系中心编排（Relation-Centric Host Orchestration）设计总览
 
+> 最新一般用户 before/after 对比见 `reports/before_after_user_baseline_validation.md`；本文内部 grouped/bucketed/GE 数字作为消融与参考。
+
 ## 1. 定位与核心思想
 
 本项目面向**动态异构推理**（生成式推荐/稀疏注意力/MoE/多塔/约束 beam 等），

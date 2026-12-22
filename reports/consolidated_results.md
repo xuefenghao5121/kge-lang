@@ -1,5 +1,7 @@
 # 关系中心编排验证结果汇总（真机 NPU）
 
+> 主结果已更新为“一般用户 before/after”口径：见 `reports/before_after_user_baseline_validation.md`。本文件保留内部基线/消融与历史汇总。
+
 硬件：真实 NPU `Ascend910_9362`，CANN 9.2.0（40 核 CPU）
 原则：关系中心编排用于优化 Host 侧；同构 dense decode 标记为 batching 回退边界；
 Host 侧指标以 Host plan + Host submit/Launch span 为主，device 执行固定或异步重叠。

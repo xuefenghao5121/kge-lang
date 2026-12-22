@@ -1,71 +1,56 @@
 ---
 title: "实测结果"
-description: "Ascend910_9362 + CANN 9.2.0 上的 Host pre-NPU、设备与端到端实测结果。"
+description: "Ascend910_9362 + CANN 9.2.0 上的一般用户使用 KGE-LANG 前后对比。"
 ---
 
 # 基准测试结果
 
-以下数据来自仓库 `reports/` 中的真机 NPU 报告。Host 优化结果与设备/搬运时间分开报告。
+主表直接对比 **未使用 KGE-LANG 的一般用户实现（before）** 与 **使用 KGE-LANG runner（after）**；两端使用相同真机负载、相同数据类型、相同输出校验。
 
-## 场景总览
+- **Before**：常规 PyTorch + torch_npu 实现（Python 路由/分发/循环下发）；
+- **After**：对应 KGE-LANG runner（MoE/多塔用 `relation_exec`；KV 用 `kge_kv_runner` prepared；约束 Beam 用 `kge_beam_runner`）；
+- Host = Host 提交/CPU 工作；E2E 包含双方各自的数据搬运与同步边界；
+- 内部 `grouped_packed` / `bucketed_padded` 和 CANN GE 静态图不再作为主表基线，仅保留为机制消融/静态图参考。
 
-| # | 场景 | 基线 vs KGE-LANG | 关键结论 |
-|---:|---|---|---|
-| 1 | 同构 dense decode（Qwen/OneRec） | 两级方案 286.9 tok/s vs batching 283.4；等长 B8 299.3 vs 310.7 | 已知边界；回退 batching |
-| 2 | OneRec-1.7B 端到端 | Python batching B8 213.5；Python 多进程 W8 95.3；C++ batching B8 310.7；两级变长 286.9 tok/s | 与强 batching 持平；较 Python W8 3.01×、Python batching 2.06× |
-| 3 | 15 类动态场景（两级 packed vs padded batching） | 14/15 胜出，1.04–4.28×；dense decode 回退 batching | 异构/padding 场景收益明显 |
-| 4 | 异构 3 权重组（48 关系） | packed 0.575ms vs padded 3.133ms（5.45×） | 分组 + 无 padding 有效 |
-| 5 | 真实 MoE 组件（111 关系） | Host span 0.56ms vs grouped 2.68 / bucketed 2.70ms（~4.8×）；GE 静态图 Host submit 0.430ms | 关系 Host 优于 grouped/bucketed；GE 静态提交低但不做动态规划 |
-| 6 | 真实 MoE 1M 长序列（2048 关系） | Host span 8.08ms vs grouped 93.94 / bucketed 94.18ms（11.6×）；device wait ~125.6ms | Host 收益独立于设备执行 |
-| 7 | MoE 1M×4 异步（8192 关系） | Host span 114–121ms vs 1499/1509ms（~12.4×）；E2E 528.6 vs 1625/1707ms；p50 吞吐 7.76–7.93M vs 2.58/2.46M tok/s | 异步隐藏 Host 工作 |
-| 8 | 多塔 1M×4 异步（6144 关系） | Host span 84.6ms vs 1123.5/1122.7ms（13.3×）；E2E 526.7 vs 1250.5/1295.5ms（2.37–2.46×） | 多塔同样受益 |
-| 9 | 约束 Beam（OneRec SID Trie） | Host span 53.6ms vs 790.4ms（14.7×）；E2E 58.7 vs 794.5ms（13.5×）；logits max error 0 | 真实约束 Beam 真机通过 |
+完整协议、原始数据与复现命令见 `reports/before_after_user_baseline_validation.md` 与 `data/before_after_user_baselines/`。
 
-## 关系级决策与 Host 规划
+## 一般用户前后对比
 
-| 场景 | 结果 |
-|---|---|
-| `relation_exec` 1M 长负载并行 | W1→W8 plan 6.053→2.420ms（2.50×），host_span 6.453→2.821ms；checksum 一致 |
-| 共享权重 4 专家（`--planner decision`） | 组 4→1；launch 0.808–0.862→0.264–0.274ms；Host span 0.858–0.918→0.329–0.350ms（~2.6×） |
-| 决策并行 sweep（修复回退后） | 4096 auto-serial 87.7µs；16384 W4 250.4µs（修复前 1.30×）；65536 W8 663.0µs（2.49×） |
-| 计划缓存 1024 tokens | plan 0.084–0.104→0.0024–0.0031ms |
-| 计划缓存 1M 长负载 | plan 4.943→0.0006ms；host_span 5.344→0.409ms |
-| 在线 planner 缓存 1M | plan 7.112→近 0ms；host_span 7.548→0.383ms |
-| 运行时参考校验 | 优化/缓存计划 `plan_equivalent=1`，不一致 fail-closed |
+| 场景 | 未使用 KGE-LANG 的一般实现（before） | 使用 KGE-LANG（after） | Host 加速 | E2E 加速 | 校验 |
+|---|---|---:|---:|---:|---|
+| MoE 1024 tokens（4 experts，111 关系） | PyTorch eager per-expert loop：Host 0.513 ms / E2E 4.968 ms | KGE `relation_exec --planner decision --prepared`：0.396 / 5.145 ms | 1.29× | 0.97× | 1024/1024 vs 5120/5120 通过 |
+| 共享权重 MoE 1024 tokens | PyTorch eager per-expert loop（共享权重）：0.513 / 4.997 ms | KGE decision（权重合并）：0.264 / 6.265 ms | 1.94× | 0.80× | 1024/1024 vs 5120/5120 通过 |
+| MoE 1M tokens（2048 关系） | PyTorch eager per-expert loop：0.567 / 1891.031 ms | KGE parallel + prepared：316.129 / 2100.700 ms | 0.00× | 0.90× | 1048576/1048576 vs 2097152/2097152 通过 |
+| 多塔 1M tokens（3 towers，6144 关系） | PyTorch eager per-tower loop：0.454 / 1877.449 ms | KGE parallel + prepared：317.757 / 2065.960 ms | 0.00× | 0.91× | 1048576/1048576 vs 2097152/2097152 通过 |
+| 约束 Beam（256 branches，OneRec SID Trie） | PyTorch batched lm_head + Python trie traversal：0.245 / 4.815 ms | KGE beam runner：25.278 / 26.463 ms | 0.01× | 0.18× | 705536/705536 vs 705536/705536 通过 |
+| KV identical，sum（512×topk 256，131072×64） | torch_npu per-relation `index_select` + `sum`：32.860 / 33.144 ms | KGE KV auto + prepared：0.608 / 1.589 ms | **54.03×** | **20.86×** | 512/512 vs 512/512 通过 |
+| KV disjoint，sum | torch_npu per-relation `index_select` + `sum`：32.737 / 33.138 ms | KGE KV auto + prepared：1.234 / 2.225 ms | **26.52×** | **14.89×** | 512/512 vs 512/512 通过 |
+| KV identical，max | torch_npu per-relation `index_select` + `amax`：32.660 / 33.112 ms | KGE KV auto + prepared：0.592 / 0.823 ms | **55.21×** | **40.21×** | 512/512 vs 512/512 通过 |
 
-## KV 设备执行与预绑定
+KGE 的 `prepare_ms` 独立于稳态指标：短 MoE 0.885ms、共享权重 MoE 1.533ms、长 MoE 214.860ms、多塔 274.476ms、KV identical sum 1.023ms、KV disjoint sum 20.335ms。
 
-| 指标 | 结果 |
-|---|---|
-| KV 决策并行（512×256 相同 TiledUnion） | W1→W8 642.8→265.0µs（2.43×）；不相交回退 direct |
-| KV 相同索引 shared vs direct | shared launch 3.0 vs direct 6.2ms；E2E 5.2 vs 9.0ms |
-| KV prepared binding direct | E2E 22.47→8.71ms（2.58×） |
-| KV prepared binding tiled | E2E 6.21→5.39ms（~15%） |
-| KV prepared binding shared | E2E 5.47→5.13ms（~6%） |
-| Guard 失效 | 显式重建，校验/checksum 不变 |
+## 直接对比的结论
 
-## MoE 预绑定
+1. **KV 收益最大且稳定**：用 KGE 规划/共享/预绑定替换逐关系 Python `index_select + reduce` 循环后，Host 提升 26–55×，E2E 提升 15–40×。
+2. **短 MoE Host 更快但 E2E 基本持平**：Host 提交快 1.3–1.9×；设备计算约 4ms 主导 E2E。共享权重合并降低了 Host 工作，但当前单组大矩阵调度 E2E 慢约 20%。
+3. **大 MoE / 多塔当前 Host CPU 侧反而退化**：PyTorch 异步提交只需 0.45–0.57ms，而当前 KGE Host 路径花约 316–318ms 做 Host 行打包（`pack_ms`），E2E 慢约 9–10%。这是当前实现的真实瓶颈，不应再宣称 1M 场景 Host 全面领先。
+4. **Beam 当前因 dense mask 规划退化**：PyTorch 批量 lm_head + Python 稀疏 Trie 遍历 E2E 为 4.8ms；KGE beam runner 的 `plan_one` 对每个 branch 扫描全词表构造 dense mask/checksum（Host 约 25ms），导致 E2E 慢约 5.5×。需要改成稀疏 allowed-token 规划。
+5. **旧内部 grouped/bucketed 与 CANN GE 结果**保留为消融/参考，不能替代一般用户前后对比。
 
-| 负载 | 模式 | binding_groups | `host_pre_npu_ms` | 校验 |
-|---|---|---:|---:|---|
-| 短负载（1024 tokens） | regular | 0 | 2.289 | 10240/10240，checksum 稳定 |
-| 短负载（1024 tokens） | prepared | 4 | 2.183 | 同上 |
-| 短负载 decision | prepared | 4 | 2.353 | 10240/10240，checksum 稳定 |
-| 1M 长负载 | regular | 0 | 963.725 | 3145728/3145728，checksum 稳定 |
-| 1M 长负载 | prepared | 4 | **940.706** | 同上 |
-| 短负载 `--row-limit 1` | regular | 0 | 2.226 | 5120/5120，checksum 稳定 |
-| 短负载 `--row-limit 1` | prepared | 1024 | **1.959** | 同上 |
+## 既有模型级 dense decode 基线
 
-## ResourcePlan 与正确性
+来自 `reports/consolidated_results.md` 的既有 OneRec-1.7B 测量：
 
-- 默认负载元数据 8288 bytes；预算 1MB 通过，预算 1 byte fail-closed（退出码 1）。
-- mapping verified=true，启用双向校验。
-- 所有报告负载全量 token 校验通过。
-- 单元测试（`test_relation_plan`、`test_relation_decision`）通过；已有 ASan/UBSan sweep 报告通过。
+- Python batching B8：213.5 tok/s；Python 多进程 W8：95.3 tok/s；
+- C++ batching B8：310.7 tok/s；KGE 两级变长：286.9 tok/s；
+- 同构 dense decode 明确回退 batching，不作为 KGE 关系编排优势场景。
 
-## 边界
+## 附录：内部消融 / 静态图参考
 
-- 结果适用于所述硬件/软件（`Ascend910_9362`，CANN 9.2.0）与负载；请在目标机器重新测量。
-- Host 规划优化不代表 NPU 内核执行时间收益。
-- 同构 dense decode 明确不作为关系编排优势声明。
-- 完整协议、日志与逐项数据见 `reports/` 中各报告。
+这些数字不是主表 before/after 结果：
+
+- 内部 grouped/bucketed C++ 后端基线用于隔离规划/打包机制（例如 111 关系 MoE 内部配置中 Host plan 串行 2.50ms → 并行 0.38ms；grouped/bucketed E2E 3.08/3.11ms vs KGE relation 0.97ms）；
+- 计划缓存：1M plan 4.943→0.0006ms；KV prepared direct E2E 22.47→8.71ms；
+- CANN GE 静态图参考（`reports/ge_baseline_validation.md`）：FP32 MatMulV2、输入/权重常驻、约 10.3s 加载时间不计；GE 图执行 9.253ms、Host submit 0.430ms。它是静态图 vs 动态规划参考，不是一般用户前后基线。
+
+其余历史协议与逐场景日志见 `reports/`。

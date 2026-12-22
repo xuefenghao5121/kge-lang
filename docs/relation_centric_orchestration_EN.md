@@ -1,5 +1,7 @@
 # Relation-Centric Host Orchestration — Design Overview (EN)
 
+> See `reports/en/before_after_user_baseline_validation.md` for the latest typical-user before/after comparison; internal grouped/bucketed/GE numbers here are ablations/references.
+
 ## 1. Positioning
 
 Target workload: **dynamic heterogeneous inference** (generative recommendation, sparse attention,

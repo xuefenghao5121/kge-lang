@@ -13,7 +13,24 @@
 3. **关系级决策层**：按 `(kind, stage, op, weight/view/shape)` 合并关系、识别权重共享、对稀疏 KV 做并集/去重，
    按依赖 DAG 调度并做关系/成员覆盖校验；通过 `relation_exec --planner decision` 接入主路径。
 
-## 真机验证结果（Ascend910_9362，CANN 9.2.0）
+## 一般用户前后对比（最新主表）
+
+未使用 KGE-LANG 的一般 PyTorch/torch_npu 实现（before） vs 使用 KGE-LANG（after），相同负载/dtype/全量校验（`Ascend910_9362` + CANN 9.2.0）：
+
+| 场景 | Before（Host / E2E ms） | After（Host / E2E ms） | E2E 加速 |
+|---|---|---:|---:|
+| KV identical sum（512 关系） | 32.860 / 33.144 | 0.608 / **1.589** | **20.86×** |
+| KV disjoint sum | 32.737 / 33.138 | 1.234 / **2.225** | **14.89×** |
+| KV identical max | 32.660 / 33.112 | 0.592 / **0.823** | **40.21×** |
+| MoE 1024 tokens（111 关系） | 0.513 / 4.968 | 0.396 / 5.145 | 0.97× |
+| 共享权重 MoE 1024 tokens | 0.513 / 4.997 | 0.264 / 6.265 | 0.80× |
+| MoE 1M tokens（2048 关系） | 0.567 / 1891.031 | 316.129 / 2100.700 | 0.90× |
+| 多塔 1M tokens（3 towers） | 0.454 / 1877.449 | 317.757 / 2065.960 | 0.91× |
+| 约束 Beam（256 branches） | 0.245 / 4.815 | 25.278 / 26.463 | 0.18× |
+
+结论：KV 收益稳定且显著；短 MoE Host 更快但 E2E 接近；当前大 MoE/多塔受 Host 行打包（`pack_ms`）拖累，Beam 受全词表 dense mask 规划拖累，均有明确优化方向。完整协议、原始数据与复现命令见 [reports/before_after_user_baseline_validation.md](reports/before_after_user_baseline_validation.md)；脚本 `scripts/bench_before_after_npu.py`，原始结果 `data/before_after_user_baselines/`。
+
+## 内部基线/消融与历史真机验证（Ascend910_9362，CANN 9.2.0）
 
 | 场景 | 关键 Host 侧结果 |
 |---|---|
@@ -28,7 +45,7 @@
 完整汇总与边界见 [reports/consolidated_results.md](reports/consolidated_results.md) 与
 [reports/final_supplement_validation.md](reports/final_supplement_validation.md)。
 
-## 最新关系级决策与 `relation_exec` Host 优化结果
+## 内部消融：关系级决策与 `relation_exec` Host 优化结果
 
 | 场景 | 关键 Host 侧结果 |
 |---|---|
@@ -60,6 +77,7 @@
 
 ## 设计与文档
 
+- [一般用户 before/after 验证报告](reports/before_after_user_baseline_validation.md)
 - [关系驱动执行：CPU 复现、在线 MoE 基线与真机验收](docs/relation_execution.md)。新模式按计划实际读取和回填数据；上表历史测量不代表新模式的端到端性能。
 - 设计总览与代码/报告索引：[docs/relation_centric_orchestration.md](docs/relation_centric_orchestration.md)
 - 汇总结果：[reports/consolidated_results.md](reports/consolidated_results.md)

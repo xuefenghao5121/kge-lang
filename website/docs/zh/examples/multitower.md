@@ -26,17 +26,16 @@ python3 scripts/prepare_qwen_multitower_workload.py
 
 1M×4 batch 异步流水验证脚本与协议见 `reports/multitower_async_validation.md` 与 `scripts/prepare_qwen_multitower_workload.py`。
 
-## 实测结果
+## 一般用户前后对比
 
-真实 `Ascend910_9362`（1M tokens × 4 batches，6144 关系）：
+真实 `Ascend910_9362`（1M tokens，3 towers）：
 
-| 指标 | 基线 | 关系中心 | 提升 |
-|---|---:|---:|---:|
-| Host span | 1123.5 ms | **84.6 ms** | **13.3×** |
-| E2E | ~1250–1295 ms | ~526.7 ms | ~2.37–2.46× |
-| 吞吐 | 3.35M tok/s | **7.96M tok/s** | ~2.4× |
+| 实现 | Host | E2E |
+|---|---:|---:|
+| PyTorch/torch_npu eager per-tower loop（一般用户） | 0.454 ms | 1877.449 ms |
+| KGE-LANG parallel + prepared | 317.757 ms | 2065.960 ms |
 
-收益来自并行 Host 规划与聚合打包；双缓冲提交使 Host 准备与设备执行重叠。
+KGE 当前花约 317ms 做 Host 行打包（`pack_ms`），使 E2E 比一般 PyTorch 实现慢约 9%；旧 13.3× grouped/bucketed 对比属于内部消融，不是一般用户基线。详见[实测结果](../benchmarks/results.md)。
 
 ## 双缓冲异步模型
 
