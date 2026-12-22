@@ -29,7 +29,7 @@ int main() {
   kge::moe::Group b; b.expert = 1; b.reads = {1}; b.writes = {1};
   pm.groups = {a, b};
   auto r3 = kge::moe::rewrite_execution_plan(pm);
-  auto sm = kge::moe::build_schedule(r3, 1536, 4, true, 2);
+  auto sm = kge::moe::build_schedule(r3, 1536, 4, true, 1);
   if (!sm.verified || sm.events.empty() || sm.join_events != 1) { std::cerr << "event schedule failed\n"; return 1; }
   std::cout << "PASS rewrite_verified=1 incremental_reused=1 schedule_verified=1 events="
             << sched.events.size() << " workspace_bytes=" << sched.workspace_bytes << "\n";
