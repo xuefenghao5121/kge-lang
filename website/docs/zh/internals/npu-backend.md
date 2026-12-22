@@ -51,6 +51,14 @@ bash cpp/qwen_host_orch/build_kv_runner.sh
 
 仓库中的自定义 AscendC kernel 使用 `--npu-arch=dav-2201`；最小独立示例见仓库 README 与 `cpp/minimal_npu_op/`。
 
+## Backend 契约、GE 适配与 Artifact Cache
+
+- `backend.hpp` 定义 `BackendCapabilities`、`Registry::select()` 能力/回退检查（typed reason）、带版本 key 的 `ArtifactCache`（LRU entries/bytes、snapshot/plan/config key）以及 float/BF16 differential 校验。
+- 注册 ACLNN（BF16/FP32 matmul/silu/mul/index_select/reduce）和 GE（FP32 matmul/swish/mul）能力；不支持的请求 fail-closed 或显式回退（如 GE BF16 回退 ACLNN 并给出原因）。
+- `kge_moe_runner --dump-plan PATH` 导出关系中心 `ExecutionPlan` + schedule/fingerprint（JSON 或 DOT）；`scripts/ge_backend_adapter.py` 读取计划 JSON，通过 CANN GE ES GraphBuilder/Session 执行计划分组，并按同一 reference 做全量校验。
+- `execution_schedule.hpp` 生成计划级 buffer slot 调度（`schedule_slots/peak_rows/peak_bytes/fingerprint`）与 JSON/DOT 计划导出，用于诊断与 golden fixture。
+- 详见 `reports/backend_contract_validation.md` 与 `test_backend.cpp`。
+
 ## 边界
 
 - `kge_moe_runner` 与 `kge_kv_runner` 需要真机 NPU；纯 CPU 容器无法运行 ACL 设备内核。

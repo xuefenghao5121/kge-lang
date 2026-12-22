@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""GE backend adapter for a KGE-LANG MoE ExecutionPlan dump.
+
+Consumes a relation-centric plan JSON (from `kge_moe_runner --dump-plan`) and
+executes the planned groups through CANN GE ES GraphBuilder/Session.
+
+The relation planner remains the source of truth: groups, experts and row
+membership come from the plan. GE currently executes the MoE op chain in FP32
+(MatMulV2/Swish/Mul), matching `scripts/ge_moe_baseline.py`; validation maps
+rows back to the workload reference by token id.
+"""
+import argparse
+import json
+import os
+import time
+
+import numpy as np
+import torch
+import torch_npu  # noqa: F401
+import acl
+from ge.ge_global import GeApi
+from ge.es import GraphBuilder, nn as es_nn, math as es_math
+from ge.graph import Tensor, DataType, Format, Placement
+from ge.session import Session
+
+
+def bf16_to_f32(path, shape=None):
+    arr = np.fromfile(path, dtype=np.uint16)
+    if shape is not None:
+        arr = arr.reshape(shape)
+    return torch.from_numpy(arr.astype(np.int16)).view(torch.bfloat16).float().numpy()
+
+
+def host_tensor(arr):
+    a = np.ascontiguousarray(arr, dtype=np.float32)
+    t = Tensor(data=a.reshape(-1).tolist(), data_type=DataType.DT_FLOAT, format=Format.FORMAT_ND,
+               shape=list(a.shape), placement=Placement.PLACEMENT_HOST)
+    return t.to_device()
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--workload-dir", required=True)
+    ap.add_argument("--plan-json", required=True)
+    ap.add_argument("--out-json", required=True)
+    ap.add_argument("--iters", type=int, default=5)
+    ap.add_argument("--tol", type=float, default=0.05)
+    args = ap.parse_args()
+
+    wdir = args.workload_dir
+    plan = json.load(open(args.plan_json))
+    meta_path = os.path.join(wdir, "meta.json")
+    meta = json.load(open(meta_path)) if os.path.exists(meta_path) else {}
+    route = np.fromfile(os.path.join(wdir, "route.bin"), dtype=np.int32)
+    total = int(route.size)
+    K = int(meta.get("K", 1536))
+    NE = int(meta.get("NE", 2240))
+    inp = bf16_to_f32(os.path.join(wdir, "input.bin"), (total, K))
+    groups = plan["groups"]
+    assert len(groups) > 0
+
+    # Map each token to its reference row (workload refs are packed per routed expert).
+    refs_by_token = {}
+    for e in range(int(meta.get("E", 4))):
+        ref_path = os.path.join(wdir, f"expert_{e}", "ref.bin")
+        if os.path.exists(ref_path):
+            idx = np.where(route == e)[0]
+            ref = bf16_to_f32(ref_path, (int(idx.size), K))
+            for j, tok in enumerate(idx):
+                refs_by_token[int(tok)] = ref[j]
+
+    acl.init()
+    acl.rt.set_device(0)
+    GeApi.ge_initialize({"ge.exec.deviceId": "0"})
+    b = GraphBuilder("kge_moe_ge_backend")
+    xs, ws, refs = [], [], []
+    weights = {}
+    for gi, g in enumerate(groups):
+        expert = int(g["expert"])
+        reads = g["reads"]
+        rows = len(reads)
+        assert rows == int(g["rows"]) and rows > 0
+        x = inp[np.asarray(reads, dtype=np.int64)]
+        if expert not in weights:
+            ed = os.path.join(wdir, f"expert_{expert}")
+            weights[expert] = (
+                bf16_to_f32(os.path.join(ed, "gate.bin"), (K, NE)),
+                bf16_to_f32(os.path.join(ed, "up.bin"), (K, NE)),
+                bf16_to_f32(os.path.join(ed, "down.bin"), (NE, K)),
+            )
+        wg, wu, wdown = weights[expert]
+        tx = b.create_input(gi * 4 + 0, name=f"x{gi}", data_type=DataType.DT_FLOAT, shape=[rows, K])
+        twg = b.create_input(gi * 4 + 1, name=f"wg{gi}", data_type=DataType.DT_FLOAT, shape=[K, NE])
+        twu = b.create_input(gi * 4 + 2, name=f"wu{gi}", data_type=DataType.DT_FLOAT, shape=[K, NE])
+        twd = b.create_input(gi * 4 + 3, name=f"wd{gi}", data_type=DataType.DT_FLOAT, shape=[NE, K])
+        gate = es_nn.MatMulV2(tx, twg)
+        up = es_nn.MatMulV2(tx, twu)
+        act = es_math.Mul(es_nn.Swish(gate), up)
+        y = es_nn.MatMulV2(act, twd)
+        xs.append((tx, x))
+        ws.append((twg, wg, twu, wu, twd, wdown))
+        refs.append(y)
+
+    graph = b.build_and_reset(refs)
+    sess = Session({"ge.exec.deviceId": "0"})
+    assert sess.add_graph(0, graph) == 0
+    load_t0 = time.perf_counter()
+    dev_inputs = []
+    for gi in range(len(groups)):
+        tx, x = xs[gi]
+        twg, wg, twu, wu, twd, wdown = ws[gi]
+        dev_inputs.extend([host_tensor(x), host_tensor(wg), host_tensor(wu), host_tensor(wdown)])
+    load_ms = (time.perf_counter() - load_t0) * 1e3
+
+    stream = torch.npu.Stream()
+    out = sess.run_graph_with_stream_async(0, stream.npu_stream, dev_inputs)
+    stream.synchronize()
+
+    host_samples, sync_samples, e2e_samples = [], [], []
+    for _ in range(args.iters):
+        t0 = time.perf_counter()
+        out = sess.run_graph_with_stream_async(0, stream.npu_stream, dev_inputs)
+        t1 = time.perf_counter()
+        stream.synchronize()
+        t2 = time.perf_counter()
+        host_samples.append((t1 - t0) * 1e3)
+        sync_samples.append((t2 - t1) * 1e3)
+        e2e_samples.append((t2 - t0) * 1e3)
+
+    validation_total = 0
+    validation_ok = 0
+    max_err = 0.0
+    for gi, g in enumerate(groups):
+        ov = out[gi]
+        if hasattr(ov, "to_host"):
+            try:
+                ov = ov.to_host()
+            except Exception:
+                pass
+        arr = np.asarray(ov.data if hasattr(ov, "data") else ov, dtype=np.float32)
+        arr = arr.reshape(int(g["rows"]), K)
+        for local_row, tok in enumerate(g["reads"]):
+            expected = refs_by_token.get(int(tok))
+            if expected is None:
+                continue
+            err = float(np.abs(arr[local_row] - expected).max())
+            max_err = max(max_err, err)
+            validation_total += 1
+            if err <= args.tol:
+                validation_ok += 1
+
+    result = {
+        "backend": "ge",
+        "backend_capability": "fp32_matmulv2_swish_mul",
+        "workload_dir": wdir,
+        "plan_fingerprint": plan.get("schedule", {}).get("fingerprint"),
+        "groups": len(groups),
+        "rows": sum(int(g["rows"]) for g in groups),
+        "iters": args.iters,
+        "load_ms": load_ms,
+        "host_submit_ms_median": float(np.median(host_samples)),
+        "sync_wait_ms_median": float(np.median(sync_samples)),
+        "e2e_ms_median": float(np.median(e2e_samples)),
+        "validation_total": validation_total,
+        "validation_ok": validation_ok,
+        "max_abs_err": max_err,
+        "valid": int(validation_total > 0 and validation_total == validation_ok),
+    }
+    json.dump(result, open(args.out_json, "w"), indent=2)
+    print(json.dumps(result, indent=2))
+    GeApi.ge_finalize()
+
+
+if __name__ == "__main__":
+    main()

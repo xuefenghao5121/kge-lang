@@ -78,6 +78,7 @@
 ## 设计与文档
 
 - [一般用户 before/after 验证报告](reports/before_after_user_baseline_validation.md)
+- [Backend Contract / GE 适配 / Artifact Cache / 计划调度验证](reports/backend_contract_validation.md)
 - [关系驱动执行：CPU 复现、在线 MoE 基线与真机验收](docs/relation_execution.md)。新模式按计划实际读取和回填数据；上表历史测量不代表新模式的端到端性能。
 - 设计总览与代码/报告索引：[docs/relation_centric_orchestration.md](docs/relation_centric_orchestration.md)
 - 汇总结果：[reports/consolidated_results.md](reports/consolidated_results.md)

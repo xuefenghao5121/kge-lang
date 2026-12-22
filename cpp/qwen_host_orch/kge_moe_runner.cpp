@@ -5,6 +5,8 @@
 #include "aclnn_mul.h"
 #include "parallel_plan.hpp"
 #include "relation_decision.hpp"
+#include "backend.hpp"
+#include "execution_schedule.hpp"
 #include "plan_cache.hpp"
 
 #include <algorithm>
@@ -785,11 +787,28 @@ bool reference_check_online(const WorkloadData& w, const CachedOnlinePlan& cp,
   return kge::moe::execution_plan_equivalent(ref_plan, cp.plan, &diff);
 }
 
+void write_plan_dump(const std::string& path, const kge::moe::ExecutionPlan& plan,
+                     const kge::moe::PlanSchedule& sched) {
+  if (path.empty()) return;
+  std::ofstream f(path);
+  if (!f) throw std::runtime_error("cannot open plan dump path");
+  if (path.size() >= 4 && path.compare(path.size() - 4, 4, ".dot") == 0)
+    f << kge::moe::plan_to_dot(plan, &sched);
+  else
+    f << kge::moe::plan_to_json(plan, sched) << "\n";
+}
+
+struct BackendInfo {
+  std::string name;
+  std::string reason;
+};
+
 int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
                i64 row_limit, int repeat, int iters, double tol, const std::string& json_out,
                const std::string& policy, int planner_threads, size_t min_tokens,
                bool plan_cache, ReferenceCheckMode ref_mode, bool prepared,
-               int cache_entries, size_t cache_bytes, int invalidate_binding_at) {
+               int cache_entries, size_t cache_bytes, int invalidate_binding_at,
+               const BackendInfo& backend, const std::string& dump_plan_path) {
   kge::moe::Planner planner(mode == "relation_exec", policy, planner_threads);
   const kge::moe::Limits limits{w.E, static_cast<size_t>(w.chunk_size), static_cast<size_t>(row_limit), min_tokens};
   const bool cache_enabled = plan_cache || prepared;
@@ -810,12 +829,17 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
   size_t binding_rebuilds = 0, binding_groups = 0;
   i64 binding_rebuild_ns = 0;
   i64 prepare_ns = 0;
+  bool plan_dumped = false;
+  kge::moe::PlanSchedule last_schedule;
   if (prepared) {
     const auto pt0 = now_ns();
     CachedOnlinePlan cp;
     cp.plan = planner.build(w.req_lengths, w.route, limits, cp.stats);
     const auto key = make_online_cache_key(w, mode, row_limit, w.E, w.chunk_size);
     workspace.prepare(cp.plan, w.K);
+    last_schedule = kge::moe::build_schedule(cp.plan, w.K, 2, false);
+    write_plan_dump(dump_plan_path, cp.plan, last_schedule);
+    plan_dumped = true;
     const auto bkey = make_moe_binding_key(w, cp.plan, mode, row_limit);
     moe_binding = std::make_unique<MoEDeviceBinding>(cp.plan, w, ctx);
     binding_groups = moe_binding->groups.size();
@@ -893,6 +917,11 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
       }
       plan_ns += now_ns() - start;
       relations = cp->plan.relations;
+      last_schedule = kge::moe::build_schedule(cp->plan, w.K, 2, false);
+      if (!plan_dumped && !dump_plan_path.empty()) {
+        write_plan_dump(dump_plan_path, cp->plan, last_schedule);
+        plan_dumped = true;
+      }
       if (prepared) {
         const auto bkey = make_moe_binding_key(w, cp->plan, mode, row_limit);
         if (rep >= 0 && invalidate_binding_at == it) moe_guard.invalidate();
@@ -952,6 +981,12 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
         << ",\"mapping_ms\":" << totals.mapping_ns / 1e6 << ",\"members_ms\":" << totals.members_ns / 1e6
         << ",\"host_span_ms\":" << (plan_ns + launch_ns) / 1e6
         << ",\"row_limit\":" << row_limit
+        << ",\"backend\":\"" << backend.name << "\""
+        << ",\"backend_reason\":\"" << backend.reason << "\""
+        << ",\"schedule_slots\":" << last_schedule.slots.size()
+        << ",\"schedule_peak_rows\":" << last_schedule.peak_rows
+        << ",\"schedule_peak_bytes\":" << last_schedule.peak_bytes
+        << ",\"schedule_fingerprint\":" << last_schedule.fingerprint
         << ",\"relations\":" << relations
         << ",\"useful_tokens\":" << w.total << ",\"gather_rows\":" << stats.rows
         << ",\"group_submissions\":" << stats.submissions << ",\"peak_row_bytes\":" << stats.peak_row_bytes
@@ -1177,7 +1212,8 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
                  int cache_entries, size_t cache_bytes,
                  kge::decision::KvStrategy kv_strategy, size_t kv_tile_relations,
                  size_t kv_tile_rows, size_t memory_budget_bytes, int invalidate_binding_at,
-                 size_t physical_group_rows) {
+                 size_t physical_group_rows, const BackendInfo& backend,
+                 const std::string& dump_plan_path) {
   kge::decision::Options opt;
   opt.row_limit = static_cast<size_t>(row_limit);
   opt.physical_group_rows = physical_group_rows;
@@ -1225,6 +1261,8 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
   size_t binding_rebuilds = 0, binding_groups = 0;
   i64 binding_rebuild_ns = 0;
   i64 prepare_ns = 0;
+  bool plan_dumped = false;
+  kge::moe::PlanSchedule last_schedule;
   if (prepared) {
     const auto pt0 = now_ns();
     CachedDecisionPlan cp;
@@ -1235,6 +1273,9 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
     cp.execution = to_execution_plan(cp.decision, cp.workload, w.E);
     const auto key = make_decision_cache_key(w, row_limit, opt);
     workspace.prepare(cp.execution, w.K);
+    last_schedule = kge::moe::build_schedule(cp.execution, w.K, 2, false);
+    write_plan_dump(dump_plan_path, cp.execution, last_schedule);
+    plan_dumped = true;
     const auto bkey = make_moe_binding_key(w, cp.execution, mode_label, row_limit);
     moe_binding = std::make_unique<MoEDeviceBinding>(cp.execution, w, ctx);
     binding_groups = moe_binding->groups.size();
@@ -1359,6 +1400,11 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
         explained = true;
       }
       plan_ns += now_ns() - start;
+      last_schedule = kge::moe::build_schedule(cp->execution, w.K, 2, false);
+      if (!plan_dumped && !dump_plan_path.empty()) {
+        write_plan_dump(dump_plan_path, cp->execution, last_schedule);
+        plan_dumped = true;
+      }
       if (prepared) {
         const auto bkey = make_moe_binding_key(w, cp->execution, mode_label, row_limit);
         if (rep >= 0 && invalidate_binding_at == it) moe_guard.invalidate();
@@ -1429,6 +1475,12 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
         << ",\"host_span_ms\":" << (plan_ns + launch_ns) / 1e6
         << ",\"row_limit\":" << row_limit
         << ",\"physical_group_rows\":" << opt.physical_group_rows
+        << ",\"backend\":\"" << backend.name << "\""
+        << ",\"backend_reason\":\"" << backend.reason << "\""
+        << ",\"schedule_slots\":" << last_schedule.slots.size()
+        << ",\"schedule_peak_rows\":" << last_schedule.peak_rows
+        << ",\"schedule_peak_bytes\":" << last_schedule.peak_bytes
+        << ",\"schedule_fingerprint\":" << last_schedule.fingerprint
         << ",\"relations\":" << relations
         << ",\"decision_groups\":" << groups
         << ",\"useful_tokens\":" << w.total << ",\"gather_rows\":" << stats.rows
@@ -1556,6 +1608,8 @@ int main(int argc, char** argv) {
   size_t memory_budget_bytes = 0;
   int invalidate_binding_at = -1;
   size_t physical_group_rows = 0;
+  std::string backend_flag = "auto";
+  std::string dump_plan_path;
   bool kv_flags_set = false;
   i64 validate_rows = 0, row_limit = 0, min_tokens = 0;
   std::string policy = "serial";
@@ -1606,6 +1660,8 @@ int main(int argc, char** argv) {
     else if (a == "--invalidate-binding-at") invalidate_binding_at = std::stoi(need("--invalidate-binding-at"));
     else if (a == "--physical-group-rows") physical_group_rows = std::stoull(need("--physical-group-rows"));
     else if (a == "--cost-shared-group-rows") cost_model.shared_group_rows = std::stoull(need("--cost-shared-group-rows"));
+    else if (a == "--backend") backend_flag = need("--backend");
+    else if (a == "--dump-plan") dump_plan_path = need("--dump-plan");
     else { std::cerr << "unknown arg " << a << "\n"; return 2; }
   }
   ReferenceCheckMode ref_mode = ReferenceCheckMode::Off;
@@ -1658,6 +1714,27 @@ int main(int argc, char** argv) {
     std::cerr << "--reference-check is supported for online/decision modes only\n";
     return 2;
   }
+  if (backend_flag != "auto" && backend_flag != "aclnn" && backend_flag != "ge") {
+    std::cerr << "--backend must be auto|aclnn|ge\n";
+    return 2;
+  }
+  kge::backend::Registry backend_registry;
+  kge::backend::Request breq;
+  breq.preferred = backend_flag == "aclnn" ? kge::backend::Kind::Aclnn : kge::backend::Kind::GE;
+  breq.op = "matmul";
+  breq.dtype = "bf16";
+  breq.needs_async = true;
+  breq.wants_graph_cache = true;
+  auto bsel = backend_registry.select(breq, kge::backend::Kind::Aclnn);
+  if (!bsel.ok || (backend_flag == "ge" && bsel.chosen != kge::backend::Kind::GE)) {
+    std::cerr << "backend capability error: " << bsel.reason << "\n";
+    return 2;
+  }
+  BackendInfo backend_info{backend_flag == "auto"
+                               ? std::string("aclnn")
+                               : std::string(kge::backend::kind_name(bsel.chosen)),
+                           backend_flag == "auto" ? bsel.reason
+                                                  : std::string(bsel.reason)};
   if (experts <= 0 || iters <= 0 || repeat <= 0 || row_limit < 0 || !std::isfinite(tol) || tol < 0 ||
       (!online && row_limit) || (online && (validate_rows || force_parallel_plan))) {
     std::cerr << "invalid arguments: --row-limit is online only; online modes require full validation "
@@ -1690,10 +1767,11 @@ int main(int argc, char** argv) {
                                       explain_json_path, decision_strategy, cost_model, prepared,
                                       cache_entries, cache_bytes, kv_strategy, kv_tile_relations,
                                       kv_tile_rows, memory_budget_bytes, invalidate_binding_at,
-                                      physical_group_rows)
+                                      physical_group_rows, backend_info, dump_plan_path)
                        : run_online(w, ctx, mode, row_limit, repeat, iters, tol, json_out, policy,
                                     planner_threads, min_tokens, plan_cache, ref_mode, prepared,
-                                    cache_entries, cache_bytes, invalidate_binding_at);
+                                    cache_entries, cache_bytes, invalidate_binding_at,
+                                    backend_info, dump_plan_path);
       cleanup(ctx);
       aclFinalize();
       return status;

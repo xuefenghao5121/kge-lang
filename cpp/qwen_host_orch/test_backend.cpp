@@ -1,0 +1,72 @@
+#include "backend.hpp"
+#include "execution_schedule.hpp"
+
+#include <cassert>
+#include <cmath>
+#include <iostream>
+#include <memory>
+#include <string>
+#include <vector>
+
+int main() {
+  using namespace kge::backend;
+  Registry reg;
+  Request r;
+  r.preferred = Kind::GE; r.op = "matmul"; r.dtype = "bf16"; r.rows = 1024;
+  auto cap = reg.select(r, Kind::Aclnn);
+  assert(cap.ok && cap.chosen == Kind::Aclnn);
+  assert(cap.reason.find("fallback_aclnn") != std::string::npos);
+  Request g; g.preferred = Kind::GE; g.op = "matmul"; g.dtype = "fp32";
+  cap = reg.select(g, Kind::Aclnn);
+  assert(cap.ok && cap.chosen == Kind::GE);
+  Request bad; bad.preferred = Kind::Aclnn; bad.op = "unknown_op"; bad.dtype = "bf16";
+  cap = reg.select(bad, Kind::GE);
+  assert(!cap.ok && cap.reason.find("no_capable_backend") != std::string::npos);
+
+  ArtifactCache<std::shared_ptr<int>> cache(true, 2, 128);
+  auto mk = [](int v) { return std::make_shared<int>(v); };
+  ArtifactKey k1; k1.plan_hash = 1; k1.route_version = 1;
+  ArtifactKey k2; k2.plan_hash = 2;
+  ArtifactKey k3; k3.plan_hash = 3;
+  std::shared_ptr<int> out;
+  cache.put(k1, mk(11), 32);
+  cache.put(k2, mk(22), 32);
+  assert(cache.get(k1, out) && *out == 11);
+  cache.put(k3, mk(33), 32);
+  assert(cache.stats().evictions == 1);
+  assert(!cache.get(k2, out));
+  assert(cache.stats().entries == 2 && cache.stats().bytes == 64);
+  assert(cache.invalidate(k1));
+  assert(cache.stats().invalidations == 1);
+  cache.put(k3, mk(333), 256);
+  assert(cache.stats().oversized == 1);
+
+  std::vector<float> a{1.f, 2.f, 3.f}, b{1.f, 2.f, 3.0001f};
+  auto d = differential_check(a.data(), b.data(), a.size(), 0.01f);
+  assert(d.ok && d.compared == 3);
+  b[2] = 9.f;
+  d = differential_check(a.data(), b.data(), a.size(), 0.01f);
+  assert(!d.ok && d.mismatches == 1);
+
+  std::vector<uint16_t> ba{0x3f80, 0x4000}, bb{0x3f80, 0x4001};
+  auto bd = differential_check(ba.data(), bb.data(), ba.size(), 0.05, true);
+  assert(bd.ok);
+
+  kge::moe::ExecutionPlan plan;
+  plan.tokens = 8; plan.relations = 2;
+  plan.groups.resize(2);
+  plan.groups[0].expert = 0; plan.groups[0].reads = {0,1,2}; plan.groups[0].writes = {0,1,2};
+  plan.groups[1].expert = 1; plan.groups[1].reads = {3,4}; plan.groups[1].writes = {3,4};
+  auto sched = kge::moe::build_schedule(plan, 16, 2, true);
+  assert(sched.slots.size() == 2);
+  assert(sched.groups.size() == 2 && sched.groups[0].rows == 3 && sched.groups[1].rows == 2);
+  assert(sched.peak_rows == 3);
+  auto sched2 = kge::moe::build_schedule(plan, 16, 2, true);
+  assert(sched.fingerprint == sched2.fingerprint);
+  auto dot = kge::moe::plan_to_dot(plan, &sched);
+  assert(dot.find("group 0") != std::string::npos && dot.find("g0 -> g1") != std::string::npos);
+  auto js = kge::moe::plan_to_json(plan, sched);
+  assert(js.find("schedule") != std::string::npos && js.find("slot") != std::string::npos);
+  std::cout << "PASS: backend capability, artifact cache, differential check, schedule, plan dump\n";
+  return 0;
+}

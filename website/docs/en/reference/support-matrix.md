@@ -20,6 +20,7 @@ description: "Supported capabilities, strategy fallbacks, and benchmark protocol
 | Runtime reference check | Supported | Supported | `--reference-check=off\|sampled\|full`, fail-closed |
 | ResourcePlan / memory budget | Supported | Fail-closed | `--memory-budget-bytes` rejects over-budget metadata |
 | ReducerContract / MappingContract | Supported | Supported | Lowering + bidirectional mapping validation |
+| Backend contract / GE adapter / artifact cache | Supported | Supported (GE FP32 plan adapter) | `backend.hpp` capability/fallback, ArtifactCache, differential check, `--backend`, `--dump-plan` |
 | Distributed halo / paged offload | Planned | Not supported | Host design direction only |
 | Autograd / VJP | Not supported | Not supported | Bidirectional MappingContract reserved |
 

@@ -1,0 +1,88 @@
+# Backend Contract, GE Adapter, Artifact Cache, and Plan Schedule Validation
+
+Measured on 2026-12-22 on real NPU `Ascend910_9362` with CANN 9.2.0.
+
+## 1. Implemented
+
+- **Backend Contract / Registry (`cpp/qwen_host_orch/backend.hpp`)**
+  - `BackendCapabilities` declares ops, dtypes, async, graph_cache, max_group_rows;
+  - `Registry::select()` selects the preferred backend by capability, falls back with typed reasons (`fallback_aclnn:unsupported dtype bf16`, `no_capable_backend:...`);
+  - registers ACLNN (matmul/silu/mul/index_select/reduce_sum/amax, bf16/fp32) and GE (matmul/swish/mul, fp32) capabilities.
+- **Artifact Cache (`backend.hpp`)**
+  - multi-entry/byte-budget LRU keyed by backend, route/weight/kv snapshots, plan/config hash, pointer/bytes, rows/cols;
+  - reports hits/misses/invalidations/evictions/oversized for backend artifacts (GE graphs, bindings, etc.).
+- **Differential Verification (`backend.hpp` + tests)**
+  - full tolerance comparison and checksums over float/BF16 outputs; mismatch fails closed.
+- **GE backend adapter (`scripts/ge_backend_adapter.py` + runner `--dump-plan`)**
+  - C++ runner dumps the relation-centric `ExecutionPlan` (groups/reads/writes + schedule/fingerprint) to JSON or DOT;
+  - adapter consumes the plan JSON as the sole grouping source, builds a CANN GE ES GraphBuilder graph (FP32 `MatMulV2`/`Swish`/`Mul`), executes it, and validates all rows against the workload reference by token mapping;
+  - relation-centric boundary preserved: GE is only an execution backend.
+- **Plan-level Schedule / Buffer Lifecycle (`cpp/qwen_host_orch/execution_schedule.hpp`)**
+  - `build_schedule()` assigns buffer slots to groups, reports peak_rows/peak_bytes/double_buffered_groups, and computes a deterministic plan fingerprint;
+  - `plan_to_json()` / `plan_to_dot()` emit execution plans/schedules for golden fixtures and debugging;
+  - MoE runner JSON emits `backend/backend_reason/schedule_slots/schedule_peak_rows/schedule_peak_bytes/schedule_fingerprint`.
+
+## 2. Unit tests
+
+```bash
+g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror \
+  cpp/qwen_host_orch/test_backend.cpp -o /tmp/kge-test-backend && /tmp/kge-test-backend
+```
+
+Output:
+
+```text
+PASS: backend capability, artifact cache, differential check, schedule, plan dump
+```
+
+Covers: GE BF16 capability fallback to ACLNN, GE FP32 selection, no-capable-backend fail, LRU entries/bytes/oversized/invalidation, float/BF16 differential mismatch detection, schedule slot/peak accounting, deterministic fingerprint, DOT/JSON emission.
+
+## 3. Real-NPU validation (short MoE, 1024 tokens, 111 relations)
+
+### Backend capability
+
+```bash
+./cpp/qwen_host_orch/kge_moe_runner \
+  --workload-dir /mnt/workspace/models/qwen_moe_workload \
+  --mode relation_exec --planner decision --prepared --repeat 1 --iters 2 \
+  --backend auto --dump-plan /tmp/moe_plan.json
+```
+
+Output:
+
+```text
+backend=aclnn
+backend_reason=fallback_aclnn:unsupported dtype bf16
+schedule_slots=4
+schedule_peak_rows=402
+schedule_peak_bytes=3145728
+schedule_fingerprint=8185461634376695654
+validation_ok=2048/2048
+```
+
+Explicit `--backend ge` on the BF16 workload fails closed according to the capability contract (no silent precision switch).
+
+### GE backend executes the relation plan
+
+```bash
+python3 scripts/ge_backend_adapter.py \
+  --workload-dir /mnt/workspace/models/qwen_moe_workload \
+  --plan-json /tmp/moe_plan.json --out-json /tmp/ge_result.json --iters 3
+```
+
+Result:
+
+```text
+backend=ge, plan_fingerprint=8185461634376695654, groups=4, rows=1024
+load_ms=10157.23 (one-time graph load)
+host_submit_ms_median=0.235, sync_wait_ms_median=7.136, e2e_ms_median=7.355
+validation_total=1024, validation_ok=1024, max_abs_err=0.009891, valid=1
+```
+
+GE uses FP32 (`MatMulV2`/`Swish`/`Mul`); plan/groups/row mapping match the BF16 ACLNN plan, output validates fully against the same reference, and graph load is reported separately from steady-state execution.
+
+## 4. Notes and boundaries
+
+- The current GE adapter is an out-of-process Python adapter consuming the C++ relation plan JSON; the plan, grouping, and row mapping come from KGE-LANG, while GE is only the executor.
+- ACLNN remains the default/auto backend for the current runner; GE BF16 support can be added by extending capabilities (currently FP32-only to avoid silent precision switching).
+- GE internal compiler/kernel optimization belongs to the GE team; we own plan lowering, backend contract, artifact cache, adapter, and differential verification.

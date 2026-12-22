@@ -52,6 +52,14 @@ bash cpp/qwen_host_orch/build_kv_runner.sh
 
 For custom AscendC kernels in the repository, use `--npu-arch=dav-2201`; see the repository README and `cpp/minimal_npu_op/` for a minimal standalone example.
 
+## Backend contract, GE adapter, and artifact cache
+
+- `backend.hpp` defines `BackendCapabilities`, `Registry::select()` capability/fallback checks with typed reasons, a versioned `ArtifactCache` (LRU entries/bytes, snapshot/plan/config key), and differential comparison for float/BF16 outputs.
+- ACLNN is registered with BF16/FP32 matmul/silu/mul/index_select/reduce; GE is registered with FP32 matmul/swish/mul. Unsupported requests fail closed or fall back explicitly (e.g., GE BF16 falls back to ACLNN with a typed reason).
+- `kge_moe_runner --dump-plan PATH` exports the relation-centric `ExecutionPlan` plus schedule/fingerprint (JSON or DOT). `scripts/ge_backend_adapter.py` consumes that plan JSON and executes the planned groups through CANN GE ES GraphBuilder/Session, validating all rows against the same reference.
+- `execution_schedule.hpp` builds plan-level buffer-slot schedules (`schedule_slots/peak_rows/peak_bytes/fingerprint`) and JSON/DOT plan dumps for diagnostics and golden fixtures.
+- See `reports/backend_contract_validation.md` and `test_backend.cpp`.
+
 ## Boundaries
 
 - `kge_moe_runner` and `kge_kv_runner` require a real NPU; CPU-only containers cannot run ACL device kernels.

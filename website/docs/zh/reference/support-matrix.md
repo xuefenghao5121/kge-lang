@@ -20,6 +20,7 @@ description: "KGE-LANG 支持能力、策略回退与基准协议。"
 | 运行时 reference check | 支持 | 支持 | `--reference-check=off\|sampled\|full`，fail-closed |
 | ResourcePlan / 内存预算 | 支持 | Fail-closed | `--memory-budget-bytes` 超限拒绝 |
 | ReducerContract / MappingContract | 支持 | 支持 | lowering + 双向映射校验 |
+| Backend 契约 / GE 适配 / Artifact Cache | 支持 | 支持（GE FP32 plan adapter） | `backend.hpp` 能力/回退、ArtifactCache、differential check、`--backend`、`--dump-plan` |
 | 分布式 halo / paged offload | 规划中 | 不支持 | 仅 Host 设计方向 |
 | Autograd / VJP | 不支持 | 不支持 | 预留双向 MappingContract |
 

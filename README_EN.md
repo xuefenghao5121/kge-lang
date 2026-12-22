@@ -84,6 +84,7 @@ Full details: [reports/en/relation_decision_validation.md](reports/en/relation_d
 ## Design & Reports
 
 - Typical-user before/after report: [reports/en/before_after_user_baseline_validation.md](reports/en/before_after_user_baseline_validation.md)
+- Backend contract / GE adapter / artifact cache / schedule report: [reports/en/backend_contract_validation.md](reports/en/backend_contract_validation.md)
 - Design overview and code/report index: [docs/relation_centric_orchestration_EN.md](docs/relation_centric_orchestration_EN.md)
 - Consolidated results: [reports/en/consolidated_results.md](reports/en/consolidated_results.md)
 - Detailed real-NPU reports (English):
