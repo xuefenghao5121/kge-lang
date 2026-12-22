@@ -102,7 +102,7 @@ GE uses FP32 (`MatMulV2`/`Swish`/`Mul`); plan/groups/row mapping match the BF16 
 |---:|---|---|---|---|
 | 1 | Backend-aware CostModel | `BackendCostModel` / `choose_backend` estimate ACLNN vs GE prepare/launch/reuse/warm-cache cost | Avoids unprofitable GE cold start/load; emits cost reason | Header + unit tests (BF16 fallback, FP32 GE selection, cost switch); runner auto still uses capability fallback first |
 | 2 | Persistent Artifact Cache | In-process LRU `ArtifactCache` wired into MoE prepared binding, KV DeviceBinding, and Beam BackendPlan (key: snapshot/plan/config/backend); `DiskArtifactCache` caches lowered backend plan | Unified artifact management across all three runners; cross-process backend plan hit | Implemented and validated on NPU: MoE entries=1/bytes=704, KV 512/512 (entries=1/bytes=160), Beam entries=1/bytes=16400; Disk hit 0→1; all validations pass |
-| 3 | BackendPlan lowering IR | `lower_backend_plan` lowers ExecutionPlan+Schedule to version=1 BackendPlan commands; JSON/DOT output | Clarifies planner→backend boundary for cache/diagnostics/adapters | Implemented; `--dump-backend-plan` produced 4 commands on NPU; unit tests pass |
+| 3 | BackendPlan lowering IR | `lower_backend_plan` lowers ExecutionPlan+Schedule to version=1 BackendPlan commands; JSON/DOT output | Clarifies planner→backend boundary for cache/diagnostics/adapters | Implemented; MoE/KV/Beam `--dump-backend-plan` validated on NPU; KV/Beam GE adapters execute BackendPlan and pass validation |
 | 4 | Buffer slot lifecycle / same-expert async | `execution_schedule.hpp` emits slots/peak; both distinct-expert and same-expert multi-group plans use `execute_with_workspace_async` with one sync | Removes per-group sync; shortens MoE/multi-tower E2E | Implemented: duplicate-expert groups allocate independent ExtraSlot (≤4 groups/expert, ≤512MB extra buffers), otherwise sync fallback; shared-weight `--reference-check full` passes (3072/3072, plan_equivalent=1) |
 | 5 | Plan-level multi-stream/event scheduling | `execution_schedule.hpp` assigns group→stream; runner `--execution-streams N` creates aux streams, submits per group stream, and joins all streams | Enables plan-level multi-stream submission and safe join; foundation for event dependencies/overlap | Implemented stream assignment/join (default 1, opt-in multi-stream); short MoE/shared 2-stream full reference-check passes (5120/5120); event dependencies for reused slots pending |
 | 6 | Unified KV/Beam backend contract | Extend capability/backend plan/dump/artifact cache/budget to KV and Beam | Backend pluggability across all scenarios | Implemented KV/Beam `--backend auto|aclnn|ge`, `--dump-backend-plan`, `--artifact-cache-dir`, `--backend-budget-bytes`; KV/Beam capability falls back for GE (KV unsupported op reduce_sum, Beam unsupported dtype bf16); KV/Beam GE execution adapter pending |
@@ -146,3 +146,13 @@ GE uses FP32 (`MatMulV2`/`Swish`/`Mul`); plan/groups/row mapping match the BF16 
 | KV identical max | 31.970 (31.864) | 0.652 | 0.640 (0.598) | 49.92× | 1.018× | 512/512 |
 
 - `backend_cost_ns=205000` in MoE/KV/Beam auto; reasons `aclnn_only_capable:unsupported dtype bf16` / `unsupported op reduce_sum`; full regression validations pass; variation within session noise.
+
+
+## 9. KV/Beam GE Execution Adapter Validation
+
+- KV adapter (`scripts/ge_kv_adapter.py`) consumes KV `--backend-plan` and builds FP32 `Gather + ReduceSum/ReduceMax` GE graphs:
+  - identical sum: 64/64 validated, max_abs_err 1.43e-6, e2e 0.242 ms (64 relations/topk32/kv4096 quick config);
+  - disjoint max: 64/64 validated, max_abs_err 4.77e-7, e2e 0.260 ms;
+- Beam adapter (`scripts/ge_beam_adapter.py`) consumes the 256-command Beam BackendPlan and builds FP32 `MatMulV2`:
+  - validation 705536/705536, bad=0, max_abs_err 0.002437; e2e 107.854 ms; graph load 84.377 s (large FP32 weight compilation, reported separately);
+- Validation shows KV/Beam BackendPlans can execute through GE adapters with full validation; adapters are out-of-process Python bridges and their performance is not claimed as ACLNN main-path gain.

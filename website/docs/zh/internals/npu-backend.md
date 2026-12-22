@@ -68,7 +68,7 @@ bash cpp/qwen_host_orch/build_kv_runner.sh
 | BackendPlan IR | `lower_backend_plan`、JSON/DOT、`--dump-backend-plan` | 明确 planner→backend 边界 | 已实现 |
 | Buffer slot / 异步 | schedule slot；distinct-expert 与同 expert 多组均异步单次 sync；重复 expert 分配 ExtraSlot（≤4/专家、≤512MB，超限回退同步） | 去掉每 group sync | 已实现；共享权重 full reference check 3072/3072 通过 |
 | 多 stream/event | schedule 分配 group→stream；`--execution-streams N` 创建 aux stream 并统一 join | 更多 Host/Device 重叠基础 | 已实现 stream 分配/join；reused-slot event 依赖待扩展 |
-| KV/Beam 统一 contract | KV/Beam 接入 capability/backend plan/dump/artifact cache/budget；GE capability 显式回退 | 全场景后端可插拔 | 已实现 contract；KV/Beam GE 执行 adapter 待扩展 |
+| KV/Beam 统一 contract | KV/Beam 接入 capability/backend plan/dump/artifact cache/budget；新增 GE KV/Beam 执行 adapter | 全场景后端可插拔 | 已实现 contract + GE KV/Beam adapter（校验通过） |
 | Shape 特化缓存 | fingerprint 缓存 lowered backend plan 与 GE AIR graph | 避免重复图构建/特化 | 已实现 AIR graph cache（hit 0→1，build 43→34ms）；session 编译/加载持久缓存待做（load 仍约 10s） |
 | Artifact 预算 | metadata+artifact 超限 fail-closed | 后端内存可控 | `--backend-budget-bytes` 已验证 |
 | 诊断/golden | plan/backend JSON/DOT/fingerprint 测试 | 回归/调试可见性 | 已实现 |

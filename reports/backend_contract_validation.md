@@ -102,7 +102,7 @@ GE 图使用 FP32（MatMulV2/Swish/Mul），与 BF16 ACLNN 保持计划/分组/�
 |---:|---|---|---|---|
 | 1 | Backend-aware CostModel | `BackendCostModel`/`choose_backend` 按 prepare/launch/reuse/warm-cache 估算 ACLNN vs GE 成本 | 避免不划算的 GE 冷启动；输出可归因 reason/cost | 已接入 MoE/KV/Beam `--backend auto`：输出 `backend_cost_ns` + capability reason（BF16 GE/不支持 op 显式回退 ACLNN）；单测通过；全量回归通过 |
 | 2 | 持久化 Artifact Cache | 进程内 LRU `ArtifactCache` 接入 MoE prepared binding、KV DeviceBinding、Beam BackendPlan（key 含 snapshot/plan/config/backend）；`DiskArtifactCache` 缓存 lowered backend plan | 三类场景 artifact 统一管理；跨进程 backend plan 可命中 | 已实现并真机验证：MoE entries=1/bytes=704、KV 512/512（entries=1/bytes=160）、Beam entries=1/bytes=16400；Disk cache hit 0→1；全部校验通过 |
-| 3 | BackendPlan lowering IR | `lower_backend_plan` 将 ExecutionPlan+Schedule lower 为 version=1 BackendPlan commands；输出 JSON/DOT | 明确 planner→backend 边界，便于缓存/诊断/后端接入 | 已实现；`--dump-backend-plan` 真机 4 commands，单测通过 |
+| 3 | BackendPlan lowering IR | `lower_backend_plan` 将 ExecutionPlan+Schedule lower 为 version=1 BackendPlan commands；输出 JSON/DOT | 明确 planner→backend 边界，便于缓存/诊断/后端接入 | 已实现；MoE/KV/Beam `--dump-backend-plan` 真机验证；KV/Beam GE adapter 已执行 BackendPlan 并通过校验 |
 | 4 | Buffer slot lifecycle / 同 expert 异步 | `execution_schedule.hpp` 生成 slot/peak；distinct-expert 与同 expert 多物理组均走 `execute_with_workspace_async`，单次 sync | 去除每 group sync，缩短 MoE/多塔 E2E | 已实现：重复 expert group 自动分配独立 ExtraSlot（每 expert≤4 组、额外 buffer≤512MB），否则回退同步；共享权重负载 `--reference-check full` 通过（3072/3072，plan_equivalent=1） |
 | 5 | 计划级多 stream/event 调度 | `execution_schedule.hpp` 分配 group→stream；runner `--execution-streams N` 创建 aux stream、按 group stream 提交并统一 join 所有 stream | 提供按计划多 stream 提交与安全 join；为后续 event 依赖/重叠打基础 | 已实现 stream 分配/join（默认 1，opt-in 多 stream）；短 MoE/shared 2-stream 真机 full reference-check 通过（5120/5120）；事件依赖复用 slot 仍待扩展 |
 | 6 | KV/Beam 统一 backend contract | 将 capability/backend plan/dump/artifact cache/budget 扩展到 KV 与 Beam | 后端可插拔范围从 MoE 扩展到全场景 | 已实现 KV/Beam `--backend auto|aclnn|ge`、`--dump-backend-plan`、`--artifact-cache-dir`、`--backend-budget-bytes`；KV/Beam capability 对 GE 显式回退（KV unsupported op reduce_sum、Beam unsupported dtype bf16）；KV/Beam GE 执行 adapter 待扩展 |
@@ -131,3 +131,13 @@ GE 图使用 FP32（MatMulV2/Swish/Mul），与 BF16 ACLNN 保持计划/分组/�
 
 - KV `artifact_cache_enabled=1`、`entries=1`、`bytes=160`；Beam `artifact_cache_enabled=1`、`entries=1`、`bytes=16400`；MoE 仍为 `entries=1/bytes=704`；
 - 性能变化在会话波动范围内，无正确性回归；此前 MoE-only 覆盖缺口已补齐。
+
+
+## 9. KV/Beam GE 执行 adapter 验证
+
+- KV adapter（`scripts/ge_kv_adapter.py`）：消费 KV `--backend-plan`，构造 FP32 `Gather + ReduceSum/ReduceMax` GE 图；
+  - identical sum：验证 64/64，max_abs_err 1.43e-6，e2e 0.242ms（64 relations/topk32/kv4096 快速配置）；
+  - disjoint max：验证 64/64，max_abs_err 4.77e-7，e2e 0.260ms；
+- Beam adapter（`scripts/ge_beam_adapter.py`）：消费 Beam 256-command BackendPlan，构造 FP32 `MatMulV2`；
+  - validation 705536/705536，bad=0，max_abs_err 0.002437；e2e 107.854ms；图加载 84.377s（大 FP32 权重编译耗时，单列）；
+- 功能验证表明 KV/Beam BackendPlan 已可交给 GE adapter 执行并通过全量校验；该 adapter 为 out-of-process Python bridge，性能数值不作为 ACLNN 主路径收益声明。
