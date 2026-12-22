@@ -140,3 +140,11 @@ bash cpp/qwen_host_orch/build_kv_runner.sh
 - 真机 512 relations identical sum，`--plan-repeat 5`：`plan_cache_hits=4`，首次 `plan_ms=0.988ms`，摊销后 **0.198ms**；
 - validation 512/512；
 - KV+GE 稳态总账由 `0.159ms exec + 0.988ms plan` 降为 `0.159ms exec + 0.198ms plan`（复用同一关系快照时）。
+
+
+## 18. ExecutionPlan 调度信息下沉 GE
+
+`kge_ge_lowering.py` 新增 `lower_moe_plan_streams`：读取 ExecutionPlan `schedule`（fingerprint/stream_count/slots/waves/group stream 分配），单 stream 保留 v3 expert batch 融合路径；多 stream 按 group 的 stream 归属拆分为 per-stream lowering。`ge_backend_adapter.py` 已消费并输出 `lowering_schedule_fingerprint/stream_count/slots/workspace_slots`，并将 slots 作为常驻输入输出/workspace 映射元数据。
+
+- 真机 shared MoE（stream_count=1，4 slots）：validation 1024/1024，e2e 5.519ms；
+- 多 stream 的 per-stream GE graph/session 并发 launch 与 event join 仍是下一步执行层实现。

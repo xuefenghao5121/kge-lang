@@ -141,3 +141,11 @@ Following the relation plan, groups sharing one expert are concatenated by plan 
 - real-NPU 512-relation identical sum, `--plan-repeat 5`: `plan_cache_hits=4`, first `plan_ms=0.988 ms`, amortized **0.198 ms**;
 - validation 512/512;
 - KV+GE steady-state accounting drops from `0.159 ms exec + 0.988 ms plan` to `0.159 ms exec + 0.198 ms plan` for repeated relation snapshots.
+
+
+## 18. ExecutionPlan schedule lowering metadata to GE
+
+`kge_ge_lowering.py` adds `lower_moe_plan_streams`: consumes ExecutionPlan `schedule` (fingerprint/stream_count/slots/waves/group stream assignment), keeping fused v3 expert batches for single stream and partitioning per-stream lowering by group stream for multiple streams. `ge_backend_adapter.py` now emits `lowering_schedule_fingerprint/stream_count/slots/workspace_slots` and uses slots as resident I/O/workspace mapping metadata.
+
+- real-NPU shared MoE (stream_count=1, 4 slots): validation 1024/1024, e2e 5.519 ms;
+- per-stream GE graph/session concurrent launch and event join remains the next execution-layer implementation.

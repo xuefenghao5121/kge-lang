@@ -24,16 +24,17 @@ def lower_moe_plan(plan, K, NE):
     by_expert = {}
     ordered_groups = []
     for gi, g in enumerate(groups):
+        orig_g = int(g.get("group", gi))
         expert = int(g["expert"])
         rows = int(g["rows"])
         if rows <= 0 or rows != len(g.get("reads", [])):
-            raise ValueError(f"invalid group {gi}: rows={rows}")
+            raise ValueError(f"invalid group {orig_g}: rows={rows}")
         if expert not in by_expert:
             by_expert[expert] = {"expert": expert, "total_rows": 0, "groups": []}
         off = by_expert[expert]["total_rows"]
         by_expert[expert]["total_rows"] += rows
         g_lower = {
-            "group": gi,
+            "group": orig_g,
             "expert": expert,
             "rows": rows,
             "row_offset": off,
@@ -77,9 +78,16 @@ def lower_moe_plan(plan, K, NE):
                 {"op": "MatMulV2", "in": [f"act_e{expert}", f"wd_e{expert}"], "out": f"y_e{expert}"},
             ],
         })
+    sched = plan.get("schedule", {}) or {}
     return {
         "version": 3,
         "backend": "ge",
+        "schedule": {
+            "fingerprint": sched.get("fingerprint"),
+            "stream_count": int(sched.get("stream_count", 1)),
+            "slots": sched.get("slots", []),
+            "group_schedule": sched.get("groups", []),
+        },
         "precision": "fp32",
         "source": "kge_execution_plan",
         "K": K, "NE": NE,
@@ -222,4 +230,45 @@ def lower_beam_plan(plan, Q, H, V):
         "branches_lowered": branches,
         "reuse": {"single_graph": True, "shared_weight_input": True,
                   "branch_commands_bound": len(cmds)},
+    }
+
+
+
+def lower_moe_plan_streams(plan, K, NE):
+    sched = plan.get("schedule", {}) or {}
+    stream_count = int(sched.get("stream_count", 1))
+    if stream_count <= 1:
+        lp = lower_moe_plan(plan, K, NE)
+        lp["streams"] = [{"stream": 0, "lowering": lp, "groups": [g["group"] for g in lp["groups"]]}]
+        lp["version"] = 4
+        return lp
+    stream_by_group = {}
+    for gs in sched.get("groups", []):
+        stream_by_group[int(gs["group"])] = int(gs.get("stream", 0))
+    by_stream = {}
+    for gi, g in enumerate(plan.get("groups", [])):
+        gid = int(g.get("group", gi))
+        st = stream_by_group.get(gid, 0)
+        by_stream.setdefault(st, []).append({**g, "group": gid})
+    streams = []
+    for st in sorted(by_stream):
+        sub = {"groups": by_stream[st], "schedule": sched}
+        sl = lower_moe_plan(sub, K, NE)
+        sl["schedule"] = {
+            "fingerprint": sched.get("fingerprint"),
+            "stream_count": stream_count,
+            "slots": sched.get("slots", []),
+            "group_schedule": [x for x in sched.get("groups", [])
+                               if int(x.get("stream", 0)) == st],
+        }
+        streams.append({"stream": st, "lowering": sl,
+                        "groups": [g["group"] for g in sl["groups"]]})
+    return {
+        "version": 4, "backend": "ge", "precision": "fp32",
+        "source": "kge_execution_plan", "K": K, "NE": NE,
+        "num_groups": len(plan.get("groups", [])),
+        "stream_count": stream_count, "streams": streams,
+        "schedule": sched,
+        "reuse": {"single_graph": stream_count == 1, "multi_stream": stream_count > 1,
+                  "workspace_slots": len(sched.get("slots", []))},
     }

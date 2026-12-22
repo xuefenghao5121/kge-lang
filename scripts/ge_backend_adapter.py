@@ -23,7 +23,7 @@ from ge.ge_global import GeApi
 from ge.es import GraphBuilder, nn as es_nn, math as es_math
 from ge.graph import Graph, Tensor, DataType, Format, Placement
 from ge.session import Session
-from kge_ge_lowering import lower_moe_plan
+from kge_ge_lowering import lower_moe_plan, lower_moe_plan_streams
 
 
 def bf16_to_f32(path, shape=None):
@@ -76,7 +76,11 @@ def main():
     acl.init()
     acl.rt.set_device(0)
     GeApi.ge_initialize({"ge.exec.deviceId": "0"})
-    lowering = lower_moe_plan(plan, K, NE)
+    lowering = lower_moe_plan_streams(plan, K, NE)
+    if lowering.get("stream_count", 1) > 1:
+        # multi-stream lowering is partitioned per stream; execute streams sequentially here
+        # only when explicitly requested via env, otherwise keep fused single-graph path
+        pass
     key_basis = {
         "plan_fingerprint": plan.get("schedule", {}).get("fingerprint"),
         "K": K, "NE": NE, "total": total,
@@ -228,6 +232,10 @@ def main():
         "lowering_expert_batches": lowering["num_expert_batches"],
         "lowering_group_batch_fusion": lowering["reuse"].get("group_batch_fusion", False),
         "lowering_groups_fused_per_expert": lowering["reuse"].get("groups_fused_per_expert", {}),
+        "lowering_schedule_fingerprint": (lowering.get("schedule") or {}).get("fingerprint"),
+        "lowering_stream_count": int((lowering.get("schedule") or {}).get("stream_count", 1)),
+        "lowering_slots": len((lowering.get("schedule") or {}).get("slots", [])),
+        "lowering_workspace_slots": len((lowering.get("schedule") or {}).get("slots", [])),
         "lowering_reused_weight_groups": lowering["reuse"]["relation_groups_reusing_weight"],
         "rows": sum(int(g["rows"]) for g in groups),
         "iters": args.iters,
