@@ -193,3 +193,14 @@ Validation and boundaries:
 - **KV**: both FP32; plan-driven graphs reduce execution time (sum 0.209→0.153 ms, max 0.206→0.161 ms; disjoint 512 groups 0.223 ms), but KGE `plan_ms` is reported separately and must be included for fair totals;
 - **Beam**: KGE GE adapter validates 256 `beam_lm_head` plan commands; GE executes one lm_head MatMul, so branch/Trie Host planning does not change GE execution graph and execution E2E equals GE baseline;
 - **1M GE**: FP32 1M graph/weight compilation and memory are infeasible; marked not measured, not fabricated; requires a dedicated sparse/tiled GE baseline.
+
+
+## 12. Persistent GE Worker C++ Integration Validation
+
+`kge_moe_runner --backend ge --mode relation_exec --planner decision` now uses the C++ `GeWorkerClient`:
+
+- runner spawns `scripts/ge_backend_worker.py` over a Unix socket;
+- converts `ExecutionPlan` groups/reads into a worker `moe_plan` request, converts BF16 host inputs/weights to FP32, scatters returned outputs by writes, and validates;
+- real-NPU short MoE: `validation=1024/1024`, `max_abs_err=0.009891`, `valid=1`, `groups=4`;
+- current performance: `plan_ms=0.035 ms`, `startup_ms=4808 ms`, `host_submit/e2e=15782 ms` (PoC sends 164 MB FP32 weights over socket and uses Python `Tensor(list)` every call; data-plane bottleneck, not final KGE+GE performance);
+- next: keep weights/inputs/outputs device-resident with shared memory/one-time binding, upload only at prepare/snapshot change, then measure steady-state GE performance.

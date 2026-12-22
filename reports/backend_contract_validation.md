@@ -178,3 +178,14 @@ GE 图使用 FP32（MatMulV2/Swish/Mul），与 BF16 ACLNN 保持计划/分组/�
 - **KV**：GE 均为 FP32，plan-driven 图显著降低执行时间（sum 0.209→0.153ms，max 0.206→0.161ms；disjoint 512 组 0.223ms），但 KGE plan_ms 单列，不能只看执行时间；
 - **Beam**：KGE GE adapter 已校验 plan commands（256 个 `beam_lm_head`），但 GE 执行是单个 lm_head MatMul，branch/Trie Host 规划不改变 GE 执行图，故执行 E2E 与 GE 基线相同；
 - **1M GE**：FP32 1M 图/权重编译与内存不可行，明确标记未测，不用伪造数字；需要专用稀疏/分块 GE 基线。
+
+
+## 12. Persistent GE Worker C++ 接入验证
+
+`kge_moe_runner --backend ge --mode relation_exec --planner decision` 已接入 C++ `GeWorkerClient`：
+
+- runner 自动启动 `scripts/ge_backend_worker.py`（Unix socket）；
+- 将 `ExecutionPlan` groups/reads 转为 worker `moe_plan` 请求，BF16 host 输入/权重转 FP32，返回 group 输出并按 writes 回填校验；
+- 真机 short MoE 验证：`validation=1024/1024`，`max_abs_err=0.009891`，`valid=1`，`groups=4`；
+- 当前性能：`plan_ms=0.035ms`、`startup_ms=4808ms`、`host_submit/e2e=15782ms`（每次请求经 socket 发送 164MB FP32 权重并由 Python `Tensor(list)` 构造，属于 PoC 数据面瓶颈；不是 KGE+GE 最终性能）；
+- 下一步必须把权重/输入/输出改为常驻 device tensor + 共享内存/一次性绑定，只在 prepare/快照变化时上传，再测稳态 GE 性能。
