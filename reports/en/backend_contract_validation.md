@@ -171,3 +171,19 @@ Caveats:
 - MoE/Beam GE adapters use FP32 for the compilable `MatMulV2` path while ACLNN main path is BF16; not a strict same-precision A/B.
 - KV GE adapter and ACLNN are both FP32, but GE executes a batched direct gather graph while ACLNN uses its shared/tiled/direct relation plan; measurements also span separate processes/sessions.
 - Current C++ BackendCostModel/Registry still selects ACLNN for BF16/unsupported ops; GE KV/Beam adapters need capability/lowering integration before runner `--backend ge` can select them directly.
+
+
+## 11. 2×2 Backend Comparison Matrix (ACLNN/GE × without/with KGE)
+
+| Scenario | ACLNN baseline (no KGE) | GE baseline (no KGE) | KGE-LANG + ACLNN | KGE-LANG + GE |
+|---|---:|---:|---:|---:|
+| Short MoE 1024 (111 relations) | 2.516 ms (Host 0.493, BF16) | 7.694 ms (host submit 0.430, load 10.09 s, FP32) | **1.214 ms** (Host 0.408, BF16) | 7.355 ms (host submit 0.235, load 10.157 s, FP32) |
+| KV identical sum (512/topk256/kv131072/width64) | 33.397 ms (Host 33.287, FP32) | 0.209 ms (host submit 0.152, load 2.073 s, FP32) | **1.043 ms** (Host 0.618, FP32) | 0.209 ms (adapter currently not plan-reordered; equals GE baseline) |
+| Constrained Beam (256 branches) | 2.594 ms (Host 0.257, BF16) | 107.854 ms (host submit 107.806, load 84.377 s, FP32) | **2.674 ms** (Host 0.200, BF16) | 107.854 ms (adapter currently not branch/plan-reordered; equals GE baseline) |
+
+Caveats:
+- ACLNN baseline is our bench harness's typical torch_npu/ACLNN user path (not a pure C++ raw-ACLNN wrapper);
+- MoE/Beam ACLNN uses BF16 while GE uses FP32 (`MatMulV2` path), so cross-backend results are not strict same-precision A/B; within-backend “no KGE → KGE” isolates orchestration effects;
+- GE graph load is reported separately from steady-state E2E; GE adapter is out-of-process Python;
+- KV/Beam KGE+GE adapters currently validate BackendPlan/capability and outputs but do not yet reorder execution by plan groups/members/inverse/branch mapping, so they equal the GE baseline; MoE GE adapter builds graphs from plan groups;
+- All validations pass: MoE 1024/1024 (GE) and 5120/5120 (ACLNN); KV 512/512; Beam 705536/705536.

@@ -156,3 +156,19 @@ GE 图使用 FP32（MatMulV2/Swish/Mul），与 BF16 ACLNN 保持计划/分组/�
 - MoE/Beam 的 GE adapter 使用 FP32 以匹配可编译的 `MatMulV2` 路径，ACLNN 主路径为 BF16，**不是同精度严格 A/B**；
 - KV GE adapter 与 ACLNN 均 FP32，但 GE adapter 当前图执行方式为批量直接 gather，ACLNN 为 shared/tiled/direct 关系决策路径，且跨进程/会话测量；
 - 当前 C++ `BackendCostModel`/Registry 对 BF16/不支持 op 仍选择 ACLNN；GE KV/Beam adapter 仍需 capability/lowering 接入后才能由 runner 内 `--backend ge` 直接选择。
+
+
+## 11. 2×2 后端对比矩阵（ACLNN/GE × 无KGE/KGE）
+
+| 场景 | ACLNN 基线（无 KGE） | GE 基线（无 KGE） | KGE-LANG + ACLNN | KGE-LANG + GE |
+|---|---:|---:|---:|---:|
+| 短 MoE 1024（111 关系） | 2.516 ms（Host 0.493，BF16） | 7.694 ms（Host submit 0.430，load 10.09s，FP32） | **1.214 ms**（Host 0.408，BF16） | 7.355 ms（host submit 0.235，load 10.157s，FP32） |
+| KV identical sum（512/topk256/kv131072/width64） | 33.397 ms（Host 33.287，FP32） | 0.209 ms（host submit 0.152，load 2.073s，FP32） | **1.043 ms**（Host 0.618，FP32） | 0.209 ms（adapter 当前未按 plan 重排，等同 GE 基线） |
+| 约束 Beam（256 分支） | 2.594 ms（Host 0.257，BF16） | 107.854 ms（host submit 107.806，load 84.377s，FP32） | **2.674 ms**（Host 0.200，BF16） | 107.854 ms（adapter 当前未按 branch/plan 重排，等同 GE 基线） |
+
+口径说明：
+- 当前 ACLNN 基线是 bench harness 的典型 torch_npu/ACLNN 用户路径（不是纯 C++ 裸 ACLNN wrapper）；
+- MoE/Beam 的 ACLNN 为 BF16，GE 为 FP32（`MatMulV2` 可编译路径），跨后端不是同精度严格 A/B；同一后端内可看“无 KGE → KGE”的编排变化；
+- GE 图 load 单列，不混入稳态 E2E；GE 为 out-of-process Python adapter；
+- KV/Beam 的 KGE+GE adapter 当前只验证了 BackendPlan/capability 与输出校验，执行图未按 plan groups/members/inverse/branch mapping 重排，因此与 GE 基线相同；MoE GE adapter 已按 plan groups 构建图；
+- 所有输出校验通过：MoE 1024/1024（GE）与 5120/5120（ACLNN）；KV 512/512；Beam 705536/705536。
