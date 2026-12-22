@@ -177,18 +177,19 @@ Caveats:
 
 | Scenario | ACLNN baseline (no KGE) | GE baseline (no KGE) | KGE-LANG + ACLNN | KGE-LANG + GE |
 |---|---:|---:|---:|---:|
-| Short MoE 1024 | 2.516 ms (Host 0.493, BF16) | 7.694 ms (submit 0.430, load 10.09 s, FP32) | **1.214 ms** (BF16) | 7.355 ms (submit 0.235, load 10.157 s, FP32) |
-| Shared-weight MoE | 2.488 ms (BF16) | 9.487 ms (submit 2.248, load 10.233 s, FP32) | **1.171 ms** (BF16) | 9.487 ms (adapter not plan-reordered; equals baseline) |
-| Shared-weight multi-tower | 2.449 ms (BF16) | 9.445 ms (submit 2.233, load 10.035 s, FP32) | **1.099 ms** (BF16) | 9.445 ms (equals baseline) |
-| MoE 1M | 1932.134 ms (BF16) | Not measured: FP32 1M graph/weight compile/memory infeasible | **1622.475 ms** (BF16) | Not measured |
-| Multi-tower 1M | 1947.996 ms (BF16) | Not measured: same | **1662.776 ms** (BF16) | Not measured |
-| Constrained Beam (256 branches) | 2.594 ms (BF16) | 107.854 ms (submit 107.806, load 84.377 s, FP32) | **2.674 ms** (BF16) | 107.854 ms (not branch-plan reordered) |
-| KV identical sum | 33.397 ms (FP32) | 0.209 ms (direct batched Gather+Reduce, FP32) | **1.043 ms** (FP32) | 0.153 ms exec + 0.988 ms KGE plan (plan-driven shared union, 1 group, FP32) |
-| KV disjoint sum | 32.703 ms (FP32) | 0.206 ms (direct batched Gather+Reduce, FP32) | **1.746 ms** (FP32) | 0.223 ms exec + 1.400 ms KGE plan (plan-driven 512 groups, FP32) |
-| KV identical max | 31.970 ms (FP32) | 0.206 ms (direct batched Gather+Reduce, FP32) | **0.640 ms** (FP32) | Pending plan-driven max (adapter supports ReduceMax; full matrix run pending) |
+| Short MoE 1024 | 2.516 ms (BF16) | 7.694 ms (FP32, load 10.09 s) | **1.214 ms** (BF16) | 7.355 ms exec + KGE plan (FP32, load 10.157 s) |
+| Shared-weight MoE | 2.488 ms (BF16) | 7.619 ms (FP32, load 10.062 s) | **1.171 ms** (BF16) | 9.487 ms exec + KGE plan (FP32, load 10.233 s; physical tile 256 slower than GE baseline) |
+| Shared-weight multi-tower | 2.449 ms (BF16) | 7.612 ms (FP32, load 10.159 s) | **1.099 ms** (BF16) | 9.445 ms exec + KGE plan (FP32, load 10.035 s; slower than GE baseline) |
+| MoE 1M | 1932.134 ms (BF16) | Not measured (FP32 large graph/memory infeasible) | **1622.475 ms** (BF16) | Not measured |
+| Multi-tower 1M | 1947.996 ms (BF16) | Not measured (same boundary) | **1662.776 ms** (BF16) | Not measured |
+| Constrained Beam (256 branches) | 2.594 ms (BF16) | 107.854 ms (FP32, load 84.377 s) | **2.674 ms** (BF16) | 107.854 ms (plan_driven validated; GE single MatMul unaffected by branch/Trie plan reordering) |
+| KV identical sum | 33.397 ms (FP32) | 0.209 ms (direct batched) | **1.043 ms** (FP32) | 0.153 ms exec + 0.988 ms plan (shared union 1 group) |
+| KV disjoint sum | 32.703 ms (FP32) | 0.206 ms (direct batched) | **1.746 ms** (FP32) | 0.223 ms exec + 1.400 ms plan (512 groups) |
+| KV identical max | 31.970 ms (FP32) | 0.206 ms (direct batched) | **0.640 ms** (FP32) | 0.161 ms exec + 0.975 ms plan (shared union 1 group) |
 
-Validation and caveats:
-- New GE validations pass: shared MoE 1024/1024 (maxerr 0.01317), shared multi-tower 1024/1024, KV disjoint sum 512/512 (maxerr 1.53e-5), KV max 512/512 (maxerr 4.77e-7);
-- ACLNN baseline is torch_npu/ACLNN user path; MoE/Beam ACLNN BF16 vs GE FP32 are not strict same-precision A/B; GE load is separate; GE is out-of-process adapter;
-- GE baseline for MoE 1M/multi-tower 1M is infeasible with current FP32 graph/weight compilation and memory; needs dedicated sparse/tiled GE baseline and is not fabricated;
-- KV KGE+GE adapter now builds graphs from `--dump-kv-plan` groups/kv_rows/members: identical sum shared union 1 group, disjoint sum 512 groups, both 512/512 validated (max_err 5.7e-6/1.5e-5); matrix lists both execution E2E and KGE plan_ms; KV max and Beam plan-driven still pending. Independent GE baselines for shared MoE/multi-tower are still missing (current numbers are not a strict KGE+GE gain claim).
+Validation and boundaries:
+- All GE validations pass: shared MoE 1024/1024 (maxerr 0.01317), shared multi-tower 1024/1024, short MoE 1024/1024, KV sum/disjoint/max 512/512, Beam 705536/705536;
+- **MoE/Beam**: ACLNN BF16 vs GE FP32, not strict same-precision A/B; KGE+GE on shared-weight scenarios is slower than the independent GE baseline (7.62→9.49 ms) due physical tile/graph structure differences; recorded honestly;
+- **KV**: both FP32; plan-driven graphs reduce execution time (sum 0.209→0.153 ms, max 0.206→0.161 ms; disjoint 512 groups 0.223 ms), but KGE `plan_ms` is reported separately and must be included for fair totals;
+- **Beam**: KGE GE adapter validates 256 `beam_lm_head` plan commands; GE executes one lm_head MatMul, so branch/Trie Host planning does not change GE execution graph and execution E2E equals GE baseline;
+- **1M GE**: FP32 1M graph/weight compilation and memory are infeasible; marked not measured, not fabricated; requires a dedicated sparse/tiled GE baseline.

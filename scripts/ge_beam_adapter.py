@@ -34,6 +34,12 @@ def main():
     weight = load_bf16_f32(os.path.join(args.workload_dir, "weight.bin"), (H, V))
     ref = load_bf16_f32(os.path.join(args.workload_dir, "ref.bin"), (S, V))
     plan = json.load(open(args.backend_plan)) if args.backend_plan else {}
+    plan_driven = False
+    if plan:
+        cmds = plan.get("commands", [])
+        if len(cmds) != Q or any(c.get("op") != "beam_lm_head" for c in cmds):
+            raise RuntimeError("beam backend plan does not match workload branches")
+        plan_driven = True
     acl.init(); acl.rt.set_device(0)
     GeApi.ge_initialize({"ge.exec.deviceId": "0"})
     b = GraphBuilder("kge_beam_ge_backend")
@@ -57,7 +63,7 @@ def main():
     got = np.asarray(ov.data if hasattr(ov, "data") else ov, dtype=np.float32).reshape(Q, V)
     err = np.abs(got[:S] - ref); maxerr = float(err.max()); bad = int((err > 0.05).sum())
     res = {"backend": "ge", "backend_capability": "fp32_matmulv2", "plan_fingerprint": plan.get("plan_fingerprint"),
-           "commands": len(plan.get("commands", [])), "branches": Q, "load_ms": load_ms,
+           "commands": len(plan.get("commands", [])), "plan_driven": int(plan_driven), "branches": Q, "load_ms": load_ms,
            "host_submit_ms_median": float(np.median(hs)), "sync_wait_ms_median": float(np.median(ss)),
            "e2e_ms_median": float(np.median(es)), "validation_total": S*V, "validation_ok": S*V-bad,
            "max_abs_err": maxerr, "bad": bad, "valid": int(bad == 0)}
