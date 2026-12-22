@@ -511,6 +511,16 @@ sample_relations            = 64
 
 注意：ResourcePlan 与 mapping 的详细统计默认只在 `collect_diagnostics` 或设置预算时计算，避免增加默认热路径开销。
 
+性能回归修复与复测：初版 `finalize_resources` 在 Dense 路径也会遍历全部关系查找 KV reducer，导致 16384/65536 并行决策变慢；修复为仅在 `kv_relations > 0` 时扫描。修复后 NPU sweep：
+
+| 关系数 | W1 | W2 | W4 | W8 | 自动策略 |
+|---:|---:|---:|---:|---:|---|
+| 4096 | 87.7 | 86.8 | 87.9 | 88.5 | auto_serial_cost |
+| 16384 | 391.3 | 296.2 | **250.4** | 261.5 | auto_parallel_cost |
+| 65536 | 1619.1 | 996.5 | 743.2 | **663.0** | auto_parallel_cost |
+
+相对 TIGA 前（831aae3）：16384 W4 325.2→250.4us（约 1.30×），65536 W8 1653.5→663.0us（约 2.49×）；4096 自动回退串行无回退。
+
 ## 6. 回归与测试
 
 - `test_relation_plan`：mapping、corruption、CPU expert outputs 通过；

@@ -528,6 +528,16 @@ The remaining TIGA-style semantics/diagnostics are now covered:
 
 Note: detailed ResourcePlan/mapping statistics are computed only with diagnostics or budget enabled to avoid default hot-path overhead.
 
+Performance regression fix and re-test: the initial `finalize_resources` scanned all relations for the KV reducer even on Dense paths, slowing 16384/65536 parallel decisions; fixed to scan only when `kv_relations > 0`. Post-fix NPU sweep:
+
+| Relations | W1 | W2 | W4 | W8 | Auto strategy |
+|---:|---:|---:|---:|---:|---|
+| 4096 | 87.7 | 86.8 | 87.9 | 88.5 | auto_serial_cost |
+| 16384 | 391.3 | 296.2 | **250.4** | 261.5 | auto_parallel_cost |
+| 65536 | 1619.1 | 996.5 | 743.2 | **663.0** | auto_parallel_cost |
+
+Versus pre-TIGA (`831aae3`): 16384 W4 325.2→250.4 us (~1.30×), 65536 W8 1653.5→663.0 us (~2.49×); 4096 automatically falls back serial with no regression.
+
 ## 6. Regression and Tests
 
 - `test_relation_plan`: mapping, corruption, and CPU expert output checks pass;

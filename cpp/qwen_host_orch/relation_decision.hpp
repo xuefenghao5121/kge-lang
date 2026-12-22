@@ -1111,11 +1111,13 @@ inline void finalize_resources(DecisionPlan& plan, const std::vector<Relation>& 
     mc.verified = verify_mapping_contract(relations, plan, nullptr);
   plan.mapping = mc;
   bool has_kv = false;
-  for (const auto& r : relations) {
-    if (r.kind == Kind::SparseKV) {
-      plan.stats.reducer_lowering = make_reducer_contract(r.kv).lowering;
-      has_kv = true;
-      break;
+  if (plan.stats.kv_relations > 0) {
+    for (const auto& r : relations) {
+      if (r.kind == Kind::SparseKV) {
+        plan.stats.reducer_lowering = make_reducer_contract(r.kv).lowering;
+        has_kv = true;
+        break;
+      }
     }
   }
   if (!has_kv) plan.stats.reducer_lowering = "none";
