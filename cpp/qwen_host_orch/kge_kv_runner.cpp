@@ -293,6 +293,7 @@ struct OptionsArgs {
   std::string op = "sum";
   std::string binding_mode = "prepared";
   int workers = 1;
+  int plan_repeat = 1;
   size_t tile_relations = 32;
   size_t relations = 512;
   int topk = 256;
@@ -324,6 +325,7 @@ OptionsArgs parse_args(int argc, char** argv) {
     else if (k == "--op") a.op = need();
     else if (k == "--binding-mode") a.binding_mode = need();
     else if (k == "--workers") a.workers = std::stoi(need());
+    else if (k == "--plan-repeat") a.plan_repeat = std::max(1, std::stoi(need()));
     else if (k == "--tile-relations") a.tile_relations = std::stoull(need());
     else if (k == "--relations") a.relations = std::stoull(need());
     else if (k == "--topk") a.topk = std::stoi(need());
@@ -395,6 +397,18 @@ kge::cache::DeviceBindingKey make_binding_key(
 
 }  // namespace
 
+static uint64_t plan_key_fingerprint(const OptionsArgs& a) {
+  uint64_t h = 1469598103934665603ULL;
+  auto mix = [&](uint64_t v) { h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2); };
+  mix(static_cast<uint64_t>(a.relations)); mix(a.kv_len); mix(a.width);
+  mix(a.topk); mix(static_cast<uint64_t>(a.tile_relations));
+  mix(static_cast<uint64_t>(a.pattern == "disjoint" ? 2 : 1));
+  mix(static_cast<uint64_t>(a.op == "max" ? 2 : 1));
+  mix(static_cast<uint64_t>(a.strategy == "shared" ? 3 :
+      a.strategy == "direct" ? 4 : a.strategy == "tiled" ? 5 : 1));
+  return h;
+}
+
 int main(int argc, char** argv) try {
   OptionsArgs args = parse_args(argc, argv);
   const bool is_max = args.op == "max";
@@ -458,9 +472,38 @@ int main(int argc, char** argv) try {
     plan_pool = std::make_unique<kge::moe::ThreadPool>(args.workers);
     opt.pool = plan_pool.get();
   }
-  const int64_t plan_t0 = now_ns();
-  DecisionPlan plan = decide(relations, opt);
-  const int64_t plan_ns = now_ns() - plan_t0;
+  kge::cache::PlanCacheKey pkey;
+  pkey.route.tokens = args.relations; pkey.route.requests = 1; pkey.route.chunk = 1;
+  pkey.route.fingerprint = plan_key_fingerprint(args);
+  pkey.weight.experts = 0; pkey.weight.K = args.kv_len; pkey.weight.N = args.width;
+  pkey.kv.token.id = 1; pkey.kv.token.version = 1;
+  pkey.kv.storage = key.storage; pkey.kv.rows = key.rows;
+  pkey.kv.dtype = key.dtype; pkey.kv.stride = key.stride;
+  pkey.config_hash = static_cast<uint64_t>(args.workers);
+  kge::cache::PlanCache<DecisionPlan> plan_cache(true, 8, 0);
+  DecisionPlan plan;
+  int64_t plan_ns = 0;
+  size_t plan_cache_hits = 0;
+  for (int pr = 0; pr < args.plan_repeat; ++pr) {
+    if (pr == 0) {
+      const int64_t pt0 = now_ns();
+      plan = decide(relations, opt);
+      plan_ns = now_ns() - pt0;
+      plan_cache.put(pkey, DecisionPlan(plan),
+                     plan.groups.size() * sizeof(GroupDecision));
+    } else {
+      auto lk = plan_cache.get(pkey);
+      if (lk.hit) {
+        ++plan_cache_hits;
+      } else {
+        const int64_t pt0 = now_ns();
+        plan = decide(relations, opt);
+        plan_ns += now_ns() - pt0;
+        plan_cache.put(pkey, DecisionPlan(plan),
+                       plan.groups.size() * sizeof(GroupDecision));
+      }
+    }
+  }
   verify_plan(relations, plan, opt);
   if (args.backend != "auto" && args.backend != "aclnn" && args.backend != "ge")
     throw std::invalid_argument("--backend must be auto|aclnn|ge");
@@ -755,6 +798,9 @@ int main(int argc, char** argv) try {
        << ",\"read_rows\":" << read_rows
        << ",\"output_rows\":" << output_rows
        << ",\"plan_ms\":" << plan_ns / 1e6
+       << ",\"plan_cache_enabled\":1,\"plan_cache_hits\":" << plan_cache_hits
+       << ",\"plan_repeat\":" << args.plan_repeat
+       << ",\"plan_ms_amortized\":" << (plan_ns / 1e6 / args.plan_repeat)
        << ",\"h2d_kv_ms\":" << h2d_kv_ns / 1e6
        << ",\"prepare_ms\":" << prepare_ns / 1e6
        << ",\"binding_ms\":" << binding_ns / 1e6 / args.iters

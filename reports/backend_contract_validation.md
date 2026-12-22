@@ -240,3 +240,12 @@ GE 图使用 FP32（MatMulV2/Swish/Mul），与 BF16 ACLNN 保持计划/分组/�
 
 - 真机 identical sum 512 relations：首次 `kv_plan_cache_hit=0, kv_graph_cache_hit=0, graph_build=1.567ms`；二次 `hit=1/1, graph_build=0.513ms`；
 - 执行 E2E 0.159/0.162ms，validation 512/512；KGE plan 开销仍需通过 runner 侧 plan cache 摊销（下一项）。
+
+
+## 17. KV Runner 侧 KGE Plan Cache 摊销
+
+`kge_kv_runner` 接入 `kge::cache::PlanCache<DecisionPlan>`（按 relations/kv snapshot/config fingerprint 缓存），新增 `--plan-repeat N` 与输出字段 `plan_cache_enabled/plan_cache_hits/plan_repeat/plan_ms_amortized`。
+
+- 真机 512 relations identical sum，`--plan-repeat 5`：`plan_cache_hits=4`，首次 `plan_ms=0.988ms`，摊销后 **0.198ms**；
+- validation 512/512；
+- KV+GE 稳态总账由 `0.159ms exec + 0.988ms plan` 降为 `0.159ms exec + 0.198ms plan`（复用同一关系快照时）。

@@ -255,3 +255,12 @@ Following the relation plan, groups sharing one expert are concatenated by plan 
 
 - real-NPU identical sum 512 relations: first `kv_plan_cache_hit=0, kv_graph_cache_hit=0, graph_build=1.567 ms`; second `hit=1/1, graph_build=0.513 ms`;
 - execution E2E 0.159/0.162 ms, validation 512/512; KGE plan cost still needs runner-side plan cache amortization (next step).
+
+
+## 17. KV runner-side KGE Plan Cache amortization
+
+`kge_kv_runner` now wires `kge::cache::PlanCache<DecisionPlan>` keyed by relations/kv snapshot/config fingerprint, adding `--plan-repeat N` and fields `plan_cache_enabled/plan_cache_hits/plan_repeat/plan_ms_amortized`.
+
+- real-NPU 512-relation identical sum, `--plan-repeat 5`: `plan_cache_hits=4`, first `plan_ms=0.988 ms`, amortized **0.198 ms**;
+- validation 512/512;
+- KV+GE steady-state accounting drops from `0.159 ms exec + 0.988 ms plan` to `0.159 ms exec + 0.198 ms plan` for repeated relation snapshots.
