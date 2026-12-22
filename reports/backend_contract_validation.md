@@ -96,3 +96,17 @@ GE 图使用 FP32（MatMulV2/Swish/Mul），与 BF16 ACLNN 保持计划/分组/�
 - 当前 GE 适配器走 out-of-process Python adapter，输入是 C++ 关系计划导出的 JSON；计划、分组、行映射仍由 KGE-LANG 产出，GE 仅作为执行后端；
 - ACLNN 为当前 runner 的默认/自动后端；GE 的 BF16 支持可在后续通过 capability 扩展（当前明确只声明 FP32，避免静默精度切换）；
 - GE 图内部编译/kernel 优化属于 GE 团队；我们负责计划 lowering、backend contract、artifact cache、适配与差分验证。
+## 5. 技术点清单、影响与当前实现状态
+
+| # | 技术点 | 具体做法 | 影响 | 状态/验证 |
+|---:|---|---|---|---|
+| 1 | Backend-aware CostModel | `BackendCostModel`/`choose_backend` 按 prepare/launch/reuse/warm-cache 估算 ACLNN vs GE 成本 | 避免 GE 冷启动/图加载不划算时误选；输出可归因 reason | 已实现 header + 单测（BF16 能力回退、FP32 GE 选择、成本切换）；runner auto 仍优先 capability 回退 |
+| 2 | 持久化 Artifact Cache | 进程内 LRU `ArtifactCache` + `DiskArtifactCache`；runner `--artifact-cache-dir` 缓存 lowered backend plan | 避免重复 lowering/编译产物；跨进程可命中 | 已实现并真机验证：首次 hit=0、再次 hit=1，artifact=389B；LRU 单测通过 |
+| 3 | BackendPlan lowering IR | `lower_backend_plan` 将 ExecutionPlan+Schedule lower 为 version=1 BackendPlan commands；输出 JSON/DOT | 明确 planner→backend 边界，便于缓存/诊断/后端接入 | 已实现；`--dump-backend-plan` 真机 4 commands，单测通过 |
+| 4 | Buffer slot lifecycle / 同 expert 异步 | `execution_schedule.hpp` 生成 slot/peak；distinct-expert groups 走 `execute_with_workspace_async`，单次 sync | 去除每 group sync，缩短 short/long MoE、多塔 E2E | distinct-expert 已实现并真机验证；同 expert 多 slot 异步仍待做（当前自动回退同步） |
+| 5 | 计划级多 stream/event 调度 | 按 schedule 依赖与 slot 分配 stream/event，重叠下一 group pack/H2D/launch 与前一 group device 执行 | 进一步隐藏 Host 编排/搬运开销 | 规划模型已有，runner 仍单 stream 统一 sync；待实现 |
+| 6 | KV/Beam 统一 backend contract | 将 capability/plan dump/schedule/artifact/differential 扩展到 KV 与 Beam | 后端可插拔范围从 MoE 扩展到全场景 | contract header 通用；GE adapter/KV/Beam lowering 目前仅 MoE，待扩展 |
+| 7 | Shape/Specialization 缓存 | 以 plan/schedule/shape/backend fingerprint 缓存 GE 图/backend artifact；区分冷/热编译 | 降低 GE 图重复加载/特化成本 | 已实现 plan/schedule fingerprint + disk backend plan cache；GE graph/session 持久缓存待实现 |
+| 8 | Backend Artifact 资源预算 | `check_backend_budget` 将 metadata + artifact bytes 纳入预算；`--backend-budget-bytes` | 防止 GE 图/绑定/缓存超预算，fail-closed | 已实现并真机验证：正常通过，`--backend-budget-bytes 1` 报 `backend artifact budget exceeded` |
+| 9 | 诊断/可视化/Golden IR | `--explain-json`、`--dump-plan`、`--dump-backend-plan`、DOT、确定性 fingerprint、async/golden 单测 | 降低定位成本，防止计划/调度/后端映射回归 | 已实现；plan JSON/DOT、backend plan JSON/DOT、deterministic schedule 测试通过 |
+|10 | Offline Host Policy Profile | 将 `shared_group_rows`、physical tile、cache/backend 阈值做成可标定 profile | 避免硬编码阈值；按目标机/后端切换策略 | CostModel/CLI 已有标定参数与 before/after 基线；profile 文件持久化待实现 |

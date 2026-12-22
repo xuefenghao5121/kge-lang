@@ -59,6 +59,22 @@ For custom AscendC kernels in the repository, use `--npu-arch=dav-2201`; see the
 - `kge_moe_runner --dump-plan PATH` exports the relation-centric `ExecutionPlan` plus schedule/fingerprint (JSON or DOT). `scripts/ge_backend_adapter.py` consumes that plan JSON and executes the planned groups through CANN GE ES GraphBuilder/Session, validating all rows against the same reference.
 - `execution_schedule.hpp` builds plan-level buffer-slot schedules (`schedule_slots/peak_rows/peak_bytes/fingerprint`) and JSON/DOT plan dumps for diagnostics and golden fixtures.
 - `--dump-output PATH` exports ACLNN output for per-token ACLNN-vs-GE differential validation in `scripts/ge_backend_adapter.py --aclnn-output PATH` (short MoE: `differential_ok=1`, max abs diff 0.009891).
+
+### Backend roadmap status and impact
+
+| Point | Approach | Impact | Status |
+|---|---|---|---|
+| Backend-aware CostModel | estimate ACLNN vs GE prepare/launch/reuse/warm-cache cost | avoid unprofitable GE cold start | header + tests |
+| Persistent artifact cache | LRU `ArtifactCache` + `DiskArtifactCache`; `--artifact-cache-dir` | reuse lowered backend plans | NPU hit 0→1 validated |
+| BackendPlan IR | `lower_backend_plan`, JSON/DOT, `--dump-backend-plan` | explicit planner→backend boundary | implemented |
+| Buffer slots / async | schedule slots; distinct-expert async, one sync | remove per-group sync | distinct-expert done; same-expert pending |
+| Multi-stream/event | stream/event assignment from schedule | more Host/Device overlap | pending |
+| KV/Beam contract | same capability/cache/diff flow | backend pluggability all workloads | MoE adapter done; KV/Beam pending |
+| Shape specialization cache | fingerprint cache; cold/warm graph | avoid GE reload/specialization | backend-plan cache done; GE graph cache pending |
+| Artifact budget | metadata+artifact bytes fail-closed | bounded backend memory | `--backend-budget-bytes` validated |
+| Diagnostics/golden | plan/backend JSON/DOT/fingerprint tests | regression/debug visibility | implemented |
+| Offline policy profile | calibrate tiles/cache/backend thresholds | no hard-coded thresholds | pending |
+
 - See `reports/backend_contract_validation.md` and `test_backend.cpp`.
 
 ## Boundaries

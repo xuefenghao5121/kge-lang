@@ -40,6 +40,9 @@ source /home/developer/Ascend/cann-9.2.0/set_env.sh
 | `--backend auto\|aclnn\|ge` | `auto` | 后端能力选择（GE BF16 按契约 fail-closed/回退 ACLNN） |
 | `--dump-plan PATH` | — | 导出 ExecutionPlan/schedule JSON 或 DOT |
 | `--dump-output PATH` | — | 导出最终 ACLNN BF16 输出用于 backend differential 校验 |
+| `--dump-backend-plan PATH` | — | 导出 lowered BackendPlan JSON/DOT |
+| `--artifact-cache-dir DIR` | — | 持久化 backend plan 缓存目录 |
+| `--backend-budget-bytes N` | `0` | metadata+artifact 超预算 fail-closed |
 | `--cost-shared-group-rows N` | `256` | CostModel 对共享权重 dense 组的物理 tile 大小 |
 | `--experts` | `4` | 专家数 |
 | `--repeat` | `1` | 重复次数（每次含 warmup） |

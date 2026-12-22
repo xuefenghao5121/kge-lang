@@ -94,6 +94,34 @@ int main() {
       st, ws);
   assert(events == 3 && st.submissions == 2 && st.rows == 3);
   assert(aout == (std::vector<uint16_t>{11, 12, 13, 14, 15, 16}));
-  std::cout << "PASS: backend capability, artifact cache, differential check, schedule, async executor, plan dump\n";
+
+  // backend-aware cost model / lowering / budget / disk cache
+  Request cm_req; cm_req.preferred = Kind::GE; cm_req.op = "matmul"; cm_req.dtype = "fp32";
+  BackendCostModel cm;
+  cm.reuse_count = 1;
+  auto choice = choose_backend(reg, cm_req, cm, false);
+  assert(choice.ok && choice.kind == Kind::Aclnn && choice.reason == "aclnn_cheaper");
+  cm.reuse_count = 100000;
+  auto choice2 = choose_backend(reg, cm_req, cm, true);
+  assert(choice2.ok && choice2.kind == Kind::GE);
+  auto budget = check_backend_budget(1024, 512, 512);
+  assert(budget.within_budget);
+  auto over = check_backend_budget(1024, 512, 513);
+  assert(!over.within_budget && over.reason == "backend_artifacts_exceed_budget");
+  auto bp = lower_backend_plan(plan, sched, Kind::Aclnn);
+  assert(bp.version == 1 && bp.commands.size() == 2 && bp.commands[0].slot == sched.groups[0].buffer_slot);
+  auto bpj = backend_plan_to_json(bp);
+  auto bpd = backend_plan_to_dot(bp);
+  assert(bpj.find("commands") != std::string::npos && bpd.find("BackendPlan") != std::string::npos);
+  DiskArtifactCache dc("/tmp/kge_backend_cache_test");
+  std::error_code ec; std::filesystem::remove_all("/tmp/kge_backend_cache_test", ec);
+  ArtifactKey dk; dk.backend = Kind::GE; dk.plan_hash = 42;
+  std::string got;
+  assert(!dc.get(dk, got));
+  assert(dc.put(dk, bpj));
+  assert(dc.get(dk, got) && got == bpj);
+  assert(dc.hits() == 1 && dc.misses() == 1);
+  std::filesystem::remove_all("/tmp/kge_backend_cache_test", ec);
+  std::cout << "PASS: backend capability, artifact cache, differential check, schedule, async executor, plan dump, cost/lowering/budget\n";
   return 0;
 }

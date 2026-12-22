@@ -58,6 +58,22 @@ bash cpp/qwen_host_orch/build_kv_runner.sh
 - `kge_moe_runner --dump-plan PATH` 导出关系中心 `ExecutionPlan` + schedule/fingerprint（JSON 或 DOT）；`scripts/ge_backend_adapter.py` 读取计划 JSON，通过 CANN GE ES GraphBuilder/Session 执行计划分组，并按同一 reference 做全量校验。
 - `execution_schedule.hpp` 生成计划级 buffer slot 调度（`schedule_slots/peak_rows/peak_bytes/fingerprint`）与 JSON/DOT 计划导出，用于诊断与 golden fixture。
 - `--dump-output PATH` 导出 ACLNN 输出，配合 `scripts/ge_backend_adapter.py --aclnn-output PATH` 逐 token 做 ACLNN vs GE differential 校验（短 MoE：`differential_ok=1`，最大误差 0.009891）。
+
+### Backend 路线状态与影响
+
+| 技术点 | 做法 | 影响 | 状态 |
+|---|---|---|---|
+| Backend-aware CostModel | 估算 ACLNN vs GE prepare/launch/reuse/warm-cache 成本 | 避免不划算的 GE 冷启动 | header + 单测 |
+| 持久化 artifact cache | LRU `ArtifactCache` + `DiskArtifactCache`；`--artifact-cache-dir` | 复用 lowered backend plan | 真机 hit 0→1 验证 |
+| BackendPlan IR | `lower_backend_plan`、JSON/DOT、`--dump-backend-plan` | 明确 planner→backend 边界 | 已实现 |
+| Buffer slot / 异步 | schedule slot；distinct-expert 异步单次 sync | 去掉每 group sync | distinct-expert 完成；同 expert 待做 |
+| 多 stream/event | 按 schedule 分配 stream/event | 更多 Host/Device 重叠 | 待实现 |
+| KV/Beam 统一 contract | 同 capability/cache/diff 流程 | 全场景后端可插拔 | MoE adapter 已做；KV/Beam 待扩展 |
+| Shape 特化缓存 | fingerprint 缓存、冷/热图 | 避免 GE 重复重载/特化 | backend plan 缓存完成；GE 图缓存待做 |
+| Artifact 预算 | metadata+artifact 超限 fail-closed | 后端内存可控 | `--backend-budget-bytes` 已验证 |
+| 诊断/golden | plan/backend JSON/DOT/fingerprint 测试 | 回归/调试可见性 | 已实现 |
+| 离线策略 profile | 标定 tile/cache/backend 阈值 | 消除硬编码阈值 | 待实现 |
+
 - 详见 `reports/backend_contract_validation.md` 与 `test_backend.cpp`。
 
 ## 边界

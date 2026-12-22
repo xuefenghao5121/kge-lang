@@ -809,7 +809,69 @@ void write_output_bin(const std::string& path, const std::vector<uint16_t>& outp
 struct BackendInfo {
   std::string name;
   std::string reason;
+  kge::backend::Kind kind = kge::backend::Kind::Aclnn;
+  std::string dump_backend_plan_path;
+  std::string artifact_cache_dir;
+  size_t budget_bytes = 0;
 };
+
+struct BackendArtifactInfo {
+  bool cache_hit = false;
+  bool budget_ok = true;
+  size_t commands = 0;
+  size_t artifact_bytes = 0;
+  std::string budget_reason;
+  std::string plan_json;
+};
+
+BackendArtifactInfo prepare_backend_artifact(const BackendInfo& info,
+                                             const WorkloadData& w,
+                                             const kge::moe::ExecutionPlan& plan,
+                                             const kge::moe::PlanSchedule& sched) {
+  BackendArtifactInfo out;
+  const auto bp = kge::backend::lower_backend_plan(plan, sched, info.kind);
+  out.commands = bp.commands.size();
+  out.plan_json = kge::backend::backend_plan_to_json(bp);
+  kge::backend::ArtifactKey akey;
+  akey.backend = info.kind;
+  akey.route_version = w.route_snapshot.token.version;
+  akey.weight_version = w.weight_snapshot.token.version;
+  akey.kv_version = w.kv_snapshot.token.version;
+  akey.plan_hash = sched.fingerprint;
+  akey.config_hash = sched.fingerprint ^ static_cast<uint64_t>(plan.groups.size());
+  akey.data_ptr = 0;
+  akey.data_bytes = w.input.size() * sizeof(uint16_t);
+  akey.rows = static_cast<uint64_t>(w.total);
+  akey.cols = static_cast<uint64_t>(w.K);
+  if (!info.artifact_cache_dir.empty()) {
+    kge::backend::DiskArtifactCache cache(info.artifact_cache_dir);
+    std::string cached;
+    if (cache.get(akey, cached)) {
+      out.cache_hit = true;
+      out.plan_json = cached;
+    } else {
+      cache.put(akey, out.plan_json);
+    }
+  }
+  size_t meta_bytes = plan.groups.size() * sizeof(kge::moe::Group) +
+                      sched.slots.size() * sizeof(kge::moe::BufferSlot);
+  out.artifact_bytes = out.plan_json.size();
+  auto budget = kge::backend::check_backend_budget(info.budget_bytes, meta_bytes, out.artifact_bytes);
+  out.budget_ok = budget.within_budget;
+  out.budget_reason = budget.reason;
+  if (!budget.within_budget) throw std::runtime_error("backend artifact budget exceeded");
+
+  if (!info.dump_backend_plan_path.empty()) {
+    std::ofstream f(info.dump_backend_plan_path);
+    if (!f) throw std::runtime_error("cannot open backend plan path");
+    if (info.dump_backend_plan_path.size() >= 4 &&
+        info.dump_backend_plan_path.compare(info.dump_backend_plan_path.size() - 4, 4, ".dot") == 0)
+      f << kge::backend::backend_plan_to_dot(bp);
+    else
+      f << out.plan_json << "\n";
+  }
+  return out;
+}
 
 bool plan_has_unique_experts(const kge::moe::ExecutionPlan& plan) {
   std::vector<int> seen;
@@ -850,6 +912,8 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
   i64 prepare_ns = 0;
   bool plan_dumped = false;
   kge::moe::PlanSchedule last_schedule;
+  bool backend_artifact_done = false;
+  BackendArtifactInfo backend_artifact;
   if (prepared) {
     const auto pt0 = now_ns();
     CachedOnlinePlan cp;
@@ -981,6 +1045,10 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
         write_plan_dump(dump_plan_path, cp->plan, last_schedule);
         plan_dumped = true;
       }
+      if (!backend_artifact_done) {
+        backend_artifact = prepare_backend_artifact(backend, w, cp->plan, last_schedule);
+        backend_artifact_done = true;
+      }
       if (prepared) {
         const auto bkey = make_moe_binding_key(w, cp->plan, mode, row_limit);
         if (rep >= 0 && invalidate_binding_at == it) moe_guard.invalidate();
@@ -1043,6 +1111,11 @@ int run_online(const WorkloadData& w, ModeCtx& ctx, const std::string& mode,
         << ",\"row_limit\":" << row_limit
         << ",\"backend\":\"" << backend.name << "\""
         << ",\"backend_reason\":\"" << backend.reason << "\""
+        << ",\"backend_plan_commands\":" << backend_artifact.commands
+        << ",\"backend_plan_cache_hit\":" << (backend_artifact.cache_hit ? 1 : 0)
+        << ",\"backend_budget_ok\":" << (backend_artifact.budget_ok ? 1 : 0)
+        << ",\"backend_artifact_bytes\":" << backend_artifact.artifact_bytes
+        << ",\"backend_budget_reason\":\"" << backend_artifact.budget_reason << "\""
         << ",\"schedule_slots\":" << last_schedule.slots.size()
         << ",\"schedule_peak_rows\":" << last_schedule.peak_rows
         << ",\"schedule_peak_bytes\":" << last_schedule.peak_bytes
@@ -1323,6 +1396,8 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
   i64 prepare_ns = 0;
   bool plan_dumped = false;
   kge::moe::PlanSchedule last_schedule;
+  bool backend_artifact_done = false;
+  BackendArtifactInfo backend_artifact;
   if (prepared) {
     const auto pt0 = now_ns();
     CachedDecisionPlan cp;
@@ -1505,6 +1580,10 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
         write_plan_dump(dump_plan_path, cp->execution, last_schedule);
         plan_dumped = true;
       }
+      if (!backend_artifact_done) {
+        backend_artifact = prepare_backend_artifact(backend, w, cp->execution, last_schedule);
+        backend_artifact_done = true;
+      }
       if (prepared) {
         const auto bkey = make_moe_binding_key(w, cp->execution, mode_label, row_limit);
         if (rep >= 0 && invalidate_binding_at == it) moe_guard.invalidate();
@@ -1579,6 +1658,11 @@ int run_decision(const WorkloadData& w, ModeCtx& ctx, const std::string& mode_la
         << ",\"physical_group_rows\":" << opt.physical_group_rows
         << ",\"backend\":\"" << backend.name << "\""
         << ",\"backend_reason\":\"" << backend.reason << "\""
+        << ",\"backend_plan_commands\":" << backend_artifact.commands
+        << ",\"backend_plan_cache_hit\":" << (backend_artifact.cache_hit ? 1 : 0)
+        << ",\"backend_budget_ok\":" << (backend_artifact.budget_ok ? 1 : 0)
+        << ",\"backend_artifact_bytes\":" << backend_artifact.artifact_bytes
+        << ",\"backend_budget_reason\":\"" << backend_artifact.budget_reason << "\""
         << ",\"schedule_slots\":" << last_schedule.slots.size()
         << ",\"schedule_peak_rows\":" << last_schedule.peak_rows
         << ",\"schedule_peak_bytes\":" << last_schedule.peak_bytes
@@ -1713,6 +1797,9 @@ int main(int argc, char** argv) {
   std::string backend_flag = "auto";
   std::string dump_plan_path;
   std::string dump_output_path;
+  std::string dump_backend_plan_path;
+  std::string artifact_cache_dir;
+  size_t backend_budget_bytes = 0;
   bool kv_flags_set = false;
   i64 validate_rows = 0, row_limit = 0, min_tokens = 0;
   std::string policy = "serial";
@@ -1766,6 +1853,9 @@ int main(int argc, char** argv) {
     else if (a == "--backend") backend_flag = need("--backend");
     else if (a == "--dump-plan") dump_plan_path = need("--dump-plan");
     else if (a == "--dump-output") dump_output_path = need("--dump-output");
+    else if (a == "--dump-backend-plan") dump_backend_plan_path = need("--dump-backend-plan");
+    else if (a == "--artifact-cache-dir") artifact_cache_dir = need("--artifact-cache-dir");
+    else if (a == "--backend-budget-bytes") backend_budget_bytes = std::stoull(need("--backend-budget-bytes"));
     else { std::cerr << "unknown arg " << a << "\n"; return 2; }
   }
   ReferenceCheckMode ref_mode = ReferenceCheckMode::Off;
@@ -1838,7 +1928,9 @@ int main(int argc, char** argv) {
                                ? std::string("aclnn")
                                : std::string(kge::backend::kind_name(bsel.chosen)),
                            backend_flag == "auto" ? bsel.reason
-                                                  : std::string(bsel.reason)};
+                                                  : std::string(bsel.reason),
+                           backend_flag == "auto" ? kge::backend::Kind::Aclnn : bsel.chosen,
+                           dump_backend_plan_path, artifact_cache_dir, backend_budget_bytes};
   if (experts <= 0 || iters <= 0 || repeat <= 0 || row_limit < 0 || !std::isfinite(tol) || tol < 0 ||
       (!online && row_limit) || (online && (validate_rows || force_parallel_plan))) {
     std::cerr << "invalid arguments: --row-limit is online only; online modes require full validation "

@@ -40,6 +40,9 @@ source /home/developer/Ascend/cann-9.2.0/set_env.sh
 | `--backend auto\|aclnn\|ge` | `auto` | Backend capability selection (GE BF16 fails closed to ACLNN) |
 | `--dump-plan PATH` | — | Dump ExecutionPlan/schedule JSON or DOT |
 | `--dump-output PATH` | — | Dump final ACLNN BF16 output for backend differential check |
+| `--dump-backend-plan PATH` | — | Dump lowered BackendPlan JSON or DOT |
+| `--artifact-cache-dir DIR` | — | Persistent lowered backend-plan cache directory |
+| `--backend-budget-bytes N` | `0` | Fail-closed metadata+artifact budget |
 | `--cost-shared-group-rows N` | `256` | CostModel physical tile for shared-weight dense groups |
 | `--experts` | `4` | Expert count |
 | `--repeat` | `1` | Repetitions (each includes warmup) |

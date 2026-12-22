@@ -1,9 +1,14 @@
 #pragma once
 
 #include "relation_plan.hpp"
+#include "execution_schedule.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <sstream>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -257,5 +262,182 @@ DifferentialResult<T> differential_check(const T* a, const T* b, size_t n,
   if (!r.ok) r.reason = "differential mismatch";
   return r;
 }
+
+
+struct BackendCostModel {
+  double aclnn_prepare_ns = 200000.0;
+  double aclnn_launch_ns = 1000.0;
+  double ge_prepare_ns = 10000000.0;
+  double ge_launch_ns = 400.0;
+  size_t reuse_count = 1;
+};
+
+struct BackendChoice {
+  bool ok = false;
+  Kind kind = Kind::Aclnn;
+  double estimated_ns = 0.0;
+  std::string reason;
+};
+
+inline double estimate_backend_ns(Kind kind, const BackendCostModel& cm, bool warm_cache) {
+  const double launches = 5.0 * static_cast<double>(std::max<size_t>(1, cm.reuse_count));
+  if (kind == Kind::GE) {
+    double prepare = warm_cache ? cm.ge_prepare_ns * 0.05 : cm.ge_prepare_ns;
+    return prepare + launches * cm.ge_launch_ns;
+  }
+  return cm.aclnn_prepare_ns + launches * cm.aclnn_launch_ns;
+}
+
+inline BackendChoice choose_backend(const Registry& reg, const Request& req,
+                                    const BackendCostModel& cm, bool warm_cache = false) {
+  BackendChoice out;
+  const bool can_acl = reg.supports(Kind::Aclnn, req, nullptr);
+  const bool can_ge = reg.supports(Kind::GE, req, nullptr);
+  if (!can_acl && !can_ge) {
+    out.ok = false;
+    out.reason = "no_capable_backend";
+    return out;
+  }
+  double acl_cost = can_acl ? estimate_backend_ns(Kind::Aclnn, cm, warm_cache) : INFINITY;
+  double ge_cost = can_ge ? estimate_backend_ns(Kind::GE, cm, warm_cache) : INFINITY;
+  if (can_ge && ge_cost < acl_cost) {
+    out.ok = true; out.kind = Kind::GE; out.estimated_ns = ge_cost;
+    out.reason = warm_cache ? "ge_warm_cache_cheaper" : "ge_cheaper";
+  } else {
+    std::string why;
+    if (!reg.supports(req.preferred, req, &why)) { /* keep typed reason below */ }
+    out.ok = true; out.kind = Kind::Aclnn;
+    out.estimated_ns = acl_cost;
+    out.reason = can_ge ? "aclnn_cheaper" : "aclnn_only_capable";
+  }
+  return out;
+}
+
+struct BackendBudget {
+  size_t limit_bytes = 0;
+  size_t metadata_bytes = 0;
+  size_t artifact_bytes = 0;
+  bool within_budget = true;
+  std::string reason;
+};
+
+inline BackendBudget check_backend_budget(size_t limit, size_t metadata, size_t artifact) {
+  BackendBudget b;
+  b.limit_bytes = limit; b.metadata_bytes = metadata; b.artifact_bytes = artifact;
+  if (limit && metadata + artifact > limit) {
+    b.within_budget = false;
+    b.reason = "backend_artifacts_exceed_budget";
+  } else {
+    b.within_budget = true;
+    b.reason = limit ? "within_budget" : "unlimited";
+  }
+  return b;
+}
+
+struct BackendPlanCommand {
+  size_t group_index = 0;
+  size_t slot = 0;
+  int expert = -1;
+  size_t rows = 0;
+  std::string op = "mlp";
+};
+
+struct BackendPlan {
+  int version = 1;
+  Kind backend = Kind::Aclnn;
+  uint64_t plan_fingerprint = 0;
+  uint64_t schedule_fingerprint = 0;
+  std::vector<BackendPlanCommand> commands;
+};
+
+inline BackendPlan lower_backend_plan(const kge::moe::ExecutionPlan& plan,
+                                      const kge::moe::PlanSchedule& sched,
+                                      Kind backend) {
+  BackendPlan bp;
+  bp.backend = backend;
+  bp.plan_fingerprint = kge::moe::plan_fingerprint(plan);
+  bp.schedule_fingerprint = sched.fingerprint;
+  bp.commands.reserve(plan.groups.size());
+  for (size_t i = 0; i < plan.groups.size(); ++i) {
+    const auto& g = plan.groups[i];
+    BackendPlanCommand c;
+    c.group_index = i;
+    c.expert = g.expert;
+    c.rows = g.reads.size();
+    c.slot = i < sched.groups.size() ? sched.groups[i].buffer_slot : i;
+    c.op = backend == Kind::GE ? "ge_graph_group" : "aclnn_mlp_group";
+    bp.commands.push_back(std::move(c));
+  }
+  return bp;
+}
+
+inline std::string backend_plan_to_json(const BackendPlan& bp) {
+  std::ostringstream os;
+  os << "{\"version\":" << bp.version
+     << ",\"backend\":\"" << kind_name(bp.backend) << "\""
+     << ",\"plan_fingerprint\":" << bp.plan_fingerprint
+     << ",\"schedule_fingerprint\":" << bp.schedule_fingerprint
+     << ",\"commands\":[";
+  for (size_t i = 0; i < bp.commands.size(); ++i) {
+    if (i) os << ",";
+    const auto& c = bp.commands[i];
+    os << "{\"group\":" << c.group_index
+       << ",\"slot\":" << c.slot
+       << ",\"expert\":" << c.expert
+       << ",\"rows\":" << c.rows
+       << ",\"op\":\"" << c.op << "\"}";
+  }
+  os << "]}";
+  return os.str();
+}
+
+inline std::string backend_plan_to_dot(const BackendPlan& bp) {
+  std::ostringstream os;
+  os << "digraph BackendPlan {\n  rankdir=LR;\n  node [shape=box];\n";
+  os << "  backend [label=\"backend=" << kind_name(bp.backend)
+     << "\\ncommands=" << bp.commands.size()
+     << "\\nplan=" << bp.plan_fingerprint << "\"];\n";
+  for (const auto& c : bp.commands) {
+    os << "  c" << c.group_index << " [label=\"g" << c.group_index
+       << " expert=" << c.expert << " rows=" << c.rows << " slot=" << c.slot
+       << " op=" << c.op << "\"];\n";
+    if (c.group_index == 0) os << "  backend -> c0;\n";
+    else os << "  c" << (c.group_index - 1) << " -> c" << c.group_index << ";\n";
+  }
+  os << "}\n";
+  return os.str();
+}
+
+class DiskArtifactCache {
+ public:
+  explicit DiskArtifactCache(std::string dir) : dir_(std::move(dir)) {}
+  bool get(const ArtifactKey& key, std::string& out) {
+    const auto path = path_for(key);
+    std::ifstream f(path, std::ios::binary);
+    if (!f) { ++misses_; return false; }
+    std::ostringstream ss; ss << f.rdbuf();
+    out = ss.str(); ++hits_; return true;
+  }
+  bool put(const ArtifactKey& key, const std::string& data) {
+    std::error_code ec;
+    std::filesystem::create_directories(dir_, ec);
+    const auto path = path_for(key);
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    if (!f) return false;
+    f.write(data.data(), static_cast<std::streamsize>(data.size()));
+    return static_cast<bool>(f);
+  }
+  size_t hits() const { return hits_; }
+  size_t misses() const { return misses_; }
+ private:
+  std::string path_for(const ArtifactKey& key) const {
+    ArtifactKeyHash h; uint64_t v = h(key);
+    std::ostringstream name;
+    name << std::hex << std::setw(16) << std::setfill('0') << v << ".bin";
+    return (std::filesystem::path(dir_) / name.str()).string();
+  }
+  std::string dir_;
+  size_t hits_ = 0, misses_ = 0;
+};
 
 }  // namespace kge::backend
