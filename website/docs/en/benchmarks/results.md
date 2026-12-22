@@ -29,6 +29,21 @@ Full protocol, raw data, and reproduction commands: `reports/before_after_user_b
 
 KGE `prepare_ms` is separate from steady-state metrics: short MoE 0.867 ms, shared-weight MoE 0.995 ms, long MoE 215.650 ms, multi-tower 231.632 ms, KV identical sum 1.047 ms, KV disjoint sum 19.600 ms, KV max 1.033 ms.
 
+## KGE-LANG self before/after (stage evolution)
+
+From stored per-commit raw results (separate NPU sessions; absolute values include run variance):
+
+| Scenario | S0 initial | S1 pack/Beam | S2 shared tile | S3 async/current | S0→current |
+|---|---:|---:|---:|---:|---:|
+| Short MoE 1024 | 5.145 | 1.516 | 1.516 | 1.232 | 4.18× |
+| Shared-weight MoE | 6.265 | 2.927 | 1.232 | 1.285 | 4.88× |
+| MoE 1M | 2100.700 | 1760.316 | 1760.316 | 1747.485 | 1.20× |
+| Multi-tower 1M | 2065.960 | 1722.550 | 1722.550 | 1825.076 | 1.13× |
+| Constrained Beam | 26.463 | 2.665 | 2.665 | 2.665 | 9.93× |
+| KV identical sum | 1.589 | 1.018 | 1.018 | 1.018 | 1.56× (session variance) |
+
+Stages: S0 `c3dc761`; S1 `6dc05a0` parallel Host pack/scatter + sparse Beam; S2 `420d8d7` shared-weight physical grouping; S3 `3212508` plan-level async execution.
+
 ## What the direct comparison shows
 
 1. **KV is a clear win.** Replacing the per-relation Python `index_select + reduce` loop with KGE planning/sharing/prepared binding improves Host 28–56× and E2E 20–44×.

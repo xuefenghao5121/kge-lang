@@ -32,6 +32,28 @@ Script: `scripts/bench_before_after_npu.py`; raw results: `data/before_after_use
 - E2E includes each side's data-transfer and synchronization boundary.
 - KGE `prepare_ms` is reported separately: short MoE 0.833 ms, shared MoE 0.726 ms, MoE long 217.543 ms, multi-tower 242.055 ms, KV identical sum 1.047 ms, KV disjoint sum 19.600 ms, KV max 1.033 ms.
 
+## 2.1 KGE-LANG Self Before/After (Stage Evolution)
+
+Aggregated from stored raw JSON per commit (`data/before_after_user_baselines/`). Values are KGE E2E (ms), with Host work in parentheses. Stages were measured in separate NPU sessions, so absolute values include run-to-run variation; use within-stage baseline ratios for comparisons.
+
+| Scenario | S0 initial (`c3dc761`) | S1 parallel pack/scatter + sparse Beam (`6dc05a0`) | S2 shared-weight physical grouping (`420d8d7`) | S3 plan-level async/current (`3212508`) | S0→current E2E gain |
+|---|---:|---:|---:|---:|---:|
+| Short MoE 1024 | 5.145 (0.396) | 1.516 (0.424) | 1.516 (0.424) | 1.232 (0.413) | **4.18×** |
+| Shared-weight MoE | 6.265 (0.264) | 2.927 (0.245) | 1.232 (0.378) | 1.285 (0.404) | **4.88×** |
+| MoE 1M | 2100.700 (316.129) | 1760.316 (98.522) | 1760.316 (98.522) | 1747.485 (200.884) | **1.20×** |
+| Multi-tower 1M | 2065.960 (317.757) | 1722.550 (97.773) | 1722.550 (97.773) | 1825.076 (214.579) | **1.13×** |
+| Constrained Beam | 26.463 (25.278) | 2.665 (0.197) | 2.665 (0.197) | 2.665 (0.197) | **9.93×** |
+| KV identical sum | 1.589 (0.608) | 1.018 (0.624) | 1.018 (0.624) | 1.018 (0.624) | 1.56× (mostly session variance) |
+| KV disjoint sum | 2.225 (1.234) | 1.794 (1.244) | 1.794 (1.244) | 1.794 (1.244) | 1.24× (mostly session variance) |
+| KV identical max | 0.823 (0.592) | 0.779 (0.608) | 0.779 (0.608) | 0.779 (0.608) | 1.06× (mostly session variance) |
+
+Stage attribution:
+
+- **S0→S1**: parallel Host pack/scatter reduced MoE 1M/multi-tower Host from 316→98.5 ms and 318→97.8 ms; sparse Beam planning cut E2E from 26.46→2.67 ms.
+- **S1→S2**: keeping relation merge but adding CostModel physical grouping (256 rows) cut shared MoE E2E from 2.927→1.232 ms; Host slightly increased (0.245→0.378 ms) but device execution improved enough to win.
+- **S2→S3**: plan-level async execution (distinct-expert groups, one sync) cut short MoE E2E 1.516→1.232 ms; long/multi-tower vary ±5% across sessions but remain 1.08×/1.03× over their same-stage PyTorch baseline; shared-weight same-expert groups still take the sync fallback.
+- **Caveat**: cross-commit measurements are not same-session strict A/B; short/KV absolute values are highly session-sensitive. Prefer within-stage baseline ratios for publication, or rerun old/new binaries in one NPU session for strict attribution.
+
 ## 3. Optimizations in this round
 
 Keeping relation-centric orchestration intact, only execution-layer data movement and constraint planning were optimized:
