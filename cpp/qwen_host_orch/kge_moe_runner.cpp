@@ -2060,7 +2060,7 @@ int run_moe_fp32_aclnn(ModeCtx& ctx, const WorkloadData& w, i64 row_limit,
   std::ofstream f(json_out);
   if (!f) throw std::runtime_error("cannot open json out");
   f << "[{\"backend\":\"aclnn\",\"precision\":\"fp32\",\"plan_ms\":" << plan_ns / 1e6
-    << ",\"e2e_ms\":" << e2e_ns / 1e6 / iters
+    << ",\"e2e_ms\":" << e2e_ns / 1e6
     << ",\"groups\":" << ep.groups.size()
     << ",\"validation_total\":" << w.total
     << ",\"validation_ok\":" << valid

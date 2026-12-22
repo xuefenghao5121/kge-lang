@@ -29,6 +29,7 @@ ROOT = Path(__file__).resolve().parent.parent
 BIN = ROOT / "cpp" / "qwen_host_orch"
 MODELS = Path(os.environ.get("KGE_MODELS", "/mnt/workspace/models"))
 OUT_DEFAULT = ROOT / "data" / "before_after_user_baselines.json"
+PRECISION = "bf16"
 
 
 def sync():
@@ -43,8 +44,16 @@ def load_bf16(path, shape):
     return t
 
 
+def load_workload_cpu(path, shape):
+    t = load_bf16(path, shape)
+    return t.float() if PRECISION == "fp32" else t
+
+
 def load_bf16_device(path, shape):
-    return load_bf16(path, shape).to(DEVICE).contiguous()
+    t = load_bf16(path, shape)
+    if PRECISION == "fp32":
+        t = t.float()
+    return t.to(DEVICE).contiguous()
 
 
 def measure_baseline(step, warmup, iters, pre=None, post=None):
@@ -151,7 +160,7 @@ def baseline_moe_like(workdir, warmup, iters, experts=None, weight_groups=None):
         wg.append(load_bf16_device(d / "gate.bin", (K, NE)))
         wu.append(load_bf16_device(d / "up.bin", (K, NE)))
         wd.append(load_bf16_device(d / "down.bin", (NE, K)))
-    x_cpu = load_bf16(workdir / "input.bin", (total, K)).contiguous()
+    x_cpu = load_workload_cpu(workdir / "input.bin", (total, K)).contiguous()
     route_dev = torch.from_numpy(route).to(DEVICE)
     idx_dev = [torch.nonzero(route_dev == e, as_tuple=False).flatten().contiguous() for e in range(E)]
     sync()
@@ -187,6 +196,14 @@ def baseline_moe_like(workdir, warmup, iters, experts=None, weight_groups=None):
     return res
 
 
+def meta_experts(workdir):
+    meta_path = Path(workdir) / "meta.json"
+    try:
+        return int(json.load(open(meta_path)).get("E", 4))
+    except Exception:
+        return 4
+
+
 def scenario_moe(workdir, warmup, iters, shared=False, name=None):
     res = {"scenario": name or ("moe_shared" if shared else "moe"), "workdir": str(workdir)}
     res["baseline"] = baseline_moe_like(workdir, warmup, iters)
@@ -197,8 +214,8 @@ def scenario_moe(workdir, warmup, iters, shared=False, name=None):
         BIN / "kge_moe_runner", "--workload-dir", workdir,
         "--mode", "relation_exec", "--planner", "decision",
         "--planner-threads", "8", "--prepared", "--repeat", "1", "--iters", n,
-        "--reference-check", "off",
-    ]
+        "--reference-check", "off", "--experts", str(meta_experts(workdir)),
+    ] + (["--precision", "fp32", "--backend", "aclnn"] if PRECISION == "fp32" else [])
     res["kge"] = run_kge(base_cmd, n, [
         "plan_ms_total", "select_ms", "decision_ms", "group_plan_ms", "pack_ms",
         "host_pre_npu_ms", "host_span_ms", "h2d_ms", "launch_ms_total", "sync_wait_ms",
@@ -219,7 +236,8 @@ def scenario_moe_long(warmup, iters):
         BIN / "kge_moe_runner", "--workload-dir", workdir,
         "--mode", "relation_exec", "--planner", "parallel", "--planner-threads", "8",
         "--prepared", "--repeat", "1", "--iters", n, "--reference-check", "off",
-    ]
+        "--experts", str(meta_experts(workdir)),
+    ] + (["--precision", "fp32", "--backend", "aclnn"] if PRECISION == "fp32" else [])
     res["kge"] = run_kge(cmd, n, [
         "plan_ms_total", "pack_ms", "host_pre_npu_ms", "host_span_ms", "h2d_ms",
         "launch_ms_total", "sync_wait_ms", "d2h_ms", "scatter_ms", "e2e_ms",
@@ -238,7 +256,8 @@ def scenario_multitower(warmup, iters):
         BIN / "kge_moe_runner", "--workload-dir", workdir,
         "--mode", "relation_exec", "--planner", "parallel", "--planner-threads", "8",
         "--prepared", "--repeat", "1", "--iters", n, "--reference-check", "off",
-    ]
+        "--experts", str(meta_experts(workdir)),
+    ] + (["--precision", "fp32", "--backend", "aclnn"] if PRECISION == "fp32" else [])
     res["kge"] = run_kge(cmd, n, [
         "plan_ms_total", "pack_ms", "host_pre_npu_ms", "host_span_ms", "h2d_ms",
         "launch_ms_total", "sync_wait_ms", "d2h_ms", "scatter_ms", "e2e_ms",
@@ -307,6 +326,8 @@ def scenario_beam(warmup, iters):
     n = iters
     cmd = [BIN / "kge_beam_runner", "--workload-dir", workdir, "--mode", "relation",
            "--iters", n, "--planner-threads", "8", "--repeat", "1"]
+    if PRECISION == "fp32":
+        cmd += ["--precision", "fp32"]
     kge = run_kge(cmd, n, ["plan_total_ms", "launch_total_ms", "host_span_ms",
                            "sync_wait_ms", "e2e_ms"])
     return {"scenario": "beam", "workdir": str(workdir), "baseline": b, "kge": kge}
@@ -379,7 +400,11 @@ def main():
     ap.add_argument("--warmup", type=int, default=2)
     ap.add_argument("--iters", type=int, default=5)
     ap.add_argument("--out", default=str(OUT_DEFAULT))
+    ap.add_argument("--precision", default="bf16", choices=["bf16", "fp32"])
+    ap.add_argument("--baseline-only", action="store_true")
     args = ap.parse_args()
+    global PRECISION
+    PRECISION = args.precision
     torch.npu.set_device(0)
     results = []
     if args.scenario in ("all", "moe"):
