@@ -18,7 +18,7 @@ python3 scripts/prepare_qwen_multitower_workload.py
 ## 运行多塔组件
 
 ```bash
-./cpp/qwen_host_orch/kge_moe_runner \
+./cpp/adapters/qwen/kge_moe_runner \
   --workload-dir /mnt/workspace/models/qwen_multitower_workload \
   --mode relation_exec --planner parallel --planner-threads 8 \
   --repeat 1 --iters 5 --json-out /tmp/multitower.json

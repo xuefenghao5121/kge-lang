@@ -5,7 +5,7 @@ description: "KGE-LANG runner、planner、缓存、预绑定、诊断与校验�
 
 # CLI 参考
 
-所有 runner 编译为 `cpp/qwen_host_orch/` 下的原生 C++ 二进制，运行前需 source CANN 环境：
+所有 runner 编译为 `cpp/adapters/qwen/` 下的原生 C++ 二进制，运行前需 source CANN 环境：
 
 ```bash
 source /home/developer/Ascend/cann-9.2.0/set_env.sh
@@ -24,7 +24,7 @@ source /home/developer/Ascend/cann-9.2.0/set_env.sh
 ## `kge_moe_runner`
 
 ```bash
-./cpp/qwen_host_orch/kge_moe_runner \
+./cpp/adapters/qwen/kge_moe_runner \
   --workload-dir PATH --mode relation_exec --planner decision ...
 ```
 
@@ -109,11 +109,11 @@ source /home/developer/Ascend/cann-9.2.0/set_env.sh
 
 ```bash
 g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror \
-  cpp/qwen_host_orch/test_relation_plan.cpp -o /tmp/kge-test-plan
+  cpp/kge/core/tests/test_relation_plan.cpp -o /tmp/kge-test-plan
 /tmp/kge-test-plan
 
 g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror \
-  cpp/qwen_host_orch/test_relation_decision.cpp -o /tmp/kge-test-decision
+  cpp/kge/core/tests/test_relation_decision.cpp -o /tmp/kge-test-decision
 /tmp/kge-test-decision
 ```
 

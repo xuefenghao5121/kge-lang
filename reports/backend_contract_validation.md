@@ -4,7 +4,7 @@
 
 ## 1. 实现内容
 
-- **Backend Contract / Registry（`cpp/qwen_host_orch/backend.hpp`）**
+- **Backend Contract / Registry（`cpp/adapters/qwen/backend.hpp`）**
   - `BackendCapabilities` 声明 op、dtype、async、graph_cache、max_group_rows；
   - `Registry::select()` 按 capability 选择 preferred backend，不满足时回退并返回 typed reason（如 `fallback_aclnn:unsupported dtype bf16`、`no_capable_backend:...`）；
   - 注册 ACLNN（matmul/silu/mul/index_select/reduce_sum/amax，bf16/fp32）与 GE（matmul/swish/mul，fp32）能力。
@@ -18,7 +18,7 @@
   - C++ runner 通过 `--dump-plan PATH` 导出关系中心 `ExecutionPlan`（groups/reads/writes + schedule/fingerprint），`.dot` 后缀输出 DOT；
   - 适配器以计划 JSON 为唯一分组依据，构造 CANN GE ES GraphBuilder 图（FP32 MatMulV2/Swish/Mul），执行并按 token 映射回 workload reference 做全量校验；
   - 保持关系中心边界：GE 只是执行后端，不改变规划/分组/映射。
-- **Plan-level Schedule / Buffer Lifecycle（`cpp/qwen_host_orch/execution_schedule.hpp`）**
+- **Plan-level Schedule / Buffer Lifecycle（`cpp/adapters/qwen/execution_schedule.hpp`）**
   - `build_schedule()` 为 groups 分配 buffer slot、统计 peak_rows/peak_bytes/double_buffered_groups，并生成确定性 plan fingerprint；
   - `plan_to_json()` / `plan_to_dot()` 输出执行计划与调度，供 golden/fixture 和排查使用；
   - MoE runner JSON 输出 `backend/backend_reason/schedule_slots/schedule_peak_rows/schedule_peak_bytes/schedule_fingerprint`。
@@ -27,7 +27,7 @@
 
 ```bash
 g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror \
-  cpp/qwen_host_orch/test_backend.cpp -o /tmp/kge-test-backend && /tmp/kge-test-backend
+  cpp/kge/core/tests/test_backend.cpp -o /tmp/kge-test-backend && /tmp/kge-test-backend
 ```
 
 结果：
@@ -43,7 +43,7 @@ PASS: backend capability, artifact cache, differential check, schedule, plan dum
 ### Backend capability
 
 ```bash
-./cpp/qwen_host_orch/kge_moe_runner \
+./cpp/adapters/qwen/kge_moe_runner \
   --workload-dir /mnt/workspace/models/qwen_moe_workload \
   --mode relation_exec --planner decision --prepared --repeat 1 --iters 2 \
   --backend auto --dump-plan /tmp/moe_plan.json
@@ -341,7 +341,7 @@ Host 加速来源（全部来自关系中心编排）：
 
 ## 25. TIGA 借鉴改造落地：关系重写管线 / 后端无关融合 / 成本校准与增量缓存基础
 
-1. **显式关系重写 Pass Pipeline**：新增 `cpp/qwen_host_orch/relation_rewrite.hpp`
+1. **显式关系重写 Pass Pipeline**：新增 `cpp/adapters/qwen/relation_rewrite.hpp`
    - canonicalize：按 read/write 对排序（无 member 时）；
    - fuse_same_expert：同 expert/共享权重 groups 合并（members start 偏移修正）；
    - deterministic group order + stats（groups_before/after/fused/canonicalized）。
@@ -428,7 +428,7 @@ CPU-only forward 不是用户场景，仅用于同权重/同输入数值正确�
 
 ## 31. NeuralOperator GNO 的 KGE C++/ACLNN 关系路径打通
 
-新增 `cpp/qwen_host_orch/kge_gno_runner.cpp` 与 `scripts/bench_ai4s_gno_cpp.py`：
+新增 `cpp/adapters/ai4s/kge_gno_runner.cpp` 与 `scripts/bench_ai4s_gno_cpp.py`：
 - Host 预计算邻居关系计划（neighbors_index/row_splits/edges/groups/共享权重绑定）；
 - C++ 按 relation plan 在 Host 打包边特征，使用 ACLNN FP32 MatMul + Silu 执行共享 channel_mlp，再按 row_splits 做 segment sum 写回；
 - 与真实 NeuralOperator GNOBlock（含每轮 neighbor_search）在同一 CPU+NPU 用户路径对比。

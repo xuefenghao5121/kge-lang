@@ -10,7 +10,7 @@ KGE-LANG 默认关闭详细诊断，避免增加热路径开销；需要定位�
 ## 决策解释
 
 ```bash
-./cpp/qwen_host_orch/kge_moe_runner \
+./cpp/adapters/qwen/kge_moe_runner \
   --workload-dir /mnt/workspace/models/qwen_moe_workload \
   --mode relation_exec --planner decision --explain \
   --repeat 1 --iters 5

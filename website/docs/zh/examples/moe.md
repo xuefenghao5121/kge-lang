@@ -51,7 +51,7 @@ python3 scripts/prepare_shared_weight_workload.py
 ## 计划缓存与预绑定
 
 ```bash
-./cpp/qwen_host_orch/kge_moe_runner \
+./cpp/adapters/qwen/kge_moe_runner \
   --mode relation_exec \
   --workload-dir /mnt/workspace/models/qwen_moe_workload \
   --plan-cache --prepared --reference-check full \

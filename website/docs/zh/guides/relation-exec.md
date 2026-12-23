@@ -69,7 +69,7 @@ binding_binds, binding_rebuilds, binding_rebuild_ms, binding_groups
 共享权重 MoE（4 专家合并为 1 个物理组）：
 
 ```bash
-./cpp/qwen_host_orch/kge_moe_runner \
+./cpp/adapters/qwen/kge_moe_runner \
   --workload-dir /mnt/workspace/models/qwen_moe_shared_workload \
   --mode relation_exec --planner decision --row-limit 0 \
   --repeat 2 --iters 5 --reference-check full \
@@ -79,7 +79,7 @@ binding_binds, binding_rebuilds, binding_rebuild_ms, binding_groups
 1M token 长负载并行规划：
 
 ```bash
-./cpp/qwen_host_orch/kge_moe_runner \
+./cpp/adapters/qwen/kge_moe_runner \
   --workload-dir /mnt/workspace/models/qwen_moe_long_workload \
   --mode relation_exec --planner parallel --planner-threads 8 \
   --repeat 1 --iters 5 --reference-check sampled \
@@ -89,7 +89,7 @@ binding_binds, binding_rebuilds, binding_rebuild_ms, binding_groups
 Prepared MoE binding 与失效重建验证：
 
 ```bash
-./cpp/qwen_host_orch/kge_moe_runner \
+./cpp/adapters/qwen/kge_moe_runner \
   --mode relation_exec \
   --workload-dir /mnt/workspace/models/qwen_moe_workload \
   --repeat 1 --iters 5 --prepared --invalidate-binding-at 3 \

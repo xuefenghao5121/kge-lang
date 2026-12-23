@@ -26,16 +26,16 @@ The Host planning unit tests are CPU-only. Actual execution uses ACLNN device ke
 
 ```bash
 # Two-level planner/aggregate prototype
-bash cpp/qwen_host_orch/build_planner_agg.sh
+bash cpp/adapters/qwen/build_planner_agg.sh
 
 # Real MoE / multi-tower runner (also builds the relation planner)
-bash cpp/qwen_host_orch/build_moe.sh
+bash cpp/adapters/qwen/build_moe.sh
 
 # KV device runner
-bash cpp/qwen_host_orch/build_kv_runner.sh
+bash cpp/adapters/qwen/build_kv_runner.sh
 
 # Decision benchmark
-bash cpp/qwen_host_orch/build_decision_bench.sh
+bash cpp/adapters/qwen/build_decision_bench.sh
 ```
 
 Optional constrained-beam runner:
@@ -44,22 +44,22 @@ Optional constrained-beam runner:
 g++ -std=c++17 -O2 -pthread -Icpp/qwen_host_orch \
   -I/home/developer/Ascend/cann-9.2.0/include \
   -I/home/developer/Ascend/cann-9.2.0/include/aclnnop/level2 \
-  cpp/qwen_host_orch/kge_beam_runner.cpp \
+  cpp/adapters/qwen/kge_beam_runner.cpp \
   -L/home/developer/Ascend/cann-9.2.0/lib64 \
   -Wl,-rpath,/home/developer/Ascend/cann-9.2.0/lib64 \
   -lascendcl -lopapi -lnnopbase \
-  -o cpp/qwen_host_orch/kge_beam_runner
+  -o cpp/adapters/qwen/kge_beam_runner
 ```
 
 ## Run CPU unit tests
 
 ```bash
 g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror \
-  cpp/qwen_host_orch/test_relation_plan.cpp -o /tmp/kge-test-plan
+  cpp/kge/core/tests/test_relation_plan.cpp -o /tmp/kge-test-plan
 /tmp/kge-test-plan
 
 g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror \
-  cpp/qwen_host_orch/test_relation_decision.cpp -o /tmp/kge-test-decision
+  cpp/kge/core/tests/test_relation_decision.cpp -o /tmp/kge-test-decision
 /tmp/kge-test-decision
 ```
 
@@ -72,7 +72,7 @@ Prepare the shared-weight workload, then compare grouped execution against the d
 ```bash
 python3 scripts/prepare_shared_weight_workload.py
 
-./cpp/qwen_host_orch/kge_moe_runner \
+./cpp/adapters/qwen/kge_moe_runner \
   --workload-dir /mnt/workspace/models/qwen_moe_shared_workload \
   --mode relation_exec --planner decision --row-limit 0 \
   --repeat 2 --iters 5 --explain --json-out /tmp/shared.json
@@ -92,7 +92,7 @@ Useful fields in the JSON output:
 ## Enable caching and prepared binding
 
 ```bash
-./cpp/qwen_host_orch/kge_moe_runner \
+./cpp/adapters/qwen/kge_moe_runner \
   --mode relation_exec \
   --workload-dir /mnt/workspace/models/qwen_moe_workload \
   --repeat 1 --iters 10 --reference-check full \

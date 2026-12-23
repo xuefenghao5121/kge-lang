@@ -136,15 +136,15 @@ The existing summary (`reports/consolidated_results.md`) records OneRec-1.7B den
 
 ```bash
 source /home/developer/Ascend/cann-9.2.0/set_env.sh
-bash cpp/qwen_host_orch/build_moe.sh
-bash cpp/qwen_host_orch/build_kv_runner.sh
+bash cpp/adapters/qwen/build_moe.sh
+bash cpp/adapters/qwen/build_kv_runner.sh
 g++ -std=c++17 -O2 -pthread -Icpp/qwen_host_orch \
   -I/home/developer/Ascend/cann-9.2.0/include \
   -I/home/developer/Ascend/cann-9.2.0/include/aclnnop/level2 \
-  cpp/qwen_host_orch/kge_beam_runner.cpp \
+  cpp/adapters/qwen/kge_beam_runner.cpp \
   -L/home/developer/Ascend/cann-9.2.0/lib64 \
   -Wl,-rpath,/home/developer/Ascend/cann-9.2.0/lib64 \
-  -lascendcl -lopapi -lnnopbase -o cpp/qwen_host_orch/kge_beam_runner
+  -lascendcl -lopapi -lnnopbase -o cpp/adapters/qwen/kge_beam_runner
 
 python3 scripts/bench_before_after_npu.py --scenario moe --warmup 2 --iters 5
 python3 scripts/bench_before_after_npu.py --scenario moe_shared --warmup 2 --iters 5

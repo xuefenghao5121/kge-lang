@@ -117,7 +117,7 @@ ACLNN 和 GE 共享全部 Host 关系编排资产：
 
 ### 4.5 ACLNN 后端
 
-- 位置：`cpp/qwen_host_orch/kge_moe_runner.cpp`、`kge_kv_runner.cpp`、`kge_beam_runner.cpp`；
+- 位置：`cpp/adapters/qwen/kge_moe_runner.cpp`、`kge_kv_runner.cpp`、`kge_beam_runner.cpp`；
 - MoE/Multi：按 ExecutionPlan groups 调 `aclnnMatmul`、`aclnnSilu`、`aclnnMul`，FP32 路径支持 prepared binding、常驻 buffer、2 个输出 slot（≤512MB）、全部 group 先 launch 再单次 sync；
 - KV：ACLNN Gather + ReduceSum/ReduceMax，支持 plan cache 摊销与 KV plan dump；
 - Beam：Host Trie/branch 命令校验 + ACLNN MatMul；
@@ -185,8 +185,8 @@ ACLNN 和 GE 共享全部 Host 关系编排资产：
 
 ## 9. 源码索引
 
-- 关系与决策：`cpp/qwen_host_orch/relation_decision.hpp`、`relation_plan.hpp`、`execution_schedule.hpp`
-- 缓存/绑定：`cpp/qwen_host_orch/plan_cache.hpp`、`backend.hpp`
+- 关系与决策：`cpp/adapters/qwen/relation_decision.hpp`、`relation_plan.hpp`、`execution_schedule.hpp`
+- 缓存/绑定：`cpp/adapters/qwen/plan_cache.hpp`、`backend.hpp`
 - 后端 runner：`kge_moe_runner.cpp`、`kge_kv_runner.cpp`、`kge_beam_runner.cpp`
 - GE lowering/adapter：`scripts/kge_ge_lowering.py`、`ge_backend_adapter.py`、`ge_kv_adapter.py`、`ge_beam_adapter.py`、`ge_host_tensor.py`
 - 性能脚本与报告：`scripts/bench_before_after_npu.py`、`reports/backend_contract_validation*.md`
@@ -194,7 +194,7 @@ ACLNN 和 GE 共享全部 Host 关系编排资产：
 
 ## 25. TIGA 借鉴改造落地：关系重写管线 / 后端无关融合 / 成本校准与增量缓存基础
 
-1. **显式关系重写 Pass Pipeline**：新增 `cpp/qwen_host_orch/relation_rewrite.hpp`
+1. **显式关系重写 Pass Pipeline**：新增 `cpp/adapters/qwen/relation_rewrite.hpp`
    - canonicalize：按 read/write 对排序（无 member 时）；
    - fuse_same_expert：同 expert/共享权重 groups 合并（members start 偏移修正）；
    - deterministic group order + stats（groups_before/after/fused/canonicalized）。
@@ -281,7 +281,7 @@ CPU-only forward 不是用户场景，仅用于同权重/同输入数值正确�
 
 ## 31. NeuralOperator GNO 的 KGE C++/ACLNN 关系路径打通
 
-新增 `cpp/qwen_host_orch/kge_gno_runner.cpp` 与 `scripts/bench_ai4s_gno_cpp.py`：
+新增 `cpp/adapters/ai4s/kge_gno_runner.cpp` 与 `scripts/bench_ai4s_gno_cpp.py`：
 - Host 预计算邻居关系计划（neighbors_index/row_splits/edges/groups/共享权重绑定）；
 - C++ 按 relation plan 在 Host 打包边特征，使用 ACLNN FP32 MatMul + Silu 执行共享 channel_mlp，再按 row_splits 做 segment sum 写回；
 - 与真实 NeuralOperator GNOBlock（含每轮 neighbor_search）在同一 CPU+NPU 用户路径对比。
@@ -443,4 +443,4 @@ cpp/adapters/ai4s/         # AI4S（GNO / OpenFold 等）关系 schema 与 adapt
 scripts/adapters/          # 真实场景 benchmark / workload 导出脚本
 ```
 
-本次已将新增的模型无关 `progressive_relation.hpp` 移至 `cpp/kge/core/`，AI4S 专用 schema 移至 `cpp/adapters/ai4s/`；后续新代码不得继续堆在 `qwen_host_orch` 下，旧 runner 作为兼容路径逐步迁移。
+迁移已完成：模型无关头文件全部位于 `cpp/kge/core/`，Qwen/MoE/KV/Beam runner 位于 `cpp/adapters/qwen/`，GNO runner 位于 `cpp/adapters/ai4s/`，核心测试位于 `cpp/kge/core/tests/`；`qwen_host_orch` 目录已移除，后续新代码不得再引用该旧路径。

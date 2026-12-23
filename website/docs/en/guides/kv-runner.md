@@ -10,7 +10,7 @@ description: "Execute shared/tiled/direct KV plans with ACLNN kernels and prepar
 ## Usage
 
 ```bash
-./cpp/qwen_host_orch/kge_kv_runner \
+./cpp/adapters/qwen/kge_kv_runner \
   --pattern identical \
   --strategy auto \
   --op sum \

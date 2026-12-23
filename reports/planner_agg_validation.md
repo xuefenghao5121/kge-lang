@@ -5,7 +5,7 @@
 
 ## 1. 修正后的两级结构实现
 
-实现：`cpp/qwen_host_orch/kge_planner_agg_runner.cpp`（build：`build_planner_agg.sh`）。
+实现：`cpp/adapters/qwen/kge_planner_agg_runner.cpp`（build：`build_planner_agg.sh`）。
 
 **关系规划层（并行，纯 CPU）**
 - 对每条关系计算 InferShape/Tiling/打包偏移/校验信息（纯 Host 计算，不调用 ACL/CANN）；

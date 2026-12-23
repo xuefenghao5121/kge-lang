@@ -51,7 +51,7 @@ After parallel Host pack/scatter, plan-level async submission, and CostModel phy
 ## Prepared binding and plan cache
 
 ```bash
-./cpp/qwen_host_orch/kge_moe_runner \
+./cpp/adapters/qwen/kge_moe_runner \
   --mode relation_exec \
   --workload-dir /mnt/workspace/models/qwen_moe_workload \
   --plan-cache --prepared --reference-check full \

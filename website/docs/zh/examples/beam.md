@@ -28,13 +28,13 @@ python3 scripts/prepare_onerec_beam_workload.py
 g++ -std=c++17 -O2 -pthread -Icpp/qwen_host_orch \
   -I/home/developer/Ascend/cann-9.2.0/include \
   -I/home/developer/Ascend/cann-9.2.0/include/aclnnop/level2 \
-  cpp/qwen_host_orch/kge_beam_runner.cpp \
+  cpp/adapters/qwen/kge_beam_runner.cpp \
   -L/home/developer/Ascend/cann-9.2.0/lib64 \
   -Wl,-rpath,/home/developer/Ascend/cann-9.2.0/lib64 \
   -lascendcl -lopapi -lnnopbase \
-  -o cpp/qwen_host_orch/kge_beam_runner
+  -o cpp/adapters/qwen/kge_beam_runner
 
-./cpp/qwen_host_orch/kge_beam_runner \
+./cpp/adapters/qwen/kge_beam_runner \
   --workload-dir /mnt/workspace/models/onerec_beam_workload \
   --mode relation --iters 4 --planner-threads 8 --repeat 1 \
   --json-out /tmp/beam.json

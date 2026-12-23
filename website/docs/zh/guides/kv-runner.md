@@ -10,7 +10,7 @@ description: "通过 ACLNN 内核与 prepared device binding 执行 shared/tiled
 ## 基本用法
 
 ```bash
-./cpp/qwen_host_orch/kge_kv_runner \
+./cpp/adapters/qwen/kge_kv_runner \
   --pattern identical \
   --strategy auto \
   --op sum \

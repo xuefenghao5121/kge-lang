@@ -2,7 +2,7 @@
 
 验证日期：2026-12-20  
 代码版本：`02966328818afe1b89698090425e38114b0d0561`（`main`，提交 `0296632`）  
-验证范围：`cpp/qwen_host_orch/kge_moe_runner.cpp` 的 `relation_exec`、`grouped_exec` 在线执行路径及旧模式回归。稀疏 KV `proto/execution` 仍为 CPU 原型，本次未进行 NPU 移植或测试。
+验证范围：`cpp/adapters/qwen/kge_moe_runner.cpp` 的 `relation_exec`、`grouped_exec` 在线执行路径及旧模式回归。稀疏 KV `proto/execution` 仍为 CPU 原型，本次未进行 NPU 移植或测试。
 
 ## 1. 结论摘要
 
@@ -23,7 +23,7 @@
 | 架构 / 编译器 | aarch64 / g++ 13.3.0 |
 | CANN | 9.2.0（`/home/developer/Ascend/cann-9.2.0`） |
 | Python / NumPy（结果汇总） | Python 3.12 / NumPy 1.26.4 |
-| 构建命令 | `bash cpp/qwen_host_orch/build_moe.sh` |
+| 构建命令 | `bash cpp/adapters/qwen/build_moe.sh` |
 
 ## 3. 负载与口径
 
@@ -125,14 +125,14 @@ relation 的可测量增量主要是规划与成员覆盖检查；pack、H2D、l
 ```bash
 cd /mnt/workspace/xuefenghao/kge-lang
 source /home/developer/Ascend/cann-9.2.0/set_env.sh
-bash cpp/qwen_host_orch/build_moe.sh
+bash cpp/adapters/qwen/build_moe.sh
 
-./cpp/qwen_host_orch/kge_moe_runner \
+./cpp/adapters/qwen/kge_moe_runner \
   --workload-dir /mnt/workspace/models/qwen_moe_workload \
   --mode relation_exec --row-limit 0 \
   --repeat 1 --iters 1 --json-out /tmp/relation_exec.json
 
-./cpp/qwen_host_orch/kge_moe_runner \
+./cpp/adapters/qwen/kge_moe_runner \
   --workload-dir /mnt/workspace/models/qwen_moe_workload \
   --mode grouped_exec --row-limit 0 \
   --repeat 1 --iters 1 --json-out /tmp/grouped_exec.json

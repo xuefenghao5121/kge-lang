@@ -69,7 +69,7 @@ If a group's expert/rows does not match the bound descriptor, execution falls ba
 Shared-weight MoE (4 experts merged into 1 physical group):
 
 ```bash
-./cpp/qwen_host_orch/kge_moe_runner \
+./cpp/adapters/qwen/kge_moe_runner \
   --workload-dir /mnt/workspace/models/qwen_moe_shared_workload \
   --mode relation_exec --planner decision --row-limit 0 \
   --repeat 2 --iters 5 --reference-check full \
@@ -79,7 +79,7 @@ Shared-weight MoE (4 experts merged into 1 physical group):
 Parallel planning on a 1M-token long workload:
 
 ```bash
-./cpp/qwen_host_orch/kge_moe_runner \
+./cpp/adapters/qwen/kge_moe_runner \
   --workload-dir /mnt/workspace/models/qwen_moe_long_workload \
   --mode relation_exec --planner parallel --planner-threads 8 \
   --repeat 1 --iters 5 --reference-check sampled \
@@ -89,7 +89,7 @@ Parallel planning on a 1M-token long workload:
 Prepared MoE binding with invalidation test:
 
 ```bash
-./cpp/qwen_host_orch/kge_moe_runner \
+./cpp/adapters/qwen/kge_moe_runner \
   --mode relation_exec \
   --workload-dir /mnt/workspace/models/qwen_moe_workload \
   --repeat 1 --iters 5 --prepared --invalidate-binding-at 3 \

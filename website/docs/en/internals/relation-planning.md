@@ -67,4 +67,4 @@ Plans are checked internally for:
 
 ## Unit tests
 
-`cpp/qwen_host_orch/test_relation_plan.cpp` covers mapping, corruption, CPU expert numerical outputs, invalid routes, missing/duplicate rows, wrong member offsets, and cross-shard/group cases. Run it as shown in [Quick Start](../getting-started.md).
+`cpp/kge/core/tests/test_relation_plan.cpp` covers mapping, corruption, CPU expert numerical outputs, invalid routes, missing/duplicate rows, wrong member offsets, and cross-shard/group cases. Run it as shown in [Quick Start](../getting-started.md).

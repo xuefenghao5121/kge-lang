@@ -2,7 +2,7 @@
 
 Validation date: 2026-12-20  
 Code version: `02966328818afe1b89698090425e38114b0d0561` (`main`, commit `0296632`)  
-Scope: online `relation_exec` / `grouped_exec` execution paths in `cpp/qwen_host_orch/kge_moe_runner.cpp` and legacy-mode regression. Sparse KV `proto/execution` remains a CPU prototype and was not ported to NPU in this validation.
+Scope: online `relation_exec` / `grouped_exec` execution paths in `cpp/adapters/qwen/kge_moe_runner.cpp` and legacy-mode regression. Sparse KV `proto/execution` remains a CPU prototype and was not ported to NPU in this validation.
 
 ## 1. Summary
 
@@ -23,7 +23,7 @@ Scope: online `relation_exec` / `grouped_exec` execution paths in `cpp/qwen_host
 | Architecture / compiler | aarch64 / g++ 13.3.0 |
 | CANN | 9.2.0 (`/home/developer/Ascend/cann-9.2.0`) |
 | Python / NumPy (summary) | Python 3.12 / NumPy 1.26.4 |
-| Build command | `bash cpp/qwen_host_orch/build_moe.sh` |
+| Build command | `bash cpp/adapters/qwen/build_moe.sh` |
 
 ## 3. Workloads and Measurement Scope
 
@@ -125,14 +125,14 @@ On the NPU container:
 ```bash
 cd /mnt/workspace/xuefenghao/kge-lang
 source /home/developer/Ascend/cann-9.2.0/set_env.sh
-bash cpp/qwen_host_orch/build_moe.sh
+bash cpp/adapters/qwen/build_moe.sh
 
-./cpp/qwen_host_orch/kge_moe_runner \
+./cpp/adapters/qwen/kge_moe_runner \
   --workload-dir /mnt/workspace/models/qwen_moe_workload \
   --mode relation_exec --row-limit 0 \
   --repeat 1 --iters 1 --json-out /tmp/relation_exec.json
 
-./cpp/qwen_host_orch/kge_moe_runner \
+./cpp/adapters/qwen/kge_moe_runner \
   --workload-dir /mnt/workspace/models/qwen_moe_workload \
   --mode grouped_exec --row-limit 0 \
   --repeat 1 --iters 1 --json-out /tmp/grouped_exec.json

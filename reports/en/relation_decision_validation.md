@@ -575,13 +575,13 @@ Long workload and many-group cases:
 Reproduction commands:
 
 ```bash
-./cpp/qwen_host_orch/kge_moe_runner --mode relation_exec \
+./cpp/adapters/qwen/kge_moe_runner --mode relation_exec \
   --workload-dir /mnt/workspace/models/qwen_moe_workload \
   --repeat 1 --iters 10 --reference-check full --prepared
-./cpp/qwen_host_orch/kge_moe_runner --mode relation_exec --planner decision \
+./cpp/adapters/qwen/kge_moe_runner --mode relation_exec --planner decision \
   --workload-dir /mnt/workspace/models/qwen_moe_workload \
   --repeat 1 --iters 10 --reference-check full --prepared
-./cpp/qwen_host_orch/kge_moe_runner --mode relation_exec \
+./cpp/adapters/qwen/kge_moe_runner --mode relation_exec \
   --workload-dir /mnt/workspace/models/qwen_moe_workload \
   --row-limit 1 --repeat 1 --iters 5 --reference-check sampled --prepared
 ```
@@ -598,16 +598,16 @@ Reproduction commands:
 ```bash
 source /home/developer/Ascend/cann-9.2.0/set_env.sh
 g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror \
-  cpp/qwen_host_orch/test_relation_plan.cpp -o /tmp/kge-test-plan && /tmp/kge-test-plan
+  cpp/kge/core/tests/test_relation_plan.cpp -o /tmp/kge-test-plan && /tmp/kge-test-plan
 g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror \
-  cpp/qwen_host_orch/test_relation_decision.cpp -o /tmp/kge-test-decision && /tmp/kge-test-decision
-bash cpp/qwen_host_orch/build_moe.sh
+  cpp/kge/core/tests/test_relation_decision.cpp -o /tmp/kge-test-decision && /tmp/kge-test-decision
+bash cpp/adapters/qwen/build_moe.sh
 python3 scripts/prepare_shared_weight_workload.py
 
 for spec in "grouped_exec serial 0" "relation_exec serial 0" "relation_exec decision 0" \
             "grouped_exec serial 512" "relation_exec decision 512"; do
   set -- $spec
-  ./cpp/qwen_host_orch/kge_moe_runner \
+  ./cpp/adapters/qwen/kge_moe_runner \
     --workload-dir /mnt/workspace/models/qwen_moe_shared_workload \
     --mode "$1" --planner "$2" --row-limit "$3" --repeat 2 --iters 5
 done

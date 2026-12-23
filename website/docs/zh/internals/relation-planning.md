@@ -67,4 +67,4 @@ ExecutionPlan {
 
 ## 单元测试
 
-`cpp/qwen_host_orch/test_relation_plan.cpp` 覆盖映射、损坏计划、CPU 专家数值输出、非法路由、缺失/重复行、错误成员偏移以及跨分片/分组场景。运行方式见[快速上手](../getting-started.md)。
+`cpp/kge/core/tests/test_relation_plan.cpp` 覆盖映射、损坏计划、CPU 专家数值输出、非法路由、缺失/重复行、错误成员偏移以及跨分片/分组场景。运行方式见[快速上手](../getting-started.md)。

@@ -15,7 +15,7 @@ def sync(dev):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--neuralop-source", default="")
-    ap.add_argument("--runner", default="./cpp/qwen_host_orch/kge_gno_runner")
+    ap.add_argument("--runner", default="./cpp/adapters/ai4s/kge_gno_runner")
     ap.add_argument("--device", default="npu", choices=["npu", "cpu"])
     ap.add_argument("--points", type=int, default=256)
     ap.add_argument("--queries", type=int, default=128)

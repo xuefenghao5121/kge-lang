@@ -5,7 +5,7 @@ description: "relation_decision.hpp 中的关系合并、权重共享、KV 策�
 
 # 关系级决策层
 
-决策层（`cpp/qwen_host_orch/relation_decision.hpp`）位于原始关系与物理执行之间，回答几个问题：哪些关系可以合并？哪些权重可以共享？KV 策略是否安全且有收益？分组之间如何依赖？
+决策层（`cpp/adapters/qwen/relation_decision.hpp`）位于原始关系与物理执行之间，回答几个问题：哪些关系可以合并？哪些权重可以共享？KV 策略是否安全且有收益？分组之间如何依赖？
 
 ## 流程
 
@@ -55,4 +55,4 @@ relations
 
 ## 测试
 
-`cpp/qwen_host_orch/test_relation_decision.cpp` 覆盖关系合并、权重共享、KV union、tiling/fallback、依赖调度、映射损坏拒绝、并行等价与计划缓存行为。
+`cpp/kge/core/tests/test_relation_decision.cpp` 覆盖关系合并、权重共享、KV union、tiling/fallback、依赖调度、映射损坏拒绝、并行等价与计划缓存行为。

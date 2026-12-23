@@ -46,8 +46,8 @@ Build scripts source CANN headers/libraries:
 
 ```bash
 source /home/developer/Ascend/cann-9.2.0/set_env.sh
-bash cpp/qwen_host_orch/build_moe.sh
-bash cpp/qwen_host_orch/build_kv_runner.sh
+bash cpp/adapters/qwen/build_moe.sh
+bash cpp/adapters/qwen/build_kv_runner.sh
 ```
 
 For custom AscendC kernels in the repository, use `--npu-arch=dav-2201`; see the repository README and `cpp/minimal_npu_op/` for a minimal standalone example.

@@ -45,8 +45,8 @@ KGE-LANG 通过 ACL / ACLNN 面向真实 Ascend NPU 执行。报告中的验证�
 
 ```bash
 source /home/developer/Ascend/cann-9.2.0/set_env.sh
-bash cpp/qwen_host_orch/build_moe.sh
-bash cpp/qwen_host_orch/build_kv_runner.sh
+bash cpp/adapters/qwen/build_moe.sh
+bash cpp/adapters/qwen/build_kv_runner.sh
 ```
 
 仓库中的自定义 AscendC kernel 使用 `--npu-arch=dav-2201`；最小独立示例见仓库 README 与 `cpp/minimal_npu_op/`。

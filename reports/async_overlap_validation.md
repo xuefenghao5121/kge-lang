@@ -13,7 +13,7 @@
   继续规划并提交 batch i+1，仅最后统一 sync；输入常驻显存；每 expert 采样校验 `max_abs_err=0`，
   checksum 一致。
 
-脚本：`scripts/prepare_qwen_moe_long_chunk512.py`、`cpp/qwen_host_orch/kge_moe_runner.cpp`
+脚本：`scripts/prepare_qwen_moe_long_chunk512.py`、`cpp/adapters/qwen/kge_moe_runner.cpp`
 数据：`data/qwen_moe_async_validation/`
 
 ## 2. 真机结果（4 iters，共 4M tokens，ms）

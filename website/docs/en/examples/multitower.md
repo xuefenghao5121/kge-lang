@@ -18,7 +18,7 @@ The workload encodes multiple tower projections with different shapes/weights. T
 ## Run multi-tower component
 
 ```bash
-./cpp/qwen_host_orch/kge_moe_runner \
+./cpp/adapters/qwen/kge_moe_runner \
   --workload-dir /mnt/workspace/models/qwen_multitower_workload \
   --mode relation_exec --planner parallel --planner-threads 8 \
   --repeat 1 --iters 5 --json-out /tmp/multitower.json

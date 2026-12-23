@@ -5,7 +5,7 @@ Hardware: real NPU Ascend910_9362.
 ## Implementation
 - Real OneRec-1.7B tokenizer SID tokens (8192×3) → real a→b→c Trie (9280 edges);
 - 256 branch relations (depth 0/1/2); real OneRec hidden/embedding/lm_head (H=2048, V=176384);
-- C++ planner (`cpp/qwen_host_orch/kge_beam_runner.cpp`) traverses Trie prefixes per relation,
+- C++ planner (`cpp/adapters/qwen/kge_beam_runner.cpp`) traverses Trie prefixes per relation,
   builds valid child token lists and vocab constraint mask; relation parallel planner (16 threads)
   vs `bucketed_batched` serial planner baseline;
 - Aggregate execution: single ACLNN MatMul over 256 branches for logits; double-buffered async

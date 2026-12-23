@@ -5,7 +5,7 @@
 ## 实现
 - 真实 OneRec-1.7B tokenizer SID token（8192×3）构建 a→b→c 真实 Trie（9280 条边）；
 - 256 条 beam 分支关系（depth 0/1/2 混合），隐藏状态与 lm_head 权重取真实 OneRec 权重（H=2048，V=176384）；
-- C++ 关系规划层（`cpp/qwen_host_orch/kge_beam_runner.cpp`）：
+- C++ 关系规划层（`cpp/adapters/qwen/kge_beam_runner.cpp`）：
   - 每条关系遍历 Trie 前缀，生成合法子 token 列表与 vocab 约束 mask，计算校验/规划结果；
   - relation 模式并行规划（16 线程）；bucketed_batched 模式串行规划作为 batching 基线；
 - 聚合执行层：单次 ACLNN MatMul 对全部 256 分支计算 logits（bbox 16-bit），双缓冲输出；

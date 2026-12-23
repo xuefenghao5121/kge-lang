@@ -16,7 +16,7 @@
   关系 = `(request, expert)` 非空组，共 31 条关系；
 - 参考输出：每个 expert 按原 token 顺序打包后，用 torch_npu 执行相同 5 步算子链生成参考结果。
 
-文件：`scripts/prepare_qwen_moe_workload.py`、`cpp/qwen_host_orch/kge_moe_runner.cpp`
+文件：`scripts/prepare_qwen_moe_workload.py`、`cpp/adapters/qwen/kge_moe_runner.cpp`
 数据：`data/qwen_moe_validation/`
 
 ## 2. 三种执行策略

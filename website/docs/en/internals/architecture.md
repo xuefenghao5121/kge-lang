@@ -114,7 +114,7 @@ ACLNN and GE share all Host orchestration assets:
 
 ### 4.5 ACLNN backend
 
-- Location: `cpp/qwen_host_orch/kge_moe_runner.cpp`, `kge_kv_runner.cpp`, `kge_beam_runner.cpp`;
+- Location: `cpp/adapters/qwen/kge_moe_runner.cpp`, `kge_kv_runner.cpp`, `kge_beam_runner.cpp`;
 - MoE/Multi: ExecutionPlan-driven `aclnnMatmul`, `aclnnSilu`, `aclnnMul`; FP32 path supports prepared binding, resident buffers, 2 output slots (<=512MB), launch all groups then one sync;
 - KV: ACLNN Gather + ReduceSum/ReduceMax with plan cache amortization and KV plan dump;
 - Beam: Host Trie/branch command validation + ACLNN MatMul;
@@ -176,8 +176,8 @@ Current FP32 validation conclusions:
 
 ## 9. Source index
 
-- Relations/decisions: `cpp/qwen_host_orch/relation_decision.hpp`, `relation_plan.hpp`, `execution_schedule.hpp`
-- Cache/binding: `cpp/qwen_host_orch/plan_cache.hpp`, `backend.hpp`
+- Relations/decisions: `cpp/adapters/qwen/relation_decision.hpp`, `relation_plan.hpp`, `execution_schedule.hpp`
+- Cache/binding: `cpp/adapters/qwen/plan_cache.hpp`, `backend.hpp`
 - Backend runners: `kge_moe_runner.cpp`, `kge_kv_runner.cpp`, `kge_beam_runner.cpp`
 - GE lowering/adapters: `scripts/kge_ge_lowering.py`, `ge_backend_adapter.py`, `ge_kv_adapter.py`, `ge_beam_adapter.py`, `ge_host_tensor.py`
 - Benchmarks/reports: `scripts/bench_before_after_npu.py`, `reports/backend_contract_validation*.md`
@@ -185,7 +185,7 @@ Current FP32 validation conclusions:
 
 ## 25. TIGA-inspired changes: rewrite pipeline / backend-agnostic fusion / cost calibration and incremental cache foundation
 
-1. **Explicit relation rewrite pass pipeline**: added `cpp/qwen_host_orch/relation_rewrite.hpp`
+1. **Explicit relation rewrite pass pipeline**: added `cpp/adapters/qwen/relation_rewrite.hpp`
    - canonicalize read/write pairs (when no members);
    - fuse_same_expert: merge same-expert/shared-weight groups with member start offsets fixed;
    - deterministic group ordering + stats.
@@ -272,7 +272,7 @@ Conclusion: with static geometry/neighbor topology, relation-plan caching yields
 
 ## 31. NeuralOperator GNO KGE C++/ACLNN relation path wired
 
-Added `cpp/qwen_host_orch/kge_gno_runner.cpp` and `scripts/bench_ai4s_gno_cpp.py`:
+Added `cpp/adapters/ai4s/kge_gno_runner.cpp` and `scripts/bench_ai4s_gno_cpp.py`:
 - Host precomputes neighbor relation plan (neighbors_index/row_splits/edges/groups/shared weight binding);
 - C++ packs edge features on Host per relation plan, executes shared channel_mlp with ACLNN FP32 MatMul + Silu, then segment-sums by row_splits;
 - compared against real NeuralOperator GNOBlock (including per-call neighbor_search) on the same CPU+NPU user path.
@@ -434,4 +434,4 @@ cpp/adapters/ai4s/         # AI4S (GNO / OpenFold etc.) relation schema and adap
 scripts/adapters/          # real-scenario benchmark / workload export scripts
 ```
 
-This change moves the new model-agnostic `progressive_relation.hpp` to `cpp/kge/core/` and AI4S-specific schema to `cpp/adapters/ai4s/`; new code must not be added under `qwen_host_orch`, while legacy runners remain as compatibility paths during migration.
+Migration completed: all model-agnostic headers are in `cpp/kge/core/`, Qwen/MoE/KV/Beam runners in `cpp/adapters/qwen/`, GNO runner in `cpp/adapters/ai4s/`, and core tests in `cpp/kge/core/tests/`; `qwen_host_orch` has been removed and new code must not reference it.

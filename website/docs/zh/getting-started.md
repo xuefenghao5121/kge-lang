@@ -26,16 +26,16 @@ Host 规划单元测试可在 CPU 运行；实际执行使用 ACLNN 设备内核
 
 ```bash
 # 两级结构规划/聚合原型
-bash cpp/qwen_host_orch/build_planner_agg.sh
+bash cpp/adapters/qwen/build_planner_agg.sh
 
 # 真实 MoE / 多塔 runner（同时构建关系 planner）
-bash cpp/qwen_host_orch/build_moe.sh
+bash cpp/adapters/qwen/build_moe.sh
 
 # KV 设备 runner
-bash cpp/qwen_host_orch/build_kv_runner.sh
+bash cpp/adapters/qwen/build_kv_runner.sh
 
 # 决策基准
-bash cpp/qwen_host_orch/build_decision_bench.sh
+bash cpp/adapters/qwen/build_decision_bench.sh
 ```
 
 可选的约束 Beam runner：
@@ -44,22 +44,22 @@ bash cpp/qwen_host_orch/build_decision_bench.sh
 g++ -std=c++17 -O2 -pthread -Icpp/qwen_host_orch \
   -I/home/developer/Ascend/cann-9.2.0/include \
   -I/home/developer/Ascend/cann-9.2.0/include/aclnnop/level2 \
-  cpp/qwen_host_orch/kge_beam_runner.cpp \
+  cpp/adapters/qwen/kge_beam_runner.cpp \
   -L/home/developer/Ascend/cann-9.2.0/lib64 \
   -Wl,-rpath,/home/developer/Ascend/cann-9.2.0/lib64 \
   -lascendcl -lopapi -lnnopbase \
-  -o cpp/qwen_host_orch/kge_beam_runner
+  -o cpp/adapters/qwen/kge_beam_runner
 ```
 
 ## 运行 CPU 单元测试
 
 ```bash
 g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror \
-  cpp/qwen_host_orch/test_relation_plan.cpp -o /tmp/kge-test-plan
+  cpp/kge/core/tests/test_relation_plan.cpp -o /tmp/kge-test-plan
 /tmp/kge-test-plan
 
 g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror \
-  cpp/qwen_host_orch/test_relation_decision.cpp -o /tmp/kge-test-decision
+  cpp/kge/core/tests/test_relation_decision.cpp -o /tmp/kge-test-decision
 /tmp/kge-test-decision
 ```
 
@@ -72,7 +72,7 @@ g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror \
 ```bash
 python3 scripts/prepare_shared_weight_workload.py
 
-./cpp/qwen_host_orch/kge_moe_runner \
+./cpp/adapters/qwen/kge_moe_runner \
   --workload-dir /mnt/workspace/models/qwen_moe_shared_workload \
   --mode relation_exec --planner decision --row-limit 0 \
   --repeat 2 --iters 5 --explain --json-out /tmp/shared.json
@@ -92,7 +92,7 @@ JSON 中常用字段：
 ## 开启缓存与预绑定
 
 ```bash
-./cpp/qwen_host_orch/kge_moe_runner \
+./cpp/adapters/qwen/kge_moe_runner \
   --mode relation_exec \
   --workload-dir /mnt/workspace/models/qwen_moe_workload \
   --repeat 1 --iters 10 --reference-check full \

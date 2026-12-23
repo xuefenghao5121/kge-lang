@@ -10,7 +10,7 @@ KGE-LANG keeps diagnostics off the default hot path and exposes them explicitly 
 ## Decision explanation
 
 ```bash
-./cpp/qwen_host_orch/kge_moe_runner \
+./cpp/adapters/qwen/kge_moe_runner \
   --workload-dir /mnt/workspace/models/qwen_moe_workload \
   --mode relation_exec --planner decision --explain \
   --repeat 1 --iters 5

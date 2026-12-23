@@ -4,7 +4,7 @@ Measured on 2026-12-22 on real NPU `Ascend910_9362` with CANN 9.2.0.
 
 ## 1. Implemented
 
-- **Backend Contract / Registry (`cpp/qwen_host_orch/backend.hpp`)**
+- **Backend Contract / Registry (`cpp/adapters/qwen/backend.hpp`)**
   - `BackendCapabilities` declares ops, dtypes, async, graph_cache, max_group_rows;
   - `Registry::select()` selects the preferred backend by capability, falls back with typed reasons (`fallback_aclnn:unsupported dtype bf16`, `no_capable_backend:...`);
   - registers ACLNN (matmul/silu/mul/index_select/reduce_sum/amax, bf16/fp32) and GE (matmul/swish/mul, fp32) capabilities.
@@ -18,7 +18,7 @@ Measured on 2026-12-22 on real NPU `Ascend910_9362` with CANN 9.2.0.
   - C++ runner dumps the relation-centric `ExecutionPlan` (groups/reads/writes + schedule/fingerprint) to JSON or DOT;
   - adapter consumes the plan JSON as the sole grouping source, builds a CANN GE ES GraphBuilder graph (FP32 `MatMulV2`/`Swish`/`Mul`), executes it, and validates all rows against the workload reference by token mapping;
   - relation-centric boundary preserved: GE is only an execution backend.
-- **Plan-level Schedule / Buffer Lifecycle (`cpp/qwen_host_orch/execution_schedule.hpp`)**
+- **Plan-level Schedule / Buffer Lifecycle (`cpp/adapters/qwen/execution_schedule.hpp`)**
   - `build_schedule()` assigns buffer slots to groups, reports peak_rows/peak_bytes/double_buffered_groups, and computes a deterministic plan fingerprint;
   - `plan_to_json()` / `plan_to_dot()` emit execution plans/schedules for golden fixtures and debugging;
   - MoE runner JSON emits `backend/backend_reason/schedule_slots/schedule_peak_rows/schedule_peak_bytes/schedule_fingerprint`.
@@ -27,7 +27,7 @@ Measured on 2026-12-22 on real NPU `Ascend910_9362` with CANN 9.2.0.
 
 ```bash
 g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror \
-  cpp/qwen_host_orch/test_backend.cpp -o /tmp/kge-test-backend && /tmp/kge-test-backend
+  cpp/kge/core/tests/test_backend.cpp -o /tmp/kge-test-backend && /tmp/kge-test-backend
 ```
 
 Output:
@@ -43,7 +43,7 @@ Covers: GE BF16 capability fallback to ACLNN, GE FP32 selection, no-capable-back
 ### Backend capability
 
 ```bash
-./cpp/qwen_host_orch/kge_moe_runner \
+./cpp/adapters/qwen/kge_moe_runner \
   --workload-dir /mnt/workspace/models/qwen_moe_workload \
   --mode relation_exec --planner decision --prepared --repeat 1 --iters 2 \
   --backend auto --dump-plan /tmp/moe_plan.json
@@ -356,7 +356,7 @@ Next work stays on the Host orchestration track: relation planning/decision cost
 
 ## 25. TIGA-inspired changes: rewrite pipeline / backend-agnostic fusion / cost calibration and incremental cache foundation
 
-1. **Explicit relation rewrite pass pipeline**: added `cpp/qwen_host_orch/relation_rewrite.hpp`
+1. **Explicit relation rewrite pass pipeline**: added `cpp/adapters/qwen/relation_rewrite.hpp`
    - canonicalize read/write pairs (when no members);
    - fuse_same_expert: merge same-expert/shared-weight groups with member start offsets fixed;
    - deterministic group ordering + stats.
@@ -443,7 +443,7 @@ Conclusion: with static geometry/neighbor topology, relation-plan caching yields
 
 ## 31. NeuralOperator GNO KGE C++/ACLNN relation path wired
 
-Added `cpp/qwen_host_orch/kge_gno_runner.cpp` and `scripts/bench_ai4s_gno_cpp.py`:
+Added `cpp/adapters/ai4s/kge_gno_runner.cpp` and `scripts/bench_ai4s_gno_cpp.py`:
 - Host precomputes neighbor relation plan (neighbors_index/row_splits/edges/groups/shared weight binding);
 - C++ packs edge features on Host per relation plan, executes shared channel_mlp with ACLNN FP32 MatMul + Silu, then segment-sums by row_splits;
 - compared against real NeuralOperator GNOBlock (including per-call neighbor_search) on the same CPU+NPU user path.

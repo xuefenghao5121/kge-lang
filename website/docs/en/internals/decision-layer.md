@@ -5,7 +5,7 @@ description: "Relation merging, weight sharing, KV strategy selection, dependenc
 
 # Decision Layer
 
-The decision layer (`cpp/qwen_host_orch/relation_decision.hpp`) sits between raw relations and physical execution. It answers: what can be merged, what must be shared, which KV strategy is safe/profitable, and how groups depend on each other?
+The decision layer (`cpp/adapters/qwen/relation_decision.hpp`) sits between raw relations and physical execution. It answers: what can be merged, what must be shared, which KV strategy is safe/profitable, and how groups depend on each other?
 
 ## Pipeline
 
@@ -55,4 +55,4 @@ Plan statistics emit `kv_shared_groups`, `kv_tiled_groups`, `kv_direct_groups`, 
 
 ## Tests
 
-`cpp/qwen_host_orch/test_relation_decision.cpp` covers relation merge, weight sharing, KV union, tiling/fallback, dependency scheduling, mapping corruption rejection, parallel equivalence, and plan cache behavior.
+`cpp/kge/core/tests/test_relation_decision.cpp` covers relation merge, weight sharing, KV union, tiling/fallback, dependency scheduling, mapping corruption rejection, parallel equivalence, and plan cache behavior.
