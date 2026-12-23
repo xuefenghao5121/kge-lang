@@ -550,3 +550,10 @@ OpenFold PairTransition/Triangle 已改为使用共享 `HandlerRegistry`（按 `
 ## OpenFold handler 注册完全抽离 runner
 
 新增 `cpp/adapters/ai4s/openfold_handlers.hpp`：`bind_openfold_pair_handlers` / `bind_openfold_triangle_handlers` 统一负责所有 `op:role` handler 注册与 ACLNN lambda 实现；`kge_openfold_runner.cpp` 只准备 context（Eng/输入/权重 Lin/输出 pool）并调用 bind 函数，不再在 runner 中写任何 handler lambda 或 key 字符串。真机 PairTransition 复测：E2E≈0.983ms、max_err=1.49e-8、validation ok、interpreter_ok=1。
+
+## OpenFold C++/ACLNN batch + mask 支持
+
+- 二进制 workload 增加 batch 维 B 和显式 mask `[B,N,N]`；
+- `OpenFoldModuleContext` / handlers 支持 `[B,N,N,C]`、Triangle permute dims 带 batch、batched combine MatMul `[B*Ch,N,N]`；
+- PairTransition/Triangle handler 应用 mask（Pair 输出 mask-mul；Triangle sigmoid gate 后 mask-mul），支持 padded/多蛋白 batch 语义；
+- 真机 B=1 复测：Pair E2E≈0.969ms、max_err=1.49e-8；Triangle E2E≈2.059ms、max_err=7.45e-9，validation ok、interpreter_ok=1。

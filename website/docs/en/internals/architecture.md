@@ -541,3 +541,10 @@ Next migrate GNO/MoE/KV/Beam ACLNN op logic into this shared registry so runners
 ## OpenFold handler registration fully extracted from runner
 
 Added `cpp/adapters/ai4s/openfold_handlers.hpp`: `bind_openfold_pair_handlers` / `bind_openfold_triangle_handlers` own all `op:role` handler registration and ACLNN lambdas; `kge_openfold_runner.cpp` only prepares context (Eng/inputs/weights Lin/output pool) and calls bind functions, with no handler lambdas or key strings in the runner. Real-NPU PairTransition recheck: E2E~0.983ms, max_err=1.49e-8, validation ok, interpreter_ok=1.
+
+## OpenFold C++/ACLNN batch + mask support
+
+- workload binary now includes batch B and explicit mask `[B,N,N]`;
+- `OpenFoldModuleContext` / handlers support `[B,N,N,C]`, batch-aware Triangle permute dims, and batched combine MatMul `[B*Ch,N,N]`;
+- PairTransition/Triangle handlers apply mask (Pair output mask-mul; Triangle sigmoid gate mask-mul), enabling padded/multi-protein batch semantics;
+- real-NPU B=1 recheck: Pair E2E~0.969ms, max_err=1.49e-8; Triangle E2E~2.059ms, max_err=7.45e-9, validation ok, interpreter_ok=1.

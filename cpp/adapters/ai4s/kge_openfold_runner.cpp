@@ -2,12 +2,12 @@
 #include "openfold_handlers.hpp"
 #include <iostream>
 using namespace kge::aclnn;
-static kge::progressive::ScenarioPlan template_plan(const std::string& name, int N, int Cz) {
+static kge::progressive::ScenarioPlan template_plan(const std::string& name, int B, int N, int Cz) {
   auto tmpl = kge::progressive::builtin_template(name);
   kge::progressive::ScenarioPlan sp;
   kge::progressive::RelationModuleInstance in;
   in.id = 1; in.template_type = name; in.weight_storage = 1;
-  in.shape = {1, N, N, Cz}; in.write_ids = {1};
+  in.shape = {B, N, N, Cz}; in.write_ids = {1};
   auto prims = kge::progressive::expand_module_instance(tmpl, in);
   sp.instances.push_back(in);
   for (auto& p : prims) sp.primitives.push_back(std::move(p));
@@ -25,10 +25,12 @@ int main(int argc,char** argv){
   std::string bin,out; for(int i=1;i<argc;i++){std::string a=argv[i]; auto nx=[&]()->const char*{return (i+1<argc)?argv[++i]:"";}; if(a=="--bin")bin=nx(); else if(a=="--out")out=nx();}
   try{
     std::ifstream f(bin,std::ios::binary); if(!f)throw std::runtime_error("open");
-    int hdr[4]; f.read((char*)hdr,sizeof(hdr)); int type=hdr[0],N=hdr[1],Cz=hdr[2],Ch=hdr[3];
-    size_t rowsz=size_t(N)*N*Cz; auto z=rd(f,rowsz);
-    aclInit(nullptr); aclrtSetDevice(0); Eng e; e.model_rows=N*N; chk(aclrtCreateStream(&e.st),"stream");
-    MTensor zin=alloc_t(e,{N,N,Cz}); upload(zin.d,z);
+    int hdr[5]; f.read((char*)hdr,sizeof(hdr)); int type=hdr[0],N=hdr[1],Cz=hdr[2],Ch=hdr[3],B=hdr[4];
+    size_t rowsz=size_t(B)*N*N*Cz; auto z=rd(f,rowsz);
+    auto maskh=rd(f,size_t(B)*N*N);
+    aclInit(nullptr); aclrtSetDevice(0); Eng e; e.model_rows=B*N*N; chk(aclrtCreateStream(&e.st),"stream");
+    MTensor zin=alloc_t(e,{B,N,N,Cz}); upload(zin.d,z);
+    MTensor mask=alloc_t(e,{B,N,N,1}); upload(mask.d,maskh);
     auto wpos=f.tellg();
     MTensor zout; double last_ms=0.0;
     for(int rep=0;rep<2;++rep){ i64 t0=ns();
@@ -38,11 +40,11 @@ int main(int argc,char** argv){
       auto lw=alloc_t(e,{Cz}); upload(lw.d,len); auto lb_t=alloc_t(e,{Cz}); upload(lb_t.d,lb);
       MTensor zn=alloc_t(e,{N,N,Cz});
       Lin l1; l1.init(e,Cz,Ch,w1,b1); Lin l2; l2.init(e,Ch,Cz,w2,b2);
-      auto pt = template_plan("PairTransition", N, Cz);
+      auto pt = template_plan("PairTransition", B, N, Cz);
       const uint64_t out_id = (1ULL << 16) | 4ULL;
       std::vector<std::unique_ptr<MTensor>> pool;
       kge::progressive::HandlerRegistry reg;
-      OpenFoldModuleContext ctx{e, zin, N, Cz, Ch, pool};
+      OpenFoldModuleContext ctx{e, zin, N, Cz, Ch, B, pool}; ctx.mask = &mask;
       ctx.lwi = &lw; ctx.lbi = &lb_t; ctx.l1 = &l1; ctx.l2 = &l2;
       bind_openfold_pair_handlers(reg, ctx);
       if(!reg.missing_for(pt).empty()) throw std::runtime_error("missing PairTransition handlers");
@@ -63,11 +65,11 @@ int main(int argc,char** argv){
       Lin l_bg; l_bg.init(e,Cz,Ch,bgw,bgb); Lin l_bp; l_bp.init(e,Cz,Ch,bpw,bpb);
       Lin l_z; l_z.init(e,Ch,Cz,lzw,lzb); Lin l_g; l_g.init(e,Cz,Cz,lgw,lgb);
 
-      auto tp = template_plan("TriangleMultiplicativeUpdate", N, Cz);
+      auto tp = template_plan("TriangleMultiplicativeUpdate", B, N, Cz);
       const uint64_t out_id = (1ULL << 16) | 18ULL;
       std::vector<std::unique_ptr<MTensor>> pool;
       kge::progressive::HandlerRegistry reg;
-      OpenFoldModuleContext ctx{e, zin, N, Cz, Ch, pool};
+      OpenFoldModuleContext ctx{e, zin, N, Cz, Ch, B, pool}; ctx.mask = &mask;
       ctx.lwi = &lwi; ctx.lbi = &lbi; ctx.lwo = &lwo; ctx.lbo = &lbo;
       ctx.l_ag = &l_ag; ctx.l_ap = &l_ap; ctx.l_bg = &l_bg; ctx.l_bp = &l_bp;
       ctx.l_z = &l_z; ctx.l_g = &l_g;
@@ -81,7 +83,7 @@ int main(int argc,char** argv){
       e.last_interpreter_ok=1; e.last_interpreter_primitives=tp.primitives.size();
     }
     chk(aclrtSynchronizeStream(e.st),"sync"); i64 t1=ns(); last_ms=double(t1-t0)/1e6; }
-    std::vector<float> h(size_t(N)*N*Cz); chk(aclrtMemcpy(h.data(),h.size()*4,zout.d,h.size()*4,ACL_MEMCPY_DEVICE_TO_HOST),"d2h");
+    std::vector<float> h(size_t(B)*N*N*Cz); chk(aclrtMemcpy(h.data(),h.size()*4,zout.d,h.size()*4,ACL_MEMCPY_DEVICE_TO_HOST),"d2h");
     kge::progressive::ScenarioPlan psp;
     {
       auto tmpl=kge::progressive::builtin_template("PairModule");

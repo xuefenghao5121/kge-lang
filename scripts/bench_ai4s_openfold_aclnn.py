@@ -64,8 +64,9 @@ def main():
         ref=model(z_cpu).detach().float().cpu().reshape(N,N,c_z)
     tmpb=tempfile.mktemp(suffix='.bin'); tmpo=tempfile.mktemp(suffix='.bin')
     with open(tmpb,'wb') as f:
-        f.write(struct.pack('<4i',typ,N,c_z,Ch))
+        f.write(struct.pack('<5i',typ,N,c_z,Ch,1))
         f.write(np.ascontiguousarray(z_np,dtype=np.float32).tobytes())
+        f.write(np.ones(N*N,dtype=np.float32).tobytes())
         for p in params:
             f.write(np.ascontiguousarray(p.detach().float().cpu().numpy(),dtype=np.float32).tobytes())
     proc=subprocess.run([a.runner,'--bin',tmpb,'--out',tmpo],text=True,capture_output=True)
