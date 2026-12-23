@@ -75,3 +75,29 @@ description: "真实 OpenFold Evoformer 模块在 Ascend NPU 上的 forward 实�
 - 关系类型/字段由统一 schema 预定义：kind/op、weight/view、shape/layout、reads/writes、reducer、dependency、mapping contract；
 - 关系合并/分组必须由 rewrite pass + legality verifier 判断（同 op、同权重绑定、同 shape/dtype、写映射无冲突、padding 语义等价等），不能由用例脚本随意定义“新关系”；
 - AI4S 场景必须先完成真实模型→Relation IR 的正式映射与契约验证，再谈 KGE grouped/ExecutionPlan 收益。
+
+
+## 43. 场景补齐：OpenFold 多蛋白完整表与 KV plan_ms
+
+### OpenFold 多蛋白 variable-length 完整表（真实 fixture，NPU，FP32）
+长度 `[59,59,48,48,32,32]`（6 proteins，3 length groups，max59）：
+
+| 模块 | individual | padded_batch | grouped_by_length_prototype | validation |
+|---|---:|---:|---:|---|
+| TriangleMultiplicationOutgoing | 4.087ms | **1.290ms** | 2.650ms | ok |
+| PairTransition | **2.105ms** | 3.155ms | 2.957ms | ok |
+
+说明：`grouped_by_length_prototype` 仍为消融，不是正式 KGE plan；两模块最优策略不同（triangle padded batch 最优，pair individual 最优），需要 CostModel 在 formal PairModuleTemplate 实例组间选择。
+
+### KV GE 当前运行时 plan_ms（单独列）
+| 场景 | GE baseline exec | KGE+GE exec | KGE plan_ms |
+|---|---:|---:|---:|
+| KV identical sum | 0.838ms | 0.950ms | 1.020ms |
+| KV disjoint sum | 0.922ms | 0.934ms | 1.367ms |
+| KV identical max | 0.860ms | 0.925ms | 1.016ms |
+
+### 当前仍明确标记边界的场景
+- MoE 1M / 多塔 1M GE：按既定边界未测（不作为验收项，非遗漏）；
+- NeuralOperator FNO NPU：真实记录 `torch.fft.fftshift` 算子边界失败；
+- OpenFold 完整 AF2 pipeline：数据库/JAX/权重依赖边界，当前只做真实模块/fixture；
+- OpenFold 正式 KGE primitive ScenarioPlan 执行接入：尚未完成，不伪造 grouped KGE 收益。

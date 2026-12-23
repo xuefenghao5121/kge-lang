@@ -94,3 +94,29 @@ description: "按真实场景归档 KGE-LANG 的严格实验结果、强基线�
 | MoE/Multi 1M GE | — | — | **未测**：GE 1M 大 MatMul 按既定边界不作为验收项（非遗漏） |
 
 说明：AI4S 当前没有 GE 后端对照；GNO/OpenFold 的 KGE 路径是 ACLNN/C++ prototype；OpenFold 尚未完成正式 primitive RelationModule → ScenarioPlan 执行接入，因此不伪造 KGE grouped 结果。
+
+
+## 43. 场景补齐：OpenFold 多蛋白完整表与 KV plan_ms
+
+### OpenFold 多蛋白 variable-length 完整表（真实 fixture，NPU，FP32）
+长度 `[59,59,48,48,32,32]`（6 proteins，3 length groups，max59）：
+
+| 模块 | individual | padded_batch | grouped_by_length_prototype | validation |
+|---|---:|---:|---:|---|
+| TriangleMultiplicationOutgoing | 4.087ms | **1.290ms** | 2.650ms | ok |
+| PairTransition | **2.105ms** | 3.155ms | 2.957ms | ok |
+
+说明：`grouped_by_length_prototype` 仍为消融，不是正式 KGE plan；两模块最优策略不同（triangle padded batch 最优，pair individual 最优），需要 CostModel 在 formal PairModuleTemplate 实例组间选择。
+
+### KV GE 当前运行时 plan_ms（单独列）
+| 场景 | GE baseline exec | KGE+GE exec | KGE plan_ms |
+|---|---:|---:|---:|
+| KV identical sum | 0.838ms | 0.950ms | 1.020ms |
+| KV disjoint sum | 0.922ms | 0.934ms | 1.367ms |
+| KV identical max | 0.860ms | 0.925ms | 1.016ms |
+
+### 当前仍明确标记边界的场景
+- MoE 1M / 多塔 1M GE：按既定边界未测（不作为验收项，非遗漏）；
+- NeuralOperator FNO NPU：真实记录 `torch.fft.fftshift` 算子边界失败；
+- OpenFold 完整 AF2 pipeline：数据库/JAX/权重依赖边界，当前只做真实模块/fixture；
+- OpenFold 正式 KGE primitive ScenarioPlan 执行接入：尚未完成，不伪造 grouped KGE 收益。

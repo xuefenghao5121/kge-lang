@@ -99,3 +99,29 @@ Notes:
 | MoE/Multi 1M GE | — | — | **untested**: GE 1M large-MatMul out of acceptance boundary (not an omission) |
 
 Note: AI4S currently has no GE backend comparison; GNO/OpenFold KGE paths are ACLNN/C++ prototypes; OpenFold formal primitive RelationModule -> ScenarioPlan execution integration is not complete, so grouped KGE results are not fabricated.
+
+
+## 43. Scenario completion: OpenFold multi-protein full table and KV plan_ms
+
+### OpenFold multi-protein variable-length full table (real fixture, NPU, FP32)
+Lengths `[59,59,48,48,32,32]` (6 proteins, 3 length groups, max59):
+
+| Module | individual | padded_batch | grouped_by_length_prototype | validation |
+|---|---:|---:|---:|---|
+| TriangleMultiplicationOutgoing | 4.087ms | **1.290ms** | 2.650ms | ok |
+| PairTransition | **2.105ms** | 3.155ms | 2.957ms | ok |
+
+Note: `grouped_by_length_prototype` remains an ablation, not a formal KGE plan; optimal strategy differs by module (triangle prefers padded batch, pair prefers individual), requiring CostModel selection over formal PairModuleTemplate instance groups.
+
+### KV GE current-runtime plan_ms (separate)
+| Scenario | GE baseline exec | KGE+GE exec | KGE plan_ms |
+|---|---:|---:|---:|
+| KV identical sum | 0.838ms | 0.950ms | 1.020ms |
+| KV disjoint sum | 0.922ms | 0.934ms | 1.367ms |
+| KV identical max | 0.860ms | 0.925ms | 1.016ms |
+
+### Scenarios still explicitly marked as boundaries
+- MoE 1M / multi-tower 1M GE: untested by established boundary (not an acceptance metric, not an omission);
+- NeuralOperator FNO NPU: real `torch.fft.fftshift` operator boundary failure;
+- OpenFold full AF2 pipeline: database/JAX/weight dependency boundary; only real module/fixture benchmarks;
+- OpenFold formal KGE primitive ScenarioPlan execution: not integrated yet; no fabricated grouped KGE gains.
