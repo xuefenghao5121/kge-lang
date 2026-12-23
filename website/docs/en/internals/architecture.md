@@ -526,3 +526,5 @@ Real-NPU recheck:
 ### Shared HandlerRegistry abstraction
 
 Added `cpp/kge/core/progressive_handler_registry.hpp` and `test_handler_registry.cpp`: backends register handler groups once by `op+role` / `op` / `op:*`, `install()` into `PrimitiveInterpreter`, and `missing_for(ScenarioPlan)` performs capability checks before execution; unit test verifies 7 GNO primitives install/execute and missing handlers are reported. ACLNN/GE/OpenFold/GNO/MoE should share this registry instead of duplicating hand-written key strings.
+
+OpenFold PairTransition/Triangle now use shared `HandlerRegistry` (`op:role` keys, `missing_for` capability check, `install()` into `PrimitiveInterpreter`). GNO/MoE/KV/Beam still have legacy hand-written ACLNN runners and are not yet migrated to the shared registry; migrate them next so runners only load ScenarioPlan/weights/IO.

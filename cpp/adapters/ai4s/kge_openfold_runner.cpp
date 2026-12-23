@@ -9,6 +9,7 @@
 #include "aclnn_layer_norm.h"
 #include "progressive_adapter.hpp"
 #include "progressive_executor.hpp"
+#include "progressive_handler_registry.hpp"
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -107,8 +108,8 @@ int main(int argc,char** argv){
       const uint64_t out_id = (1ULL << 16) | 4ULL;
       std::vector<std::unique_ptr<MTensor>> pool;
       auto hold=[&](MTensor&& m)->void*{ pool.push_back(std::make_unique<MTensor>(std::move(m))); return pool.back().get(); };
-      kge::progressive::PrimitiveInterpreter interp;
-      interp.register_handler("LayerNorm:ln",[&](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>&,kge::progressive::ExecContext&){
+      kge::progressive::HandlerRegistry reg;
+      reg.register_key("LayerNorm:ln",[&](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>&,kge::progressive::ExecContext&){
         e.layernorm(zin.t,lw.t,lb_t.t,Cz,zn.d?zn.t:zn.t); kge::progressive::ExecValue v; v.data=hold(MTensor{zn.d,zn.sh,zn.t}); return v;});
       interp.register_handler("MatMul:lin1",[&](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>& args,kge::progressive::ExecContext&){
         MTensor* in=static_cast<MTensor*>(args[0].data); auto h=l1.run(e,*in,{N,N,Ch}); kge::progressive::ExecValue v; v.data=hold(std::move(h)); return v;});
@@ -117,6 +118,8 @@ int main(int argc,char** argv){
       interp.register_handler("MatMul:lin2",[&](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>& args,kge::progressive::ExecContext&){
         MTensor* in=static_cast<MTensor*>(args[0].data); MTensor hflat=*in; hflat.t=Eng::mk(hflat.d,{e.model_rows,Ch}); hflat.sh={e.model_rows,Ch};
         auto o=l2.run(e,hflat,{N,N,Cz}); kge::progressive::ExecValue v; v.data=hold(std::move(o)); return v;});
+      if(!reg.missing_for(pt).empty()) throw std::runtime_error("missing PairTransition handlers");
+      kge::progressive::PrimitiveInterpreter interp; reg.install(interp);
       auto ires=interp.execute(pt);
       if(!ires.ok) throw std::runtime_error("PairTransition interpreter failed: "+ires.error);
       auto it=ires.outputs.find(out_id); if(it==ires.outputs.end()) throw std::runtime_error("missing PairTransition output");
@@ -138,8 +141,8 @@ int main(int argc,char** argv){
       std::vector<std::unique_ptr<MTensor>> pool;
       auto hold=[&](MTensor&& m)->void*{ pool.push_back(std::make_unique<MTensor>(std::move(m))); return pool.back().get(); };
       auto arg=[&](const std::vector<kge::progressive::ExecValue>& a,size_t i)->MTensor*{return static_cast<MTensor*>(a[i].data);};
-      kge::progressive::PrimitiveInterpreter interp;
-      interp.register_handler("LayerNorm:ln_in",[&](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>&,kge::progressive::ExecContext&){
+      kge::progressive::HandlerRegistry reg;
+      reg.register_key("LayerNorm:ln_in",[&](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>&,kge::progressive::ExecContext&){
         MTensor o=alloc_t(e,{N,N,Cz}); e.layernorm(zin.t,lwi.t,lbi.t,Cz,o.t); kge::progressive::ExecValue v; v.data=hold(std::move(o)); return v;});
       auto reg_lin=[&](const std::string& key,Lin& lin,int in_d,int out_d,const std::vector<int64_t>& sh){
         interp.register_handler(key,[&lin,in_d,out_d,sh,&hold,&arg,&e](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>& args,kge::progressive::ExecContext&){
@@ -174,6 +177,8 @@ int main(int argc,char** argv){
         kge::progressive::ExecValue v; v.data=hold(std::move(o)); return v;});
       interp.register_handler("LayerNorm:ln_out",[&](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>& args,kge::progressive::ExecContext&){
         MTensor* in=arg(args,0); MTensor o=alloc_t(e,{N,N,Ch}); e.layernorm(in->t,lwo.t,lbo.t,Ch,o.t); kge::progressive::ExecValue v; v.data=hold(std::move(o)); return v;});
+      if(!reg.missing_for(tp).empty()) throw std::runtime_error("missing Triangle handlers");
+      kge::progressive::PrimitiveInterpreter interp; reg.install(interp);
       auto ires=interp.execute(tp);
       if(!ires.ok) throw std::runtime_error("Triangle interpreter failed: "+ires.error);
       auto it=ires.outputs.find(out_id); if(it==ires.outputs.end()) throw std::runtime_error("missing Triangle output");

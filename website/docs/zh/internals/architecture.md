@@ -535,3 +535,5 @@ KV/Beam runner 仍输出 progressive plan 校验字段，但 GE KV/Beam adapter 
 ### 共享 HandlerRegistry 抽象
 
 新增 `cpp/kge/core/progressive_handler_registry.hpp` 与 `test_handler_registry.cpp`：后端可按 `op+role` / `op` / `op:*` 一次性注册 handler 组，`install()` 到 `PrimitiveInterpreter`，`missing_for(ScenarioPlan)` 在执行前做 capability 检查；单测验证 7 个 GNO primitives 全部可安装执行、缺失 handler 全部可报告。后续 ACLNN/GE/OpenFold/GNO/MoE 共用同一 registry，而不是各自手写 key 字符串。
+
+OpenFold PairTransition/Triangle 已改为使用共享 `HandlerRegistry`（按 `op:role` 返回 key 注册、`missing_for` capability 检查、`install()` 到 `PrimitiveInterpreter`）。GNO/MoE/KV/Beam 仍存在 legacy 手写 ACLNN runner，尚未完成迁移到共享 registry；后续应逐个迁移，runner 只保留 ScenarioPlan/weights/输入输出加载。

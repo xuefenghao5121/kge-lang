@@ -14,6 +14,9 @@ class HandlerRegistry {
   void register_role(OpKind op, const std::string& role, PrimitiveHandler handler) {
     entries_[std::string(op_name(op)) + ":" + role] = std::move(handler);
   }
+  void register_key(const std::string& key, PrimitiveHandler handler) {
+    entries_[key] = std::move(handler);
+  }
   void register_roles(OpKind op, const std::vector<std::string>& roles,
                       PrimitiveHandler handler) {
     for (const auto& r : roles) register_role(op, r, handler);
