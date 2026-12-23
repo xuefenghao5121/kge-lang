@@ -540,3 +540,16 @@ Real NPU (FP32, same vectorized baseline, CPU+NPU path):
 | 512/256 hidden32 | 1.431ms | **0.438ms** | **3.3x** | max_err=0.0, ok |
 
 Conclusion: after removing hidden Host roundtrips and per-op syncs, the KGE C++/ACLNN relation path beats the strong vectorized PyTorch baseline with exact numerical validation; next lower Host segment sum to ACLNN and scale up.
+
+
+## 36. GNO real-device Cold/Steady aligned protocol
+
+`kge_gno_runner.cpp` adds cold_prep (rebuild Host edge features + H2D per iteration) and emits `cold_e2e_ms` and `steady_e2e_ms`. `bench_ai4s_gno_cpp.py` adds an aligned baseline steady path (inputs resident on NPU, only output D2H):
+
+Real NPU FP32 (CPU+NPU user path, vectorized strong baseline):
+| Config | baseline cold / steady | KGE cold / steady | cold speedup | steady speedup | validation |
+|---|---:|---:|---:|---:|---:|
+| 128/64 hidden16 | 0.657 / 0.550ms | **0.138 / 0.128ms** | **4.8x** | **4.3x** | max_err=0.0, ok |
+| 512/256 hidden32 | 1.408 / 1.296ms | **0.677 / 0.438ms** | **2.1x** | **3.0x** | max_err=0.0, ok |
+
+Conclusion: after aligning Cold (input H2D/pack included) and Steady (inputs resident, only output D2H), the KGE C++/ACLNN relation path still beats the strong vectorized PyTorch baseline with exact validation; next lower Host segment sum and test larger scale/dynamic topology.

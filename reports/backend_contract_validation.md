@@ -525,3 +525,16 @@ CPU-only forward 不是用户场景，仅用于同权重/同输入数值正确�
 | 512/256 hidden32 | 1.431ms | **0.438ms** | **3.3×** | max_err=0.0，ok |
 
 结论：消除 hidden Host roundtrip 和逐算子同步后，KGE C++/ACLNN relation path 在同口径下显著快于强 vectorized PyTorch baseline，且数值完全一致；后续可继续将 Host segment sum 下沉 ACLNN 并扩大规模测试。
+
+
+## 36. GNO 真机 Cold/Steady 双口径对齐
+
+`kge_gno_runner.cpp` 新增 cold_prep：每轮重建 Host edge features + H2D；输出 `cold_e2e_ms` 与 `steady_e2e_ms`。`bench_ai4s_gno_cpp.py` 同步增加 baseline steady 口径（输入常驻 NPU，仅输出 D2H），实现严格对齐：
+
+真机 NPU FP32（CPU+NPU 用户路径，vectorized strong baseline）：
+| 配置 | baseline cold / steady | KGE cold / steady | cold 加速 | steady 加速 | validation |
+|---|---:|---:|---:|---:|---:|
+| 128/64 hidden16 | 0.657 / 0.550ms | **0.138 / 0.128ms** | **4.8×** | **4.3×** | max_err=0.0，ok |
+| 512/256 hidden32 | 1.408 / 1.296ms | **0.677 / 0.438ms** | **2.1×** | **3.0×** | max_err=0.0，ok |
+
+结论：在对齐 Cold（含输入 H2D/pack）与 Steady（输入常驻、仅输出 D2H）口径后，KGE C++/ACLNN relation path 仍显著快于强 vectorized PyTorch baseline，且数值严格一致；下一步继续下沉 Host segment sum 并扩大规模和动态 topology 验证。

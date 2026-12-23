@@ -83,6 +83,20 @@ def main():
         out.index_add_(1, q_idx, k)
         return out
 
+    # steady user path: inputs resident on NPU, only output D2H inside timing
+    y_dev, x_dev, fy_dev = y_cpu.to(dev), x_cpu.to(dev), fy_cpu.to(dev)
+    def baseline_vectorized_runtime(yd, xd, fyd):
+        agg = torch.cat([yd[nbr_t], xd[q_idx]], dim=-1).unsqueeze(0).expand(a.batch, -1, -1)
+        in_f = fyd[:, nbr_t, :]
+        agg = torch.cat([agg, in_f], dim=-1)
+        k = model.integral_transform.channel_mlp(agg.reshape(-1, agg.shape[-1])).reshape(a.batch, E, a.channels) * in_f
+        out = torch.zeros(a.batch, a.queries, a.channels, device=dev)
+        out.index_add_(1, q_idx, k)
+        return out
+
+    def baseline_steady():
+        return baseline_vectorized_runtime(y_dev, x_dev, fy_dev)
+
     def measure(fn):
         with torch.no_grad():
             for _ in range(a.warmup):
@@ -97,6 +111,7 @@ def main():
     base_out, base_h, base_e = measure(baseline_step)
     cached_out, cached_h, cached_e = measure(baseline_cached_nbr)
     vec_out, vec_h, vec_e = measure(baseline_vectorized)
+    steady_out, steady_h, steady_e = measure(baseline_steady)
     proc = subprocess.run([a.runner, "--bin", tmp_bin, "--out", tmp_out,
                            "--iters", str(a.iters), "--warmup", str(a.warmup)],
                           text=True, capture_output=True)
@@ -120,8 +135,14 @@ def main():
         "baseline_vectorized_e2e_ms": vec_e,
         "native_vs_cached_nbr_max_abs_err": native_vs_cached,
         "vectorized_vs_cached_max_abs_err": float((cached_out - vec_out).abs().max()),
+        "baseline_steady_host_ms": steady_h,
+        "baseline_steady_e2e_ms": steady_e,
         "kge_cpp_host_ms": cpp_json["host_ms_per_iter"],
         "kge_cpp_e2e_ms": cpp_json["e2e_ms_per_iter"],
+        "kge_cpp_steady_ms": cpp_json["steady_e2e_ms"],
+        "kge_cpp_cold_ms": cpp_json["cold_e2e_ms"],
+        "steady_speedup_vs_vectorized": steady_e / max(cpp_json["steady_e2e_ms"], 1e-9),
+        "cold_speedup_vs_vectorized": vec_e / max(cpp_json["cold_e2e_ms"], 1e-9),
         "host_speedup": base_h / max(cpp_json["host_ms_per_iter"], 1e-9),
         "e2e_speedup": base_e / max(cpp_json["e2e_ms_per_iter"], 1e-9),
         "host_speedup_vs_cached_nbr": cached_h / max(cpp_json["host_ms_per_iter"], 1e-9),

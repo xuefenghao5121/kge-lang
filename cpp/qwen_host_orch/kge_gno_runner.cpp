@@ -135,12 +135,26 @@ int main(int argc, char** argv) {
         for(int c=0;c<w.C;++c) y[(size_t(b)*w.Q+q)*w.C+c]+=hc[size_t(r)*w.C+c]*infe[size_t(r)*w.C+c];
       }
     };
+    auto cold_prep=[&](){
+      for (int b=0;b<w.B;++b) for (int e=0;e<w.E;++e) {
+        int r=b*w.E+e; int q=edge_q[e]; int nb=w.neigh[e];
+        float* dst=&xin[size_t(r)*(in_dim+1)];
+        dst[0]=w.y[nb*2]; dst[1]=w.y[nb*2+1]; dst[2]=w.x[q*2]; dst[3]=w.x[q*2+1];
+        for (int c=0;c<w.C;++c) { float v=w.fy[(size_t(b)*w.N+nb)*w.C+c]; dst[4+c]=v; infe[size_t(r)*w.C+c]=v; }
+        dst[in_dim]=1.0f;
+      }
+      chk(aclrtMemcpy(dx0,xin.size()*4,xin.data(),xin.size()*4,ACL_MEMCPY_HOST_TO_DEVICE),"h2d cold");
+    };
     for(int i=0;i<warmup;i++) run();
-    std::vector<double> es; i64 e2e=0;
-    for(int i=0;i<iters;i++){ i64 t0=ns(); run(); i64 t1=ns(); e2e+=t1-t0; es.push_back(double(t1-t0)/1e6); }
+    i64 steady=0, cold=0;
+    for(int i=0;i<iters;i++){ i64 t0=ns(); run(); steady+=ns()-t0; }
+    for(int i=0;i<iters;i++){ i64 t0=ns(); cold_prep(); run(); cold+=ns()-t0; }
     std::ofstream fo(out, std::ios::binary); fo.write((char*)y.data(), y.size()*4);
     std::cout << "{\"backend\":\"aclnn\",\"precision\":\"fp32\",\"groups\":1,\"rows\":"<<rows
-              <<",\"e2e_ms_per_iter\":"<<double(e2e)/1e6/iters<<",\"host_ms_per_iter\":"<<double(e2e)/1e6/iters
+              <<",\"steady_e2e_ms\":"<<double(steady)/1e6/iters
+              <<",\"cold_e2e_ms\":"<<double(cold)/1e6/iters
+              <<",\"e2e_ms_per_iter\":"<<double(cold)/1e6/iters
+              <<",\"host_ms_per_iter\":"<<double(cold)/1e6/iters
               <<",\"iters\":"<<iters<<"}\n";
   } catch (std::exception& e) { std::cerr << "ERROR: " << e.what() << "\n"; return 1; }
   return 0;
