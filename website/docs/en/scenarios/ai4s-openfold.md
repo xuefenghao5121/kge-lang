@@ -140,3 +140,21 @@ Real-NPU results (fixture N=59, c_z=16, c_hidden=8):
 | TriangleMultiplicationOutgoing | **2.0017ms** | **0.0** | ok | 1 |
 
 Note: these are real OpenFold primitive executions via C++/ACLNN with progressive ScenarioPlan verification; full AF2 pipeline still has database/JAX boundary; generic interpreter abstraction can be further generalized, but PairTransition/Triangle execution paths are now wired.
+
+
+## 48. OpenFold multi-protein variable-length real C++/ACLNN execution
+
+Added `scripts/bench_ai4s_openfold_multi_aclnn.py`, executing six proteins `[59,59,48,48,32,32]` with real C++ batch+mask runner for individual / grouped_by_length / padded_batch formal ScenarioPlans, validated against real OpenFold PyTorch modules per protein:
+
+| Module | Strategy | groups | C++/ACLNN E2E (sum of group steady times) | max_abs_err | validation |
+|---|---|---:|---:|---:|---|
+| PairTransition | individual | 6 | 5.772ms | 1e-8 | ok |
+| PairTransition | grouped_by_length | 3 | 4.689ms | 1e-8 | ok |
+| PairTransition | padded_batch | 1 | **1.017ms** | 1e-8 | ok |
+| TriangleMultiplicationOutgoing | individual | 6 | 16.181ms | 1e-8 | ok |
+| TriangleMultiplicationOutgoing | grouped_by_length | 3 | 8.677ms | 1e-8 | ok |
+| TriangleMultiplicationOutgoing | padded_batch | 1 | **5.524ms** | 1e-8 | ok |
+
+- all three strategies pass real C++/ACLNN batch+mask execution and validation;
+- padded_batch is fastest on this workload/device (launch consolidation outweighs padding waste);
+- note: E2E is sum of per-group steady execution inside C++ runners; full AF2 pipeline remains bounded by database/JAX constraints.

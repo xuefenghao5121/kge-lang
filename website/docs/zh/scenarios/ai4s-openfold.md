@@ -133,3 +133,21 @@ description: "真实 OpenFold Evoformer 模块在 Ascend NPU 上的 forward 实�
 | TriangleMultiplicationOutgoing | **2.0017ms** | **0.0** | ok | 1 |
 
 说明：这是真实 OpenFold primitive 经 C++/ACLNN 执行并通过 progressive ScenarioPlan 校验；完整 AF2 pipeline 仍受数据库/JAX 边界限制；generic interpreter 抽象仍可继续泛化，但 PairTransition/Triangle 两条真实模块执行已打通。
+
+
+## 48. OpenFold 多蛋白 variable-length 真实 C++/ACLNN 执行
+
+新增 `scripts/bench_ai4s_openfold_multi_aclnn.py`，使用 C++ batch+mask runner 真实执行 `[59,59,48,48,32,32]` 六个蛋白的 individual / grouped_by_length / padded_batch 三种正式 ScenarioPlan 策略，并与真实 OpenFold PyTorch 模块逐蛋白对比：
+
+| 模块 | 策略 | groups | C++/ACLNN E2E（各 group steady 之和） | max_abs_err | validation |
+|---|---|---:|---:|---:|---|
+| PairTransition | individual | 6 | 5.772ms | 1e-8 | ok |
+| PairTransition | grouped_by_length | 3 | 4.689ms | 1e-8 | ok |
+| PairTransition | padded_batch | 1 | **1.017ms** | 1e-8 | ok |
+| TriangleMultiplicationOutgoing | individual | 6 | 16.181ms | 1e-8 | ok |
+| TriangleMultiplicationOutgoing | grouped_by_length | 3 | 8.677ms | 1e-8 | ok |
+| TriangleMultiplicationOutgoing | padded_batch | 1 | **5.524ms** | 1e-8 | ok |
+
+- 三种策略均通过真实 C++/ACLNN batch+mask 执行与 validation；
+- padded_batch 在当前负载/设备下最快（launch 合并收益大于 padding waste）；
+- 说明：E2E 是各 group 在 C++ runner 内 steady 执行时间之和；完整 AF2 pipeline 仍受数据库/JAX 边界限制。
