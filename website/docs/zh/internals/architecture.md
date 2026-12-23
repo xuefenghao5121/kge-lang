@@ -546,3 +546,7 @@ OpenFold PairTransition/Triangle 已改为使用共享 `HandlerRegistry`（按 `
 - OpenFold PairTransition/Triangle runner 已改为包含该共享 backend，不再重复包含/定义 ACLNN tensor/op plumbing。
 
 后续 GNO/MoE/KV/Beam 迁移时将把其 ACLNN op logic 注册进该共享 registry，runner 仅保留 ScenarioPlan/weights/IO 加载。
+
+## OpenFold handler 注册完全抽离 runner
+
+新增 `cpp/adapters/ai4s/openfold_handlers.hpp`：`bind_openfold_pair_handlers` / `bind_openfold_triangle_handlers` 统一负责所有 `op:role` handler 注册与 ACLNN lambda 实现；`kge_openfold_runner.cpp` 只准备 context（Eng/输入/权重 Lin/输出 pool）并调用 bind 函数，不再在 runner 中写任何 handler lambda 或 key 字符串。真机 PairTransition 复测：E2E≈0.983ms、max_err=1.49e-8、validation ok、interpreter_ok=1。
