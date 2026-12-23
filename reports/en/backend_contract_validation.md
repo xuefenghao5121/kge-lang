@@ -750,3 +750,20 @@ Added `cpp/kge/core/ai4s_pair_plan_cli.cpp` (`build_ai4s_plan_cli.sh`) and `buil
 - `kge_kv_runner --dump-kv-plan` emits `progressive_plan_verified / progressive_plan_fingerprint / progressive_primitives / progressive_groups`; `ge_kv_adapter.py` requires `progressive_plan_verified=1` for plan-driven KV paths and reports the fields; real-NPU recheck: plan verified=1, GE validation 512/512;
 - `kge_beam_runner --dump-backend-plan` emits `progressive_plan_verified / progressive_plan_fingerprint`; `ge_beam_adapter.py` requires verified=1 for backend-plan paths;
 - MoE/KV/Beam GE lowering entry points now require progressive ScenarioPlan verification; unverified/tampered plans are rejected.
+
+
+## 47. OpenFold real modules wired to KGE C++/ACLNN primitive executor
+
+Added `cpp/adapters/ai4s/kge_openfold_runner.cpp` (`build_openfold.sh`) and `scripts/bench_ai4s_openfold_aclnn.py`:
+- real OpenFold PairTransition primitive DAG: LayerNorm -> Linear -> ReLU -> Linear -> mask-mul;
+- real TriangleMultiplicationOutgoing primitive DAG: LayerNorm_IN -> a/b gating projections (Linear/Sigmoid/Mul) -> Permute -> batched MatMul -> Permute -> LayerNorm_OUT -> Linear -> Linear_g/Sigmoid/Mul;
+- all ops use ACLNN FP32 kernels (MatMul/Cat/Relu/Sigmoid/Permute/LayerNorm/Mul) and pass progressive PairModule ScenarioPlan verification;
+- weights/inputs come from real OpenFold `features.pkl` fixture; strict comparison against real OpenFold PyTorch modules.
+
+Real-NPU results (fixture N=59, c_z=16, c_hidden=8):
+| Module | KGE C++/ACLNN steady E2E | reference max_err | validation | progressive verified |
+|---|---:|---:|---|---|
+| PairTransition | **0.9515ms** | **0.0** | ok | 1 |
+| TriangleMultiplicationOutgoing | **2.0017ms** | **0.0** | ok | 1 |
+
+Note: these are real OpenFold primitive executions via C++/ACLNN with progressive ScenarioPlan verification; full AF2 pipeline still has database/JAX boundary; generic interpreter abstraction can be further generalized, but PairTransition/Triangle execution paths are now wired.

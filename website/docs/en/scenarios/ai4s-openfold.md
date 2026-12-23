@@ -123,3 +123,20 @@ Added `cpp/kge/core/ai4s_pair_plan_cli.cpp` (`build_ai4s_plan_cli.sh`) and `buil
 - different nres cannot fuse without explicit `padding_equivalent` contract; padded strategy declares it;
 - `bench_ai4s_openfold_multi.py` now calls the formal checker and emits `formal_plan_verified_all=1`;
 - note: execution still uses real OpenFold PyTorch modules as a fixture benchmark, not a KGE C++/ACLNN primitive executor; `grouped_by_length_prototype` remains an execution ablation while formal plan verification passes.
+
+
+## 47. OpenFold real modules wired to KGE C++/ACLNN primitive executor
+
+Added `cpp/adapters/ai4s/kge_openfold_runner.cpp` (`build_openfold.sh`) and `scripts/bench_ai4s_openfold_aclnn.py`:
+- real OpenFold PairTransition primitive DAG: LayerNorm -> Linear -> ReLU -> Linear -> mask-mul;
+- real TriangleMultiplicationOutgoing primitive DAG: LayerNorm_IN -> a/b gating projections (Linear/Sigmoid/Mul) -> Permute -> batched MatMul -> Permute -> LayerNorm_OUT -> Linear -> Linear_g/Sigmoid/Mul;
+- all ops use ACLNN FP32 kernels (MatMul/Cat/Relu/Sigmoid/Permute/LayerNorm/Mul) and pass progressive PairModule ScenarioPlan verification;
+- weights/inputs come from real OpenFold `features.pkl` fixture; strict comparison against real OpenFold PyTorch modules.
+
+Real-NPU results (fixture N=59, c_z=16, c_hidden=8):
+| Module | KGE C++/ACLNN steady E2E | reference max_err | validation | progressive verified |
+|---|---:|---:|---|---|
+| PairTransition | **0.9515ms** | **0.0** | ok | 1 |
+| TriangleMultiplicationOutgoing | **2.0017ms** | **0.0** | ok | 1 |
+
+Note: these are real OpenFold primitive executions via C++/ACLNN with progressive ScenarioPlan verification; full AF2 pipeline still has database/JAX boundary; generic interpreter abstraction can be further generalized, but PairTransition/Triangle execution paths are now wired.

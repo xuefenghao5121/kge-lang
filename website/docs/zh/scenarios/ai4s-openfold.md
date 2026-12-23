@@ -116,3 +116,20 @@ description: "真实 OpenFold Evoformer 模块在 Ascend NPU 上的 forward 实�
 - 不同 nres 无 `padding_equivalent` contract 时禁止融合；padded 策略显式声明 padding contract；
 - `bench_ai4s_openfold_multi.py` 已调用正式 checker 并输出 `formal_plan_verified_all=1`；
 - 说明：执行仍使用真实 OpenFold PyTorch 模块做 fixture benchmark，不是 KGE C++/ACLNN primitive 执行器；`grouped_by_length_prototype` 保留为执行消融，正式计划校验通过。
+
+
+## 47. OpenFold 真实模块接入 KGE C++/ACLNN primitive executor
+
+新增 `cpp/adapters/ai4s/kge_openfold_runner.cpp`（`build_openfold.sh`）与 `scripts/bench_ai4s_openfold_aclnn.py`：
+- 真实 OpenFold PairTransition primitive DAG：LayerNorm → Linear → ReLU → Linear → mask-mul；
+- 真实 TriangleMultiplicationOutgoing primitive DAG：LayerNorm_IN → a/b gating projections（Linear/Sigmoid/Mul）→ Permute → batched MatMul → Permute → LayerNorm_OUT → Linear → Linear_g/Sigmoid/Mul；
+- 全部使用 ACLNN FP32 算子（MatMul/Cat/Relu/Sigmoid/Permute/LayerNorm/Mul），并通过 progressive PairModule ScenarioPlan 校验；
+- 权重/输入来自 OpenFold 真实 `features.pkl` fixture；与真实 OpenFold PyTorch 模块输出严格对比。
+
+真机 NPU 结果（fixture N=59，c_z=16，c_hidden=8）：
+| 模块 | KGE C++/ACLNN steady E2E | reference max_err | validation | progressive verified |
+|---|---:|---:|---|---|
+| PairTransition | **0.9515ms** | **0.0** | ok | 1 |
+| TriangleMultiplicationOutgoing | **2.0017ms** | **0.0** | ok | 1 |
+
+说明：这是真实 OpenFold primitive 经 C++/ACLNN 执行并通过 progressive ScenarioPlan 校验；完整 AF2 pipeline 仍受数据库/JAX 边界限制；generic interpreter 抽象仍可继续泛化，但 PairTransition/Triangle 两条真实模块执行已打通。

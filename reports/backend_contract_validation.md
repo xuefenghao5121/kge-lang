@@ -735,3 +735,20 @@ CPU-only forward 不是用户场景，仅用于同权重/同输入数值正确�
 - `kge_kv_runner --dump-kv-plan` 现在写入 `progressive_plan_verified / progressive_plan_fingerprint / progressive_primitives / progressive_groups`；`ge_kv_adapter.py` 对带 plan 的 KV 路径强制要求 `progressive_plan_verified=1` 并回传字段；真机复测：plan verified=1，GE validation 512/512；
 - `kge_beam_runner --dump-backend-plan` 现在写入 `progressive_plan_verified / progressive_plan_fingerprint`；`ge_beam_adapter.py` 对带 backend plan 路径强制要求 verified=1；
 - 至此 MoE/KV/Beam 的 GE lowering 入口均要求 progressive ScenarioPlan 校验，未验证/篡改 plan 会被拒绝。
+
+
+## 47. OpenFold 真实模块接入 KGE C++/ACLNN primitive executor
+
+新增 `cpp/adapters/ai4s/kge_openfold_runner.cpp`（`build_openfold.sh`）与 `scripts/bench_ai4s_openfold_aclnn.py`：
+- 真实 OpenFold PairTransition primitive DAG：LayerNorm → Linear → ReLU → Linear → mask-mul；
+- 真实 TriangleMultiplicationOutgoing primitive DAG：LayerNorm_IN → a/b gating projections（Linear/Sigmoid/Mul）→ Permute → batched MatMul → Permute → LayerNorm_OUT → Linear → Linear_g/Sigmoid/Mul；
+- 全部使用 ACLNN FP32 算子（MatMul/Cat/Relu/Sigmoid/Permute/LayerNorm/Mul），并通过 progressive PairModule ScenarioPlan 校验；
+- 权重/输入来自 OpenFold 真实 `features.pkl` fixture；与真实 OpenFold PyTorch 模块输出严格对比。
+
+真机 NPU 结果（fixture N=59，c_z=16，c_hidden=8）：
+| 模块 | KGE C++/ACLNN steady E2E | reference max_err | validation | progressive verified |
+|---|---:|---:|---|---|
+| PairTransition | **0.9515ms** | **0.0** | ok | 1 |
+| TriangleMultiplicationOutgoing | **2.0017ms** | **0.0** | ok | 1 |
+
+说明：这是真实 OpenFold primitive 经 C++/ACLNN 执行并通过 progressive ScenarioPlan 校验；完整 AF2 pipeline 仍受数据库/JAX 边界限制；generic interpreter 抽象仍可继续泛化，但 PairTransition/Triangle 两条真实模块执行已打通。
