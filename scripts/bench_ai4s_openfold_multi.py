@@ -4,7 +4,7 @@
 Compares real OpenFold module calls across variable-length proteins:
   - individual: one module call per protein (unpadded)
   - padded_batch: pad all proteins to max residues, one batched call
-  - kge_grouped: relation groups by exact residue length, shared module weights,
+  - grouped_by_length_prototype: relation groups by exact residue length, shared module weights,
                  one batched call per length group (no padding waste)
 """
 import argparse, copy, hashlib, json, pickle, sys, time, types
@@ -72,7 +72,7 @@ def main():
         z=torch.zeros(B,maxlen,maxlen,16)
         for i,p in enumerate(proteins): L=p.shape[1]; z[i,:L,:L,:]=p[0]
         with torch.no_grad(): return model(z.to(dev)).cpu()
-    def kge_grouped():
+    def grouped_by_length_prototype():
         groups={}
         with torch.no_grad():
             for i,L in enumerate(lengths): groups.setdefault(L,[]).append(i)
@@ -83,7 +83,7 @@ def main():
                 for j,i in enumerate(ids): outs[i]=o[j:j+1]
         return outs
     with torch.no_grad():
-        ref=individual(); pad=padded_batch(); grp=kge_grouped()
+        ref=individual(); pad=padded_batch(); grp=grouped_by_length_prototype()
     def pad_maxerr():
         vals=[]
         for i,L in enumerate(lengths):
@@ -96,11 +96,11 @@ def main():
         'module':a.module,'device':a.device,'precision':'fp32',
         'residue_lengths':lengths,'max_residues':maxlen,'num_proteins':len(proteins),
         'relation_groups':len(set(lengths)),'baseline_individual_launches':len(proteins),
-        'kge_grouped_launches':len(set(lengths)),'padded_batch_launches':1,
+        'grouped_by_length_prototype_launches':len(set(lengths)),'padded_batch_launches':1,
         'padding_waste_rows':sum(maxlen*maxlen-L*L for L in lengths),
         'baseline_individual_ms':measure(individual,a.device,a.warmup,a.iters),
         'padded_batch_ms':measure(padded_batch,a.device,a.warmup,a.iters),
-        'kge_grouped_ms':measure(kge_grouped,a.device,a.warmup,a.iters),
+        'grouped_by_length_prototype_ms':measure(grouped_by_length_prototype,a.device,a.warmup,a.iters),
         'padded_validation_max_abs_err':pad_maxerr(),
         'kge_validation_max_abs_err':grp_maxerr(),
         'validation_ok':int(pad_maxerr()<=0.05 and grp_maxerr()<=0.05),

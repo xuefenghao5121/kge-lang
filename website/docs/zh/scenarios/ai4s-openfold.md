@@ -54,15 +54,24 @@ description: "真实 OpenFold Evoformer 模块在 Ascend NPU 上的 forward 实�
 新增 `scripts/bench_ai4s_openfold_multi.py`，使用真实 OpenFold feature fixture 派生 6 个变长蛋白（长度 `[59,59,48,48,32,32]`，3 个 length relation groups，max=59）：
 - `baseline_individual`：每个蛋白单独调用（6 launches，无 padding）；
 - `padded_batch`：pad 到 59 后一次 batch 调用（1 launch，但有 padding waste）；
-- `kge_grouped`：按精确残基长度分组、共享权重、每组一次 batch 调用（3 launches，无 padding）。
+- `grouped_by_length_prototype`：按精确残基长度分组、共享权重、每组一次 batch 调用（3 launches，无 padding）。
 
 真机 NPU 结果（FP32，validation 全部通过）：
-| 模块 | individual | padded_batch | kge_grouped | 结论 |
+| 模块 | individual | padded_batch | grouped_by_length_prototype | 结论 |
 |---|---:|---:|---:|---|
-| TriangleMultiplicationOutgoing | 4.087ms | **1.290ms** | 2.650ms | padded batch 最快；KGE grouped 次之，说明 launch 合并收益大于少量 padding浪费 |
+| TriangleMultiplicationOutgoing | 4.087ms | **1.290ms** | 2.650ms | padded batch 最快；grouped-by-length prototype 次之，说明 launch 合并收益大于少量 padding浪费 |
 | PairTransition | **2.105ms** | 3.155ms | 2.957ms | individual 最快；模块计算轻，分组/批处理 Host 开销反而更明显 |
 
 结论（关系中心边界）：
 - 变长蛋白场景下，是否按长度分组、是否 padding batch，不能固定选一种；
 - 需要 CostModel 根据 `launch 开销 vs padding 计算浪费 vs 组数` 选择 individual / padded / grouped 三种关系执行计划；
 - 当前结果作为 OpenFold 多蛋白场景的真实负/边界证据，不伪造统一收益；后续应把该 cost-based 策略选择纳入 KGE Host 编排。
+
+
+## 纠偏：关系必须是预定义契约，不能临时造关系分组
+
+上述多蛋白实验中的 `grouped_by_length_prototype` **不是正式 KGE relation plan**，只是把等长蛋白按 batching 策略临时分组的消融实验；它没有经过 KGE 的 Relation schema、legality/contract 校验和 ExecutionPlan 生成。后续正式场景必须遵守：
+
+- 关系类型/字段由统一 schema 预定义：kind/op、weight/view、shape/layout、reads/writes、reducer、dependency、mapping contract；
+- 关系合并/分组必须由 rewrite pass + legality verifier 判断（同 op、同权重绑定、同 shape/dtype、写映射无冲突、padding 语义等价等），不能由用例脚本随意定义“新关系”；
+- AI4S 场景必须先完成真实模型→Relation IR 的正式映射与契约验证，再谈 KGE grouped/ExecutionPlan 收益。
