@@ -506,3 +506,20 @@ Corrected conclusion:
 - Previous 81x/7x numbers were against the weak neuralop Python `segment_csr` fallback and are not the final KGE Host orchestration gain;
 - The 128/64 KGE C++ output shows a validation deviation vs cached baseline (max_err=1.564), recorded as a bug to fix and not claimed as positive data;
 - Next: lower GNO gather/segment reduce/scatter fully to ACLNN/C++, remove Host roundtrips/per-op syncs, and re-evaluate against `baseline_vectorized` as the final strong baseline.
+
+
+## 34. GNO C++ validation consistency and final strong-baseline comparison
+
+Fixed small-shape validation deviation in `kge_gno_runner.cpp`: with small shapes `aclnn` workspace can be 0, and the original code only synchronized when ws>0, causing races before Host roundtrip/D2H. Now every Host D2H is preceded by explicit `aclrtSynchronizeStream`.
+
+After fix, real NPU (FP32, same CPU+NPU boundary):
+| Config | vectorized baseline host/e2e | KGE C++ host/e2e | validation max_err |
+|---|---:|---:|---:|
+| 128/64 hidden16 | 0.467 / **1.007ms** | 2.757 / 2.757ms | 0.0, ok |
+| 512/256 hidden32 | 0.502 / **4.863ms** | 11.476 / 11.476ms | 0.0, ok |
+
+Conclusion:
+- Fixed KGE C++ output matches cached/vectorized baseline exactly;
+- Current KGE prototype is still slower than strong vectorized baseline (~2.7x at 128/64, ~2.4x at 512/256);
+- Cause is remaining Host edge pack, hidden Host roundtrips, per-op syncs/multiple D2H in KGE C++, not the relation model;
+- Next: keep GNO gather/segment reduce/scatter and hidden layers device-resident, lower them to ACLNN, remove Host roundtrips, then re-evaluate against vectorized baseline.

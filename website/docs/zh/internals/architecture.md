@@ -344,3 +344,20 @@ CPU-only forward 不是用户场景，仅用于同权重/同输入数值正确�
 - 之前 81×/7× 是相对 neuralop 原生 Python `segment_csr` 弱 baseline 的结果，不能作为 KGE Host 编排最终收益；
 - 128/64 KGE C++ 输出与 cached baseline 出现 validation 偏差（max_err=1.564），已标记为待修问题，不把该点作为正向数据；
 - 下一步必须将 GNO gather/segment reduce/scatter 全下沉 ACLNN/C++、消除 Host roundtrip 与逐算子同步，并以 `baseline_vectorized` 作为最终强基线重新验收。
+
+
+## 34. GNO C++ 验证一致性与强 Baseline 最终对照
+
+排查并修复 `kge_gno_runner.cpp` 小规模验证偏差：`aclnn` 小 shape 下 workspace 可能为 0，原代码仅在 ws>0 时 sync，导致 Host roundtrip/D2H 发生竞态。现在在每次 Host D2H 前显式 `aclrtSynchronizeStream`。
+
+修复后真机 NPU（FP32，CPU+NPU 同边界）：
+| 配置 | vectorized baseline host/e2e | KGE C++ host/e2e | validation max_err |
+|---|---:|---:|---:|
+| 128/64 hidden16 | 0.467 / **1.007ms** | 2.757 / 2.757ms | 0.0，ok |
+| 512/256 hidden32 | 0.502 / **4.863ms** | 11.476 / 11.476ms | 0.0，ok |
+
+结论：
+- 修复后 KGE C++ 输出与 cached/vectorized baseline 完全一致；
+- 但当前 KGE prototype 仍慢于强 vectorized baseline（128/64 约 2.7×，512/256 约 2.4×）；
+- 原因：KGE C++ 仍有 Host edge pack、hidden Host roundtrip、逐层同步/多次 D2H，而不是问题在关系模型；
+- 下一步必须把 GNO gather/segment reduce/scatter 与 hidden 层全部设备常驻化并下沉 ACLNN，消除 Host roundtrip，再以 vectorized baseline 验收。

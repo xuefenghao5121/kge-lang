@@ -111,16 +111,19 @@ int main(int argc, char** argv) {
       matmul(st,tx0,tw0,t01); silu(st,t01,t1);
       // copy t1 [rows,H] into dx1 first H cols with last col 1
       // host roundtrip for augmented hidden (small benchmark): copy hidden to host, append ones, upload
+      aclrtSynchronizeStream(st);
       chk(aclrtMemcpy(hh.data(),hh.size()*4,d1,hh.size()*4,ACL_MEMCPY_DEVICE_TO_HOST),"d2h1");
       std::vector<float> aug1(size_t(rows)*(w.H+1),1.0f);
       for(int r=0;r<rows;++r) memcpy(&aug1[size_t(r)*(w.H+1)],&hh[size_t(r)*w.H],size_t(w.H)*4);
       chk(aclrtMemcpy(dx1,aug1.size()*4,aug1.data(),aug1.size()*4,ACL_MEMCPY_HOST_TO_DEVICE),"h2d1");
       matmul(st,tx1,tw1,t12); silu(st,t12,t2);
+      aclrtSynchronizeStream(st);
       chk(aclrtMemcpy(hh.data(),hh.size()*4,d2,hh.size()*4,ACL_MEMCPY_DEVICE_TO_HOST),"d2h2");
       std::vector<float> aug2(size_t(rows)*(w.H+1),1.0f);
       for(int r=0;r<rows;++r) memcpy(&aug2[size_t(r)*(w.H+1)],&hh[size_t(r)*w.H],size_t(w.H)*4);
       chk(aclrtMemcpy(dx2,aug2.size()*4,aug2.data(),aug2.size()*4,ACL_MEMCPY_HOST_TO_DEVICE),"h2d2");
       matmul(st,tx2,tw2,tout);
+      aclrtSynchronizeStream(st);
       chk(aclrtMemcpy(hc.data(),hc.size()*4,dout,hc.size()*4,ACL_MEMCPY_DEVICE_TO_HOST),"d2h3");
       std::fill(y.begin(),y.end(),0.0f);
       for(int b=0;b<w.B;++b) for(int e=0;e<w.E;++e){
