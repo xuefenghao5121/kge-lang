@@ -301,3 +301,26 @@ CPU-only forward 不是用户场景，仅用于同权重/同输入数值正确�
 - KGE C++/ACLNN relation path：host/e2e **10.200ms**（约 **7.1×**）；
 - relation plan `plan_ms=5.764ms`，冷启动总账约 **15.96ms**（约 **4.6×**）；
 - validation ok，max_err 低于容差；规模扩大后 Host 边特征 pack/segment sum 成为新瓶颈，进一步说明后续需把 gather/reduce 下沉 ACLNN。
+
+
+## 32. GNO 性能提升归因分解（真实 NPU）
+
+在同一配置（512 points / 256 queries / ch3 / hidden32 / batch2，FP32，edges=21141）下加入阶段 profiling：
+
+| 阶段 | 耗时 | 占比/说明 |
+|---|---:|---|
+| full GNOBlock forward (NPU) | 487.54ms | 真实 baseline 主体 |
+| `neighbor_search` (NPU) | 2.85ms | 仅约 0.6% |
+| `integral_transform`（使用缓存邻居） | 484.99ms | 约 99.5%，主要瓶颈 |
+| 输入 H2D | 0.10ms | 可忽略 |
+| KGE C++/ACLNN relation path（同轮运行） | 25.81ms | 包含 Host pack/segment sum 与 ACLNN MLP |
+| 关系计划 `plan_ms`（冷启动） | 4.71ms | 邻居搜索/关系计划预计算 |
+
+注意 baseline 不同轮存在明显设备/运行时波动（另一次观测为 72.71ms），但归因比例稳定：`neighbor_search` 只占很小一部分，主要耗时在 `integral_transform` 中 neuralop 原生 `segment_csr` 的 Python 逐 query 循环（`for i in range(n_out): einsum(...)`，在 NPU 上产生大量小算子与 Host dispatch）。
+
+因此 GNO 加速来源分解为：
+1. **消除 Python per-query segment_csr 循环与 torch 小算子 dispatch**：KGE C++ 路径在 Host 用预规划关系一次性做 segment sum，而不是 256 次 Python/einsum NPU 调用——这是最大归因；
+2. **关系计划缓存复用 neighbor topology**：稳定拓扑下不再每轮重新 neighbor_search（约 2.85ms/轮，占比小但仍有价值）；
+3. **Host C++ 打包 + ACLNN MatMul/Silu 执行共享 channel_mlp**：减少 Python 模型调用/张量分配与框架 dispatch；
+4. **仍保留的开销**：KGE C++ 路径仍有 Host edge pack/segment sum 与 hidden Host roundtrip，规模增大后成为新瓶颈（512/256 配置 KGE 25.8ms），后续下沉 gather/reduce 后可进一步降低；
+5. **不是 H2D 优化主导**：输入 H2D 实测仅约 0.10ms，不是主要收益来源。

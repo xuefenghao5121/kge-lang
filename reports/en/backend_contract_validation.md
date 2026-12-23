@@ -463,3 +463,26 @@ Scaled to 512 points / 256 queries / ch3 / hidden32 / FP32, edges=21141:
 - KGE C++/ACLNN relation path: host/e2e **10.200ms** (~**7.1x**);
 - relation plan `plan_ms=5.764ms`, cold total ~**15.96ms** (~**4.6x**);
 - validation ok, max_err within tolerance; at larger scale Host edge-feature pack/segment-sum becomes the new bottleneck, confirming gather/reduce should move to ACLNN next.
+
+
+## 32. GNO performance gain attribution breakdown (real NPU)
+
+Stage profiling on the same config (512 points / 256 queries / ch3 / hidden32 / batch2, FP32, edges=21141):
+
+| Stage | Time | Share/notes |
+|---|---:|---|
+| full GNOBlock forward (NPU) | 487.54ms | real baseline body |
+| `neighbor_search` (NPU) | 2.85ms | ~0.6% only |
+| `integral_transform` (cached neighbors) | 484.99ms | ~99.5%, main bottleneck |
+| input H2D | 0.10ms | negligible |
+| KGE C++/ACLNN relation path (same run) | 25.81ms | includes Host pack/segment sum + ACLNN MLP |
+| relation plan `plan_ms` (cold) | 4.71ms | neighbor search/relation plan precompute |
+
+Note baseline varies across runs/device state (another observation was 72.71ms), but attribution is stable: `neighbor_search` is small; most cost is in `integral_transform`'s neuralop native `segment_csr` Python per-query loop (`for i in range(n_out): einsum(...)`), generating many small NPU ops/Host dispatches.
+
+Gain decomposition:
+1. **Eliminate Python per-query segment_csr loop and torch small-op dispatch**: KGE C++ path performs one planned Host segment sum instead of 256 Python/einsum NPU calls — largest contributor;
+2. **Relation plan cache reuses neighbor topology**: avoids per-iteration neighbor_search (~2.85ms/iter);
+3. **Host C++ packing + ACLNN MatMul/Silu shared channel_mlp**: reduces Python model-call/tensor-allocation/framework dispatch overhead;
+4. **Remaining overhead**: KGE C++ still has Host edge pack/segment sum and hidden Host roundtrips, which become the new bottleneck at 512/256 (KGE 25.8ms); lowering gather/reduce to ACLNN is next;
+5. **H2D is not the main driver**: input H2D is ~0.10ms.
