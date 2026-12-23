@@ -402,3 +402,21 @@ Added `cpp/qwen_host_orch/ai4s_relation.hpp` and `test_ai4s_relation.cpp`, forma
 - GNO C++/ACLNN neighbor plan satisfies GraphNeighborRelation fields/index/weight contract, but execution remains a prototype;
 - OpenFold `grouped_by_length_prototype` and multi-protein scripts remain fixture/ablation experiments, not formal KGE plans; formal grouped experiments must use the contract + rewrite/verifier + ExecutionPlan;
 - unit test `test_ai4s_relation` passes contract validation, legal fusion, and illegal fusion checks (weight mismatch, different nres without padding contract).
+
+
+## Progressive relation hierarchy refactor (POP-inspired, started)
+
+Added `cpp/qwen_host_orch/progressive_relation.hpp` and `test_progressive_relation.cpp`, implementing L0-L3 relation hierarchy:
+
+| Level | Structure | Contract/responsibility |
+|---|---|---|
+| L0 | `PrimitiveRelation` | minimal operation instance: op/weight/view/shape/reads/writes/reducer/deps/contract |
+| L1 | `RelationGroup` | legality-checked grouping of compatible primitives: same op/weight/dtype/layout/reducer, no write conflict |
+| L2 | `RelationModuleTemplate` / `RelationModuleInstance` | scenario module template/instance: primitive DAG + weight bindings + shapes/writes; expands to primitives |
+| L3 | `ScenarioPlan` | module instances -> expanded primitives -> groups -> backend lowering contract |
+
+Built-in templates: `MoEExpertMLP`, `KVUnionReduce`, `GNOBlock`, `PairModule`, `BeamLMHead`.
+`expand_module_instance` expands GNOBlock to 7 primitive relations and PairModule to 5; `verify_scenario_plan` validates dependencies/groups/writes.
+Unit test passes: GNO primitives=7, Pair primitives=5, scenario_verified=1.
+
+Note: `GraphNeighborRelation/PairModuleRelation` in the legacy `ai4s_relation.hpp` are coarse module-level definitions and will migrate to this hierarchy; scenario scripts must reference module templates, not invent "relations".

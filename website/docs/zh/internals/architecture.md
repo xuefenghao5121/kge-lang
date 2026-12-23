@@ -411,3 +411,21 @@ CPU-only forward 不是用户场景，仅用于同权重/同输入数值正确�
 - GNO C++/ACLNN prototype 的 neighbor plan 满足 GraphNeighborRelation 字段/索引/权重契约，但执行路径仍是 prototype；
 - OpenFold `grouped_by_length_prototype` 和多蛋白脚本仍是 fixture/ablation，不是正式 KGE plan；正式 grouped 实验必须使用上述契约 + rewrite/verifier + ExecutionPlan 后重新生成；
 - 单测 `test_ai4s_relation`：通过契约校验、合法融合、非法融合（weight 不匹配、不同 nres 无 padding 契约）检查。
+
+
+## 渐进式关系层级重构（POP 启发，已开始）
+
+新增 `cpp/qwen_host_orch/progressive_relation.hpp` 与 `test_progressive_relation.cpp`，正式落地 L0–L3 关系层级：
+
+| 层级 | 结构 | 契约/职责 |
+|---|---|---|
+| L0 | `PrimitiveRelation` | 最小操作实例：op/weight/view/shape/reads/writes/reducer/deps/contract |
+| L1 | `RelationGroup` | 兼容 primitives 的合法性分组：同 op/weight/dtype/layout/reducer、无写冲突 |
+| L2 | `RelationModuleTemplate` / `RelationModuleInstance` | 场景模块模板与实例：primitive DAG + weight bindings + shapes/writes；展开为 primitives |
+| L3 | `ScenarioPlan` | module instances → expanded primitives → groups → backend lowering contract |
+
+内置模板示例：`MoEExpertMLP`、`KVUnionReduce`、`GNOBlock`、`PairModule`、`BeamLMHead`。
+`expand_module_instance` 将 GNOBlock 展开为 7 条 primitive relations、PairModule 展开为 5 条；`verify_scenario_plan` 校验 dependency/group/write 合法性。
+单元测试通过：GNO primitives=7、Pair primitives=5、scenario_verified=1。
+
+说明：此前 `ai4s_relation.hpp` 中的 `GraphNeighborRelation/PairModuleRelation` 属于粗粒度 module-level 旧定义，后续逐步迁移到 progressive hierarchy；场景脚本必须引用 module template，不能临时造“关系”。
