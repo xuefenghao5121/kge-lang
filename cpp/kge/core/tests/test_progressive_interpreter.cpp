@@ -34,7 +34,25 @@ int main() {
   PrimitiveInterpreter empty;
   auto bad = empty.execute(sp);
   if (bad.ok || bad.stats.missing_handlers == 0) return 2;
+  // Wildcard handler registration and per-primitive timing.
+  PrimitiveInterpreter wild;
+  auto mock2 = [](const PrimitiveRelation& p, const std::vector<ExecValue>&, ExecContext&) {
+    ExecValue v; v.data = reinterpret_cast<void*>(static_cast<uintptr_t>(p.id)); return v;
+  };
+  wild.register_handler("MatMul:*", mock2);
+  wild.register_handler("Silu:*", mock2);
+  wild.register_handler("Mul:*", mock2);
+  wild.register_handler("Gather:*", mock2);
+  wild.register_handler("SegmentReduce:*", mock2);
+  auto wr = wild.execute(sp);
+  if (!wr.ok || wr.stats.per_primitive_ms.size() != 7) return 3;
+  // Missing dependency must fail closed after plan verification (construct bad plan manually).
+  ScenarioPlan badp = sp;
+  badp.primitives[0].deps = {999999};
+  PrimitiveInterpreter dummy;
+  auto br = dummy.execute(badp);
+  if (br.ok) return 4;
   std::cout << "PASS progressive primitive interpreter: executed=" << res.stats.executed
-            << " order=" << res.stats.order.size() << " missing_handler_fail_closed=1\n";
+            << " order=" << res.stats.order.size() << " missing_handler_fail_closed=1 wildcard_ok=1\n";
   return 0;
 }

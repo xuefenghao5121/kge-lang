@@ -5,6 +5,7 @@
 // keyed by "op:role" (or "op"); the interpreter validates the ScenarioPlan,
 // resolves dependencies, dispatches primitives in order, and collects outputs.
 #include "progressive_relation.hpp"
+#include <chrono>
 #include <functional>
 #include <unordered_map>
 #include <vector>
@@ -22,6 +23,7 @@ struct ExecStats {
   size_t executed = 0;
   size_t missing_handlers = 0;
   std::vector<uint64_t> order;
+  std::vector<std::pair<uint64_t, double>> per_primitive_ms;
 };
 
 struct ExecContext {
@@ -97,7 +99,11 @@ class PrimitiveInterpreter {
         if (!v) { res.error = "missing dependency value"; return res; }
         args.push_back(*v);
       }
+      auto t0 = std::chrono::steady_clock::now();
       ExecValue out = (*handler)(p, args, ctx);
+      auto t1 = std::chrono::steady_clock::now();
+      res.stats.per_primitive_ms.emplace_back(
+          p.id, std::chrono::duration<double, std::milli>(t1 - t0).count());
       if (!out.data) { res.error = "handler returned null output for " + p.role; return res; }
       out.shape = p.shape;
       ctx.values[id] = out;
@@ -112,6 +118,8 @@ class PrimitiveInterpreter {
   std::unordered_map<std::string, PrimitiveHandler> handlers_;
   const PrimitiveHandler* find_handler(const PrimitiveRelation& p) const {
     auto it = handlers_.find(std::string(op_name(p.op)) + ":" + p.role);
+    if (it != handlers_.end()) return &it->second;
+    it = handlers_.find(std::string(op_name(p.op)) + ":*");
     if (it != handlers_.end()) return &it->second;
     it = handlers_.find(op_name(p.op));
     return it == handlers_.end() ? nullptr : &it->second;

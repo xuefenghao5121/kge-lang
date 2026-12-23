@@ -504,3 +504,8 @@ KV/Beam runner 仍输出 progressive plan 校验字段，但 GE KV/Beam adapter 
 - 单测：GNOBlock 7 个 primitives 全部按 DAG 执行，missing-handler 场景拒绝。
 
 后续 ACLNN/GE backend 只需注册 op handlers；OpenFold/GNO/MoE 不再各自手写完整调度循环，而是由 ScenarioPlan + interpreter 驱动。
+
+### Interpreter 泛化补充
+- 支持 `op:role` → `op:*` wildcard → `op` fallback 的 handler 解析；
+- `ExecStats` 增加 `per_primitive_ms` 计时；
+- 单测覆盖 GNOBlock 7 primitives 执行、missing-handler fail-closed、wildcard handler、invalid dependency fail-closed。

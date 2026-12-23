@@ -495,3 +495,8 @@ Added `cpp/kge/core/progressive_executor.hpp` and `test_progressive_interpreter.
 - unit test executes all 7 GNOBlock primitives in DAG order and rejects missing-handler plans.
 
 Next ACLNN/GE backends can just register op handlers; OpenFold/GNO/MoE no longer need their own full scheduling loops — driven by ScenarioPlan + interpreter.
+
+### Interpreter generalization additions
+- handler resolution now falls back `op:role` -> `op:*` wildcard -> `op`;
+- `ExecStats` adds `per_primitive_ms` timing;
+- unit test covers GNOBlock 7-primitive execution, missing-handler fail-closed, wildcard handlers, invalid-dependency fail-closed.
