@@ -45,3 +45,22 @@ Fixture: 59 residues, 8 templates, 7435 MSA rows.
 - Note: fixture-derived pair input from real OpenFold test data, not full AF2 database/pipeline;
 - PairTransition NPU strict result now added;
 - Next: use fixture for multi-protein/dynamic-residue scenarios to evaluate relation grouping/shared-weight opportunities; record negative result if dense-dominated.
+
+
+## Multi-protein / variable residue-length scenario (OpenFold fixture)
+
+Added `scripts/bench_ai4s_openfold_multi.py`: derives 6 variable-length proteins from real OpenFold feature fixture (`lengths=[59,59,48,48,32,32]`, 3 length relation groups, max=59):
+- `baseline_individual`: one call per protein (6 launches, no padding);
+- `padded_batch`: pad to 59 and run one batch (1 launch, padding waste);
+- `kge_grouped`: group by exact residue length, shared weights, one batch call per group (3 launches, no padding).
+
+Real NPU results (FP32, all validations pass):
+| Module | individual | padded_batch | kge_grouped | Conclusion |
+|---|---:|---:|---:|---|
+| TriangleMultiplicationOutgoing | 4.087ms | **1.290ms** | 2.650ms | padded batch fastest; KGE grouped second; launch consolidation beats small padding waste |
+| PairTransition | **2.105ms** | 3.155ms | 2.957ms | individual fastest; lightweight module makes grouping/batching Host overhead dominate |
+
+Conclusion (relation-centric boundary):
+- for variable-length proteins, do not hardcode grouping or padding batch;
+- CostModel must choose individual / padded / grouped ExecutionPlan using `launch cost vs padding compute waste vs group count`;
+- recorded as honest OpenFold negative/boundary evidence, not fabricated universal gain; next integrate this cost-based strategy selection into KGE Host orchestration.

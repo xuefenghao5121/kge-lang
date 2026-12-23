@@ -47,3 +47,22 @@ description: "真实 OpenFold Evoformer 模块在 Ascend NPU 上的 forward 实�
 - 说明：使用真实 OpenFold feature fixture 派生的 pair 输入，不是完整 AF2 数据库/pipeline；
 - 已补齐 PairTransition 的 NPU 严格结果；
 - 下一步：可用该测试夹具继续构造多蛋白/动态残基长度场景，评估关系分组/共享权重机会；若 dense 主导则记录负结果。
+
+
+## 多蛋白 / 动态残基长度场景（OpenFold fixture）
+
+新增 `scripts/bench_ai4s_openfold_multi.py`，使用真实 OpenFold feature fixture 派生 6 个变长蛋白（长度 `[59,59,48,48,32,32]`，3 个 length relation groups，max=59）：
+- `baseline_individual`：每个蛋白单独调用（6 launches，无 padding）；
+- `padded_batch`：pad 到 59 后一次 batch 调用（1 launch，但有 padding waste）；
+- `kge_grouped`：按精确残基长度分组、共享权重、每组一次 batch 调用（3 launches，无 padding）。
+
+真机 NPU 结果（FP32，validation 全部通过）：
+| 模块 | individual | padded_batch | kge_grouped | 结论 |
+|---|---:|---:|---:|---|
+| TriangleMultiplicationOutgoing | 4.087ms | **1.290ms** | 2.650ms | padded batch 最快；KGE grouped 次之，说明 launch 合并收益大于少量 padding浪费 |
+| PairTransition | **2.105ms** | 3.155ms | 2.957ms | individual 最快；模块计算轻，分组/批处理 Host 开销反而更明显 |
+
+结论（关系中心边界）：
+- 变长蛋白场景下，是否按长度分组、是否 padding batch，不能固定选一种；
+- 需要 CostModel 根据 `launch 开销 vs padding 计算浪费 vs 组数` 选择 individual / padded / grouped 三种关系执行计划；
+- 当前结果作为 OpenFold 多蛋白场景的真实负/边界证据，不伪造统一收益；后续应把该 cost-based 策略选择纳入 KGE Host 编排。
