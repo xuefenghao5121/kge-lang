@@ -111,11 +111,11 @@ int main(int argc,char** argv){
       kge::progressive::HandlerRegistry reg;
       reg.register_key("LayerNorm:ln",[&](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>&,kge::progressive::ExecContext&){
         e.layernorm(zin.t,lw.t,lb_t.t,Cz,zn.d?zn.t:zn.t); kge::progressive::ExecValue v; v.data=hold(MTensor{zn.d,zn.sh,zn.t}); return v;});
-      interp.register_handler("MatMul:lin1",[&](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>& args,kge::progressive::ExecContext&){
+      reg.register_key("MatMul:lin1",[&](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>& args,kge::progressive::ExecContext&){
         MTensor* in=static_cast<MTensor*>(args[0].data); auto h=l1.run(e,*in,{N,N,Ch}); kge::progressive::ExecValue v; v.data=hold(std::move(h)); return v;});
-      interp.register_handler("Elementwise:relu",[&](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>& args,kge::progressive::ExecContext&){
+      reg.register_key("Elementwise:relu",[&](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>& args,kge::progressive::ExecContext&){
         MTensor* in=static_cast<MTensor*>(args[0].data); MTensor hr=alloc_t(e,{N,N,Ch}); e.relu(in->t,hr.t); kge::progressive::ExecValue v; v.data=hold(std::move(hr)); return v;});
-      interp.register_handler("MatMul:lin2",[&](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>& args,kge::progressive::ExecContext&){
+      reg.register_key("MatMul:lin2",[&](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>& args,kge::progressive::ExecContext&){
         MTensor* in=static_cast<MTensor*>(args[0].data); MTensor hflat=*in; hflat.t=Eng::mk(hflat.d,{e.model_rows,Ch}); hflat.sh={e.model_rows,Ch};
         auto o=l2.run(e,hflat,{N,N,Cz}); kge::progressive::ExecValue v; v.data=hold(std::move(o)); return v;});
       if(!reg.missing_for(pt).empty()) throw std::runtime_error("missing PairTransition handlers");
@@ -145,7 +145,7 @@ int main(int argc,char** argv){
       reg.register_key("LayerNorm:ln_in",[&](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>&,kge::progressive::ExecContext&){
         MTensor o=alloc_t(e,{N,N,Cz}); e.layernorm(zin.t,lwi.t,lbi.t,Cz,o.t); kge::progressive::ExecValue v; v.data=hold(std::move(o)); return v;});
       auto reg_lin=[&](const std::string& key,Lin& lin,int in_d,int out_d,const std::vector<int64_t>& sh){
-        interp.register_handler(key,[&lin,in_d,out_d,sh,&hold,&arg,&e](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>& args,kge::progressive::ExecContext&){
+        reg.register_key(key,[&lin,in_d,out_d,sh,&hold,&arg,&e](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>& args,kge::progressive::ExecContext&){
           MTensor* in=arg(args,0); MTensor inv=*in; (void)in_d; auto out=lin.run(e,inv,sh); kge::progressive::ExecValue v; v.data=hold(std::move(out)); return v;});
       };
       reg_lin("MatMul:linear_a_g",l_ag,Cz,Ch,{N,N,Ch});
@@ -155,27 +155,27 @@ int main(int argc,char** argv){
       reg_lin("MatMul:linear_z",l_z,Ch,Cz,{N,N,Cz});
       reg_lin("MatMul:linear_g",l_g,Cz,Cz,{N,N,Cz});
       auto reg_sig=[&](const std::string& key,const std::vector<int64_t>& sh){
-        interp.register_handler(key,[&e,&hold,&arg,sh](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>& args,kge::progressive::ExecContext&){
+        reg.register_key(key,[&e,&hold,&arg,sh](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>& args,kge::progressive::ExecContext&){
           MTensor* in=arg(args,0); MTensor o=alloc_t(e,{sh[0],sh[1],sh[2]}); e.sig(in->t,o.t); kge::progressive::ExecValue v; v.data=hold(std::move(o)); return v;});
       };
       reg_sig("Elementwise:sigmoid_a",{N,N,Ch}); reg_sig("Elementwise:sigmoid_b",{N,N,Ch}); reg_sig("Elementwise:sigmoid_g",{N,N,Cz});
       auto reg_mul=[&](const std::string& key,const std::vector<int64_t>& sh){
-        interp.register_handler(key,[&e,&hold,&arg,sh](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>& args,kge::progressive::ExecContext&){
+        reg.register_key(key,[&e,&hold,&arg,sh](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>& args,kge::progressive::ExecContext&){
           MTensor* a=arg(args,0); MTensor* b=arg(args,1); MTensor o=alloc_t(e,{sh[0],sh[1],sh[2]}); e.mul(a->t,b->t,o.t); kge::progressive::ExecValue v; v.data=hold(std::move(o)); return v;});
       };
       reg_mul("Mul:mul_a",{N,N,Ch}); reg_mul("Mul:mul_b",{N,N,Ch}); reg_mul("Mul:final_mul",{N,N,Cz});
       auto reg_perm=[&](const std::string& key,const std::vector<int64_t>& dims,const std::vector<int64_t>& sh){
-        interp.register_handler(key,[&e,&hold,&arg,dims,sh](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>& args,kge::progressive::ExecContext&){
+        reg.register_key(key,[&e,&hold,&arg,dims,sh](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>& args,kge::progressive::ExecContext&){
           MTensor* in=arg(args,0); MTensor o=alloc_t(e,{sh[0],sh[1],sh[2]}); e.permute(in->t,dims,o.t); kge::progressive::ExecValue v; v.data=hold(std::move(o)); return v;});
       };
       reg_perm("Elementwise:perm_a",{2,0,1},{Ch,N,N});
       reg_perm("Elementwise:perm_b",{2,1,0},{Ch,N,N});
       reg_perm("Elementwise:perm_p",{1,2,0},{N,N,Ch});
-      interp.register_handler("MatMul:combine_matmul",[&](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>& args,kge::progressive::ExecContext&){
+      reg.register_key("MatMul:combine_matmul",[&](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>& args,kge::progressive::ExecContext&){
         MTensor* a=arg(args,0); MTensor* b=arg(args,1); MTensor o=alloc_t(e,{Ch,N,N});
         aclTensor* at=Eng::mk(a->d,{Ch,N,N}); aclTensor* bt=Eng::mk(b->d,{Ch,N,N}); e.matmul(at,bt,o.t);
         kge::progressive::ExecValue v; v.data=hold(std::move(o)); return v;});
-      interp.register_handler("LayerNorm:ln_out",[&](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>& args,kge::progressive::ExecContext&){
+      reg.register_key("LayerNorm:ln_out",[&](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>& args,kge::progressive::ExecContext&){
         MTensor* in=arg(args,0); MTensor o=alloc_t(e,{N,N,Ch}); e.layernorm(in->t,lwo.t,lbo.t,Ch,o.t); kge::progressive::ExecValue v; v.data=hold(std::move(o)); return v;});
       if(!reg.missing_for(tp).empty()) throw std::runtime_error("missing Triangle handlers");
       kge::progressive::PrimitiveInterpreter interp; reg.install(interp);
