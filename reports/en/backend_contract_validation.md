@@ -402,3 +402,12 @@ After installing real neuraloperator dependencies in the NPU container via `remo
 - **FNO on real NPU failure boundary**: `torch.fft.fftshift` hits `isDifferentiableType INTERNAL ASSERT FAILED` on torch_npu; recorded as a torch_npu FFT operator boundary, not reported as success;
 - OpenFold TriangleMultiplicationOutgoing on real NPU (measured earlier): c_z8/c_hidden4/nres16, host **0.612ms**, e2e **0.647ms**, output_finite=true;
 - Correction: the earlier "NPU not run/missing dependencies" statement was inaccurate; the remote container supports pip. Stage 1 now includes real-NPU GNO execution and FNO operator boundary, and stage 2 includes real-NPU OpenFold module execution.
+
+
+## 28. AI4S real-device CPU-vs-NPU strict numerical validation
+
+Both real-model harnesses now run a CPU reference with identical weights/inputs (FP32, tol=0.05):
+
+- **NeuralOperator GNOBlock (NPU)**: 256 points/128 queries/batch2/ch3, host 45.47ms, e2e 45.53ms, `reference_max_abs_err=0.0001626`, `reference_validation_ok=1`, output finite;
+- **OpenFold TriangleMultiplicationOutgoing (NPU)**: c_z8/c_hidden4/nres16, host 0.640ms, e2e 0.677ms, `reference_max_abs_err=0.0`, `reference_validation_ok=1`, output finite;
+- FNO NPU still records the `torch.fft.fftshift` operator-boundary failure, no fabricated result.

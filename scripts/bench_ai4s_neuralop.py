@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Real NeuralOperator (GINO/GNOBlock/FNO) forward benchmark for AI4S stage 1."""
-import argparse, json, os, sys, time
+import argparse, copy, json, os, sys, time
 import torch
 import torch_npu  # noqa: F401
 
@@ -37,9 +37,10 @@ def main():
             channel_mlp_layers=[a.hidden, a.hidden],
             use_open3d_neighbor_search=False, use_torch_scatter_reduce=False,
         ).to(dev).eval()
-        y = torch.rand(a.points, 2, device=dev)
-        x = torch.rand(a.queries, 2, device=dev)
-        fy = torch.rand(a.batch, a.points, a.channels, device=dev)
+        y_cpu = torch.rand(a.points, 2)
+        x_cpu = torch.rand(a.queries, 2)
+        fy_cpu = torch.rand(a.batch, a.points, a.channels)
+        y, x, fy = y_cpu.to(dev), x_cpu.to(dev), fy_cpu.to(dev)
         def step():
             return model(y, x, fy)
         relation_shape = {
@@ -53,7 +54,8 @@ def main():
         model = FNO(n_modes=(8, 8), in_channels=1, out_channels=1,
                     hidden_channels=a.hidden, n_layers=2,
                     use_channel_mlp=True).to(dev).eval()
-        x = torch.rand(a.batch, 1, 32, 32, device=dev)
+        x_cpu = torch.rand(a.batch, 1, 32, 32)
+        x = x_cpu.to(dev)
         def step():
             return model(x)
         relation_shape = {
@@ -61,6 +63,14 @@ def main():
             "input": [a.batch, 1, 32, 32],
             "relation_opportunity": "dense/regular FFT-grid compute; limited relation sharing (negative-control scenario)",
         }
+    ref_out = None
+    if a.device == "npu":
+        ref_model = copy.deepcopy(model).to("cpu").eval()
+        with torch.no_grad():
+            if a.model == "gno":
+                ref_out = ref_model(y_cpu, x_cpu, fy_cpu).detach().float()
+            else:
+                ref_out = ref_model(x_cpu).detach().float()
     for _ in range(a.warmup):
         step(); sync(a.device)
     hs, es = [], []
@@ -74,6 +84,11 @@ def main():
         t2 = time.perf_counter()
         hs.append((t1 - t0) * 1e3); es.append((t2 - t0) * 1e3)
     ode = out.detach().float().cpu()
+    max_err = 0.0
+    valid = True
+    if ref_out is not None:
+        max_err = float((ode - ref_out).abs().max())
+        valid = bool(torch.isfinite(ode).all()) and max_err <= 0.05
     res = {
         "library": "neuraloperator",
         "model": a.model, "device": a.device, "precision": "fp32",
@@ -83,8 +98,10 @@ def main():
         "e2e_ms": float(sorted(es)[len(es)//2]),
         "output_finite": bool(torch.isfinite(ode).all()),
         "output_checksum": float(ode.sum()),
+        "reference_max_abs_err": max_err,
+        "reference_validation_ok": int(valid),
         "relation_shape": relation_shape,
-        "validation": "forward finite; reference validation pending KGE GNO adapter integration",
+        "validation": "forward finite" if ref_out is None else "CPU-vs-NPU reference diff (tol 0.05)",
     }
     if a.out_json:
         json.dump(res, open(a.out_json, "w"), indent=2)

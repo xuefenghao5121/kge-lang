@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Real OpenFold/AlphaFold module forward benchmark for AI4S stage 2."""
-import argparse, json, sys, time, types
+import argparse, copy, json, sys, time, types
 import torch
 import torch_npu  # noqa: F401
 
@@ -39,7 +39,8 @@ def main():
     if a.module == "triangle":
         from openfold.model.triangular_multiplicative_update import TriangleMultiplicationOutgoing
         model = TriangleMultiplicationOutgoing(c_z=a.c_z, c_hidden=a.c_hidden).to(dev).eval()
-        z = torch.randn(a.batch, a.nres, a.nres, a.c_z, device=dev)
+        z_cpu = torch.randn(a.batch, a.nres, a.nres, a.c_z)
+        z = z_cpu.to(dev)
         def step():
             return model(z)
         relation_shape = {
@@ -50,7 +51,8 @@ def main():
     else:
         from openfold.model.pair_transition import PairTransition
         model = PairTransition(a.c_z, 2).to(dev).eval()
-        z = torch.randn(a.batch, a.nres, a.nres, a.c_z, device=dev)
+        z_cpu = torch.randn(a.batch, a.nres, a.nres, a.c_z)
+        z = z_cpu.to(dev)
         def step():
             return model(z)
         relation_shape = {
@@ -58,6 +60,11 @@ def main():
             "pair_tensor": [a.batch, a.nres, a.nres, a.c_z],
             "relation_opportunity": "pointwise dense MLP over pair rows; relation grouping by batch/row possible, kernel-dominated",
         }
+    ref_out = None
+    if a.device == "npu":
+        ref_model = copy.deepcopy(model).to("cpu").eval()
+        with torch.no_grad():
+            ref_out = ref_model(z_cpu).detach().float()
     for _ in range(a.warmup):
         step(); sync(a.device)
     hs, es = [], []
@@ -71,6 +78,11 @@ def main():
         t2 = time.perf_counter()
         hs.append((t1 - t0) * 1e3); es.append((t2 - t0) * 1e3)
     ode = out.detach().float().cpu()
+    max_err = 0.0
+    valid = True
+    if ref_out is not None:
+        max_err = float((ode - ref_out).abs().max())
+        valid = bool(torch.isfinite(ode).all()) and max_err <= 0.05
     res = {
         "library": "openfold/alphafold module", "model": a.module,
         "device": a.device, "precision": "fp32",
@@ -80,8 +92,10 @@ def main():
         "e2e_ms": float(sorted(es)[len(es)//2]),
         "output_finite": bool(torch.isfinite(ode).all()),
         "output_checksum": float(ode.sum()),
+        "reference_max_abs_err": max_err,
+        "reference_validation_ok": int(valid),
         "relation_shape": relation_shape,
-        "validation": "real OpenFold module forward finite; full AF2 pipeline (MSA databases/JAX) not run",
+        "validation": "CPU-vs-NPU reference diff (tol 0.05); full AF2 pipeline not run",
     }
     if a.out_json:
         json.dump(res, open(a.out_json, "w"), indent=2)

@@ -240,3 +240,12 @@ ACLNN 和 GE 共享全部 Host 关系编排资产：
 - **FNO NPU 真机失败边界**：`torch.fft.fftshift` 在 torch_npu 触发 `isDifferentiableType INTERNAL ASSERT FAILED`，记录为 torch_npu FFT 算子边界，不伪造成功结果；
 - OpenFold TriangleMultiplicationOutgoing NPU 真机（此前已测）：c_z8/c_hidden4/nres16，host **0.612ms**，e2e **0.647ms**，output_finite=true；
 - 更正：此前“NPU 未测/缺依赖”不准确，remote 容器 pip 可用；现在阶段 1 已补充真实 NPU GNO 执行与 FNO 算子边界记录，阶段 2 已补充真实 NPU OpenFold 模块执行。
+
+
+## 28. AI4S 真机 CPU-vs-NPU 严格数值校验
+
+已为两个真实模型 harness 增加同权重/同输入 CPU reference 对比（FP32，tol=0.05）：
+
+- **NeuralOperator GNOBlock (NPU)**：256 points/128 queries/batch2/ch3，host 45.47ms，e2e 45.53ms，`reference_max_abs_err=0.0001626`，`reference_validation_ok=1`，output finite；
+- **OpenFold TriangleMultiplicationOutgoing (NPU)**：c_z8/c_hidden4/nres16，host 0.640ms，e2e 0.677ms，`reference_max_abs_err=0.0`，`reference_validation_ok=1`，output finite；
+- FNO NPU 仍记录 `torch.fft.fftshift` 算子边界失败，不伪造结果。
