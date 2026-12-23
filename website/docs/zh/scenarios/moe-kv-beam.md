@@ -32,3 +32,23 @@ description: "FP32 双口径下的 MoE、多塔、KV、Beam 与 GE lowering 严�
 - 多塔 1M 的 512 行超 0.05 容差为 FP32 输出与 BF16 reference 的数值边界，baseline 同样存在；
 - GE 1M 大 MatMul 吞吐不作为验收目标，保持“未测”；
 - Rewrite/schedule/incremental cache 等 Host 编排能力详见架构与报告。
+
+
+## 40. 渐进式重构后全量性能测试表（当前运行时，FP32）
+
+已通过 commit 级 bisect 确认：`fac73f1 → 45e4ed2 → 61fc8b0 → 1141d5d → eac2b26 → 当前` 在当前运行时均复现相同 `sync_wait≈3.5ms / E2E≈4.9ms`；未修改的 PyTorch baseline 同样从历史 2.56ms 变为约 5.0ms；`simple_add` 稳定在 40.1us，说明不是渐进式重构/Host 修改导致，变慢集中在 ACLNN/PyTorch FP32 MatMul 执行路径。以下为当前运行时完整表（供追踪，历史稳定表保留作对比）。
+
+| 场景 | baseline cold | baseline steady | KGE E2E | KGE host submit | plan_ms | launch_ms | sync_wait_ms | d2h_ms | scatter_ms | validation | progressive verified/groups |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
+| moe | 4.726 | 5.008 | 4.825 | 0.144 | 0.092 | 0.143 | 3.247 | 1.022 | 0.412 | 1024/1024 | 1/14 |
+| moe_shared | 5.594 | 5.015 | 4.873 | 0.050 | 0.099 | 0.050 | 3.030 | 1.533 | 0.259 | 1024/1024 | 1/5 |
+| multitower_shared | 7.193 | 5.196 | 4.878 | 0.051 | 0.094 | 0.050 | 2.831 | 1.569 | 0.427 | 1024/1024 | 1/5 |
+| moe_long (1M) | 4041.548 | 2289.450 | 2245.700 | 29.177 | 67.990 | 29.177 | 358.429 | 1432.620 | 425.473 | 1048576/1048576 | 1/14 |
+| multitower (1M) | 3904.601 | 2301.739 | 2316.690 | 0.798 | 67.957 | 0.798 | 366.820 | 1520.880 | 428.190 | 1047552/1048576* | 1/11 |
+| beam | 20.374 | — | 21.819 | — | — | — | — | — | — | 705536/705536 | 1/1 |
+| kv_identical_sum | 33.168 | — | 4.097 | — | 1.020 | 3.155 | 5.011 | 0.029 | — | 512/512 | 1/2 |
+| kv_disjoint_sum | 32.738 | — | 5.702 | — | 1.351 | 6.356 | 5.018 | 0.030 | — | 512/512 | 1/2 |
+| kv_identical_max | 32.760 | — | 2.131 | — | 1.032 | 2.931 | 1.302 | 0.028 | — | 512/512 | 1/2 |
+
+\* 多塔 1M 的 512 行为 FP32 vs BF16 reference 容差边界，baseline 同样存在。
+说明：beam/KV 的 baseline steady 字段本次脚本未填充（beam 输入常驻、KV baseline 输入常驻，cold 即对应其常驻口径）；所有 KGE 场景 `progressive_plan_verified=1`。
