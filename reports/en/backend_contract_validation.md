@@ -486,3 +486,23 @@ Gain decomposition:
 3. **Host C++ packing + ACLNN MatMul/Silu shared channel_mlp**: reduces Python model-call/tensor-allocation/framework dispatch overhead;
 4. **Remaining overhead**: KGE C++ still has Host edge pack/segment sum and hidden Host roundtrips, which become the new bottleneck at 512/256 (KGE 25.8ms); lowering gather/reduce to ACLNN is next;
 5. **H2D is not the main driver**: input H2D is ~0.10ms.
+
+
+## 33. GNO strong-baseline data (real NPU, same CPU+NPU boundary)
+
+`scripts/bench_ai4s_gno_cpp.py` now includes three baselines:
+- `baseline_native`: real GNOBlock per-call neighbor_search + neuralop native `segment_csr`;
+- `baseline_cached_nbr`: cached CPU neighbor plan + same integral_transform;
+- `baseline_vectorized`: cached neighbor plan + PyTorch vectorized gather/channel_mlp/`index_add_`, removing the Python per-query reduce loop (strongest eager baseline).
+
+Real NPU (FP32, CPU input -> H2D -> forward -> sync -> D2H):
+| Config | native host/e2e | cached-nbr host/e2e | vectorized host/e2e | KGE C++ host/e2e |
+|---|---:|---:|---:|---:|
+| 128/64, hidden16 | 123.68 / — | 121.72 / — | **0.467 / 1.012** | 0.182 (validation anomaly, not claimed) |
+| 512/256, hidden32 | 485.61 / 486.49 | 483.70 / — | **0.502 / 4.923** | 11.475 / 11.475 |
+
+Corrected conclusion:
+- At 512/256, the strong vectorized baseline (4.923ms e2e) beats the current KGE C++ prototype (11.475ms, ~2.3x); the prototype still has Host pack/segment sum, per-op syncs, and hidden Host roundtrips, so it does **not yet beat the strong baseline**;
+- Previous 81x/7x numbers were against the weak neuralop Python `segment_csr` fallback and are not the final KGE Host orchestration gain;
+- The 128/64 KGE C++ output shows a validation deviation vs cached baseline (max_err=1.564), recorded as a bug to fix and not claimed as positive data;
+- Next: lower GNO gather/segment reduce/scatter fully to ACLNN/C++, remove Host roundtrips/per-op syncs, and re-evaluate against `baseline_vectorized` as the final strong baseline.

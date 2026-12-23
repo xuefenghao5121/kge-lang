@@ -63,15 +63,40 @@ def main():
     def baseline_step():
         yd, xd, fyd = y_cpu.to(dev), x_cpu.to(dev), fy_cpu.to(dev)
         return model(yd, xd, fyd)
-    with torch.no_grad():
-        for _ in range(a.warmup):
-            _ = baseline_step(); sync(a.device)
-        bh, be = [], []
-        for _ in range(a.iters):
-            sync(a.device); t0 = time.perf_counter(); out = baseline_step(); t1 = time.perf_counter()
-            sync(a.device); _ = out.cpu(); t2 = time.perf_counter()
-            bh.append((t1-t0)*1e3); be.append((t2-t0)*1e3)
-        base_out = out.detach().float().cpu()
+
+    nbrs_npu = {k: (v.to(dev) if torch.is_tensor(v) else v) for k, v in nbrs_cpu.items()}
+    counts = splits[1:] - splits[:-1]
+    q_idx = torch.from_numpy(np.repeat(np.arange(a.queries, dtype=np.int64), counts)).to(dev)
+    nbr_t = nbrs_npu["neighbors_index"].long()
+
+    def baseline_cached_nbr():
+        yd, xd, fyd = y_cpu.to(dev), x_cpu.to(dev), fy_cpu.to(dev)
+        return model.integral_transform(y=yd, x=xd, neighbors=nbrs_npu, f_y=fyd)
+
+    def baseline_vectorized():
+        yd, xd, fyd = y_cpu.to(dev), x_cpu.to(dev), fy_cpu.to(dev)
+        agg = torch.cat([yd[nbr_t], xd[q_idx]], dim=-1).unsqueeze(0).expand(a.batch, -1, -1)
+        in_f = fyd[:, nbr_t, :]
+        agg = torch.cat([agg, in_f], dim=-1)
+        k = model.integral_transform.channel_mlp(agg.reshape(-1, agg.shape[-1])).reshape(a.batch, E, a.channels) * in_f
+        out = torch.zeros(a.batch, a.queries, a.channels, device=dev)
+        out.index_add_(1, q_idx, k)
+        return out
+
+    def measure(fn):
+        with torch.no_grad():
+            for _ in range(a.warmup):
+                _ = fn(); sync(a.device)
+            hs, es = [], []
+            for _ in range(a.iters):
+                sync(a.device); t0 = time.perf_counter(); o = fn(); t1 = time.perf_counter()
+                sync(a.device); _ = o.cpu(); t2 = time.perf_counter()
+                hs.append((t1-t0)*1e3); es.append((t2-t0)*1e3)
+            return o.detach().float().cpu(), float(sorted(hs)[len(hs)//2]), float(sorted(es)[len(es)//2])
+
+    base_out, base_h, base_e = measure(baseline_step)
+    cached_out, cached_h, cached_e = measure(baseline_cached_nbr)
+    vec_out, vec_h, vec_e = measure(baseline_vectorized)
     proc = subprocess.run([a.runner, "--bin", tmp_bin, "--out", tmp_out,
                            "--iters", str(a.iters), "--warmup", str(a.warmup)],
                           text=True, capture_output=True)
@@ -79,17 +104,30 @@ def main():
         raise RuntimeError(proc.stderr[-2000:])
     cpp_json = json.loads(proc.stdout.strip().splitlines()[-1])
     cpp_out = torch.from_numpy(np.fromfile(tmp_out, dtype=np.float32).reshape(a.batch, a.queries, a.channels))
-    max_err = float((base_out - cpp_out).abs().max())
+    # Validate C++ against the same cached CPU neighbor plan (NPU native
+    # neighbor search may pick boundary-neighbor ties slightly differently).
+    max_err = float((cached_out - cpp_out).abs().max())
     ok = bool(torch.isfinite(cpp_out).all()) and max_err <= 0.05
+    native_vs_cached = float((base_out - cached_out).abs().max())
     res = {
         "library": "neuraloperator", "model": "GNOBlock", "path": "KGE C++/ACLNN relation prototype",
         "device": a.device, "precision": "fp32",
-        "baseline_host_ms": float(sorted(bh)[len(bh)//2]),
-        "baseline_e2e_ms": float(sorted(be)[len(be)//2]),
+        "baseline_host_ms": base_h,
+        "baseline_e2e_ms": base_e,
+        "baseline_cached_nbr_host_ms": cached_h,
+        "baseline_cached_nbr_e2e_ms": cached_e,
+        "baseline_vectorized_host_ms": vec_h,
+        "baseline_vectorized_e2e_ms": vec_e,
+        "native_vs_cached_nbr_max_abs_err": native_vs_cached,
+        "vectorized_vs_cached_max_abs_err": float((cached_out - vec_out).abs().max()),
         "kge_cpp_host_ms": cpp_json["host_ms_per_iter"],
         "kge_cpp_e2e_ms": cpp_json["e2e_ms_per_iter"],
-        "host_speedup": float(sorted(bh)[len(bh)//2]) / max(cpp_json["host_ms_per_iter"], 1e-9),
-        "e2e_speedup": float(sorted(be)[len(be)//2]) / max(cpp_json["e2e_ms_per_iter"], 1e-9),
+        "host_speedup": base_h / max(cpp_json["host_ms_per_iter"], 1e-9),
+        "e2e_speedup": base_e / max(cpp_json["e2e_ms_per_iter"], 1e-9),
+        "host_speedup_vs_cached_nbr": cached_h / max(cpp_json["host_ms_per_iter"], 1e-9),
+        "e2e_speedup_vs_cached_nbr": cached_e / max(cpp_json["e2e_ms_per_iter"], 1e-9),
+        "host_speedup_vs_vectorized": vec_h / max(cpp_json["host_ms_per_iter"], 1e-9),
+        "e2e_speedup_vs_vectorized": vec_e / max(cpp_json["e2e_ms_per_iter"], 1e-9),
         "plan_ms": plan_ms, "relation_groups": 1, "edges": E,
         "reference_max_abs_err": max_err, "validation_ok": int(ok),
         "baseline_output_finite": bool(torch.isfinite(base_out).all()),

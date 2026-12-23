@@ -471,3 +471,23 @@ CPU-only forward 不是用户场景，仅用于同权重/同输入数值正确�
 3. **Host C++ 打包 + ACLNN MatMul/Silu 执行共享 channel_mlp**：减少 Python 模型调用/张量分配与框架 dispatch；
 4. **仍保留的开销**：KGE C++ 路径仍有 Host edge pack/segment sum 与 hidden Host roundtrip，规模增大后成为新瓶颈（512/256 配置 KGE 25.8ms），后续下沉 gather/reduce 后可进一步降低；
 5. **不是 H2D 优化主导**：输入 H2D 实测仅约 0.10ms，不是主要收益来源。
+
+
+## 33. GNO 强 Baseline 数据补足（真实 NPU，CPU+NPU 同边界）
+
+`scripts/bench_ai4s_gno_cpp.py` 增加三种 baseline：
+- `baseline_native`：真实 GNOBlock 每轮 neighbor_search + neuralop 原生 `segment_csr`；
+- `baseline_cached_nbr`：复用 CPU 邻居计划 + 同 integral_transform；
+- `baseline_vectorized`：复用邻居计划 + PyTorch 向量化 gather/channel_mlp/`index_add_`，消除 Python 逐 query reduce 循环（最强 eager baseline）。
+
+真机 NPU（FP32，CPU 输入→H2D→forward→sync→D2H）：
+| 配置 | native host/e2e | cached-nbr host/e2e | vectorized host/e2e | KGE C++ host/e2e |
+|---|---:|---:|---:|---:|
+| 128/64, hidden16 | 123.68 / — | 121.72 / — | **0.467 / 1.012** | 0.182（validation 异常，不作结论） |
+| 512/256, hidden32 | 485.61 / 486.49 | 483.70 / — | **0.502 / 4.923** | 11.475 / 11.475 |
+
+结论更正：
+- 512/256 配置下，强 vectorized baseline（4.923ms e2e）快于当前 KGE C++ prototype（11.475ms，约 2.3×）；KGE prototype 当前仍有 Host pack/segment sum、逐算子 sync、hidden Host roundtrip，**尚未击败强 baseline**；
+- 之前 81×/7× 是相对 neuralop 原生 Python `segment_csr` 弱 baseline 的结果，不能作为 KGE Host 编排最终收益；
+- 128/64 KGE C++ 输出与 cached baseline 出现 validation 偏差（max_err=1.564），已标记为待修问题，不把该点作为正向数据；
+- 下一步必须将 GNO gather/segment reduce/scatter 全下沉 ACLNN/C++、消除 Host roundtrip 与逐算子同步，并以 `baseline_vectorized` 作为最终强基线重新验收。
