@@ -727,3 +727,18 @@ Conclusions:
 - ACLNN baseline is slow because of the PyTorch per-relation loop; it must not be used to judge backend superiority vs GE;
 - for KGE to add KV value, the relation plan must be amortizable (stable snapshot, plan cache hit) AND shared union must actually reduce device work; otherwise direct GE baseline is better;
 - therefore KV is currently classified as "GE strong baseline leads"; do not overstate KGE+GE gains.
+
+
+## 45. OpenFold formal PairModuleTemplate ScenarioPlan verification
+
+Added `cpp/kge/core/ai4s_pair_plan_cli.cpp` (`build_ai4s_plan_cli.sh`) and `build_pair_scenario_from_lengths`: expands multi-protein lengths `[59,59,48,48,32,32]` through formal `PairModuleTemplate` into primitive relations and legal ScenarioPlans:
+
+| Strategy | instances | primitives | groups | formal_pair_plan_verified |
+|---|---:|---:|---:|---:|
+| individual | 6 | 30 | 30 | 1 |
+| grouped_by_length | 6 | 30 | 15 | 1 |
+| padded_batch | 6 | 30 | 5 | 1 |
+
+- different nres cannot fuse without explicit `padding_equivalent` contract; padded strategy declares it;
+- `bench_ai4s_openfold_multi.py` now calls the formal checker and emits `formal_plan_verified_all=1`;
+- note: execution still uses real OpenFold PyTorch modules as a fixture benchmark, not a KGE C++/ACLNN primitive executor; `grouped_by_length_prototype` remains an execution ablation while formal plan verification passes.

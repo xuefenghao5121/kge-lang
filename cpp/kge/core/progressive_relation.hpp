@@ -242,6 +242,10 @@ inline ContractResult can_group_primitives(const PrimitiveRelation& a, const Pri
   if (a.reducer != b.reducer) return {false, "reducer mismatch"};
   if (a.padding_equivalent != b.padding_equivalent && a.op != OpKind::SegmentReduce)
     return {false, "padding contract mismatch"};
+  if (a.template_type == "PairModule" || b.template_type == "PairModule") {
+    if (a.shape != b.shape && !(a.padding_equivalent && b.padding_equivalent))
+      return {false, "pair shape/nres mismatch without explicit padding contract"};
+  }
   if (!a.writes.empty() && !b.writes.empty()) {
     const auto& small = a.writes.size() <= b.writes.size() ? a.writes : b.writes;
     const auto& large = a.writes.size() <= b.writes.size() ? b.writes : a.writes;

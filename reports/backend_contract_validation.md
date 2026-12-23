@@ -712,3 +712,18 @@ CPU-only forward 不是用户场景，仅用于同权重/同输入数值正确�
 - ACLNN baseline 慢是因为 PyTorch 逐 relation 循环；不能用它对 GE baseline 判断后端优劣；
 - KV 场景要体现 KGE 价值，必须同时满足：关系计划可摊销（snapshot 稳定、plan cache 命中）且 shared union 真正减少设备工作量；否则直接走 GE baseline 更优；
 - 因此 KV 当前应归类为“GE 强 baseline 领先”，KGE+GE 收益不成立，不夸大。
+
+
+## 45. OpenFold 正式 PairModuleTemplate ScenarioPlan 验证
+
+新增 `cpp/kge/core/ai4s_pair_plan_cli.cpp`（`build_ai4s_plan_cli.sh`）与 `build_pair_scenario_from_lengths`：基于正式 `PairModuleTemplate` 将多蛋白长度 `[59,59,48,48,32,32]` 展开为 primitive relations 并生成合法 ScenarioPlan：
+
+| 策略 | instances | primitives | groups | formal_pair_plan_verified |
+|---|---:|---:|---:|---:|
+| individual | 6 | 30 | 30 | 1 |
+| grouped_by_length | 6 | 30 | 15 | 1 |
+| padded_batch | 6 | 30 | 5 | 1 |
+
+- 不同 nres 无 `padding_equivalent` contract 时禁止融合；padded 策略显式声明 padding contract；
+- `bench_ai4s_openfold_multi.py` 已调用正式 checker 并输出 `formal_plan_verified_all=1`；
+- 说明：执行仍使用真实 OpenFold PyTorch 模块做 fixture benchmark，不是 KGE C++/ACLNN primitive 执行器；`grouped_by_length_prototype` 保留为执行消融，正式计划校验通过。

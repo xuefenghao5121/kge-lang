@@ -101,3 +101,18 @@ description: "真实 OpenFold Evoformer 模块在 Ascend NPU 上的 forward 实�
 - NeuralOperator FNO NPU：真实记录 `torch.fft.fftshift` 算子边界失败；
 - OpenFold 完整 AF2 pipeline：数据库/JAX/权重依赖边界，当前只做真实模块/fixture；
 - OpenFold 正式 KGE primitive ScenarioPlan 执行接入：尚未完成，不伪造 grouped KGE 收益。
+
+
+## 45. OpenFold 正式 PairModuleTemplate ScenarioPlan 验证
+
+新增 `cpp/kge/core/ai4s_pair_plan_cli.cpp`（`build_ai4s_plan_cli.sh`）与 `build_pair_scenario_from_lengths`：基于正式 `PairModuleTemplate` 将多蛋白长度 `[59,59,48,48,32,32]` 展开为 primitive relations 并生成合法 ScenarioPlan：
+
+| 策略 | instances | primitives | groups | formal_pair_plan_verified |
+|---|---:|---:|---:|---:|
+| individual | 6 | 30 | 30 | 1 |
+| grouped_by_length | 6 | 30 | 15 | 1 |
+| padded_batch | 6 | 30 | 5 | 1 |
+
+- 不同 nres 无 `padding_equivalent` contract 时禁止融合；padded 策略显式声明 padding contract；
+- `bench_ai4s_openfold_multi.py` 已调用正式 checker 并输出 `formal_plan_verified_all=1`；
+- 说明：执行仍使用真实 OpenFold PyTorch 模块做 fixture benchmark，不是 KGE C++/ACLNN primitive 执行器；`grouped_by_length_prototype` 保留为执行消融，正式计划校验通过。

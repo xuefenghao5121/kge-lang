@@ -7,7 +7,7 @@ Compares real OpenFold module calls across variable-length proteins:
   - grouped_by_length_prototype: relation groups by exact residue length, shared module weights,
                  one batched call per length group (no padding waste)
 """
-import argparse, copy, hashlib, json, pickle, sys, time, types
+import argparse, copy, hashlib, json, pickle, subprocess, sys, time, types
 import numpy as np, torch, torch_npu  # noqa: F401
 
 def stub_openfold():
@@ -31,6 +31,7 @@ def main():
     ap.add_argument('--device',default='npu',choices=['cpu','npu']); ap.add_argument('--module',default='triangle',choices=['triangle','pair'])
     ap.add_argument('--lengths',default='59,59,48,48,32,32'); ap.add_argument('--c_hidden',type=int,default=8)
     ap.add_argument('--warmup',type=int,default=1); ap.add_argument('--iters',type=int,default=2)
+    ap.add_argument('--plan-checker',default='./cpp/kge/core/ai4s_pair_plan_cli')
     ap.add_argument('--out-json',default='')
     a=ap.parse_args()
     if a.openfold_source: sys.path.insert(0,a.openfold_source)
@@ -105,6 +106,17 @@ def main():
         'kge_validation_max_abs_err':grp_maxerr(),
         'validation_ok':int(pad_maxerr()<=0.05 and grp_maxerr()<=0.05),
     }
+    lens_arg = ",".join(str(x) for x in lengths)
+    formal_plans = {}
+    for label, strat in [("individual", "individual"), ("padded_batch", "padded"), ("grouped_by_length_prototype", "grouped")]:
+        try:
+            pr = subprocess.run([a.plan_checker, "--lengths", lens_arg, "--strategy", strat],
+                                text=True, capture_output=True)
+            formal_plans[label] = json.loads(pr.stdout.strip().splitlines()[-1]) if pr.returncode == 0 else {"formal_pair_plan_verified": 0, "error": pr.stderr[-300:]}
+        except Exception as e:
+            formal_plans[label] = {"formal_pair_plan_verified": 0, "error": str(e)}
+    res["formal_pair_plans"] = formal_plans
+    res["formal_plan_verified_all"] = int(all(v.get("formal_pair_plan_verified") == 1 for v in formal_plans.values()))
     if a.out_json: json.dump(res,open(a.out_json,'w'),indent=2)
     print(json.dumps(res,indent=2))
 if __name__=='__main__': main()
