@@ -210,3 +210,23 @@ ACLNN 和 GE 共享全部 Host 关系编排资产：
 ### 25.1 成本模型校准与增量缓存 API 完成
 - MoE/KV runner 增加 `--aclnn-cost-prepare-ns/--aclnn-cost-launch-ns/--ge-cost-prepare-ns/--ge-cost-launch-ns`，实测值经 `BackendCostModel::calibrate()` 参与 `estimate_backend_ns` 与后端选择，结果输出 `backend_cost_calibrated`；
 - `IncrementalGroupCache` API 完成：group 内容 fingerprint 匹配复用未变 group，并输出 reused/new 统计；现有 snapshot PlanCache/BindingGuard 保持整计划命中与失效保护。
+
+
+## 27. AI4S 真实场景测试：阶段 1 / 阶段 2
+
+### 阶段 1：NeuralOperator 真实模型 forward
+- 新增 `scripts/bench_ai4s_neuralop.py`，加载真实 `neuralop` 的 `GNOBlock`（neighbor search + channel MLP + segment reduce）与 `FNO`（spectral conv）；
+- 真实库源码路径通过 `--neuralop-source` 注入，避免自造模型；
+- CPU 真模型 forward（FP32，warmup+iters）：
+  - GNO（256 points/128 queries/batch2/ch3）：host 26.00ms、e2e 26.00ms、params 9475、output finite；
+  - FNO（2×1×32×32，hidden16）：host 25.38ms、e2e 25.38ms、params 22849、output finite；
+- 关系机会：GNO 对应 neighbor gather + channel MLP + segment reduce，可抽象为邻居关系/共享权重/分块 reduce；FNO 是规则 dense spectral conv，关系编排空间有限（负对照）；
+- 边界：NPU 执行需额外安装 neuralop 依赖并验证 torch_npu 对 neighbor/segment/FFT 算子支持；当前完成真实模型 CPU forward harness，未伪造 NPU/KGE 加速数字。
+
+### 阶段 2：OpenFold / AlphaFold 真实模块 forward
+- 新增 `scripts/bench_ai4s_openfold.py`，加载真实 OpenFold 源码模块：
+  - `TriangleMultiplicationOutgoing`（Evoformer triangle multiplicative update）；
+  - `PairTransition`（Evoformer pair transition MLP）；
+- CPU：triangle（c_z16,c_hidden8,nres32）host 1.80ms、e2e 1.81ms、params 1008、output finite；
+- 真机 NPU：triangle（c_z8,c_hidden4,nres16）host **0.612ms**、e2e **0.647ms**、output finite；
+- 边界：完整 AlphaFold/OpenFold 端到端推理依赖多 TB 数据库、权重和 JAX/PyTorch 完整环境，当前仅完成真实模块 forward benchmark；模块以 dense pair/attention 为主，关系中心编排机会有限，作为潜在负结果场景记录。

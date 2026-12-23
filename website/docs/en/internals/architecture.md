@@ -201,3 +201,23 @@ Current FP32 validation conclusions:
 ### 25.1 Cost model calibration and incremental cache API completed
 - MoE/KV runners accept `--aclnn-cost-prepare-ns/--aclnn-cost-launch-ns/--ge-cost-prepare-ns/--ge-cost-launch-ns`; measured values feed `BackendCostModel::calibrate()`, backend estimates/selection and output `backend_cost_calibrated`;
 - `IncrementalGroupCache` API completed: group content fingerprint reuse for unchanged groups with reused/new stats; existing snapshot PlanCache/BindingGuard keeps whole-plan hit/invalidation protection.
+
+
+## 27. AI4S real-scenario tests: stage 1 / stage 2
+
+### Stage 1: NeuralOperator real model forward
+- Added `scripts/bench_ai4s_neuralop.py` loading real `neuralop` `GNOBlock` (neighbor search + channel MLP + segment reduce) and `FNO` (spectral conv);
+- real library source injected with `--neuralop-source`;
+- CPU real-model forward (FP32, warmup+iters):
+  - GNO (256 points/128 queries/batch2/ch3): host 26.00ms, e2e 26.00ms, params 9475, output finite;
+  - FNO (2x1x32x32, hidden16): host 25.38ms, e2e 25.38ms, params 22849, output finite;
+- relation opportunity: GNO maps to neighbor gather + channel MLP + segment reduce (neighbor relations/shared weights/tiled reduce); FNO is regular dense spectral conv with limited relation space (negative control);
+- boundary: NPU execution needs neuralop dependencies plus torch_npu support checks for neighbor/segment/FFT ops; only real-model CPU forward harness completed, no fabricated NPU/KGE speedup.
+
+### Stage 2: OpenFold / AlphaFold real module forward
+- Added `scripts/bench_ai4s_openfold.py` loading real OpenFold source modules:
+  - `TriangleMultiplicationOutgoing` (Evoformer triangle multiplicative update);
+  - `PairTransition` (Evoformer pair transition MLP);
+- CPU: triangle (c_z16,c_hidden8,nres32) host 1.80ms, e2e 1.81ms, params 1008, output finite;
+- real NPU: triangle (c_z8,c_hidden4,nres16) host **0.612ms**, e2e **0.647ms**, output finite;
+- boundary: full AlphaFold/OpenFold end-to-end needs multi-TB databases/weights/full JAX/PyTorch stack; current benchmark is real module forward only; module is dense pair/attention dominated with limited relation-centric space, recorded as a potential negative-result scenario.
