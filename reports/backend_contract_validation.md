@@ -695,3 +695,20 @@ CPU-only forward 不是用户场景，仅用于同权重/同输入数值正确�
 - NeuralOperator FNO NPU：真实记录 `torch.fft.fftshift` 算子边界失败；
 - OpenFold 完整 AF2 pipeline：数据库/JAX/权重依赖边界，当前只做真实模块/fixture；
 - OpenFold 正式 KGE primitive ScenarioPlan 执行接入：尚未完成，不伪造 grouped KGE 收益。
+
+
+## 44. KV 场景：GE baseline 本身就是强路径
+
+当前运行时 KV 对比：
+
+| 场景 | ACLNN baseline | KGE+ACLNN | GE baseline exec | KGE+GE exec | KGE plan |
+|---|---:|---:|---:|---:|---:|
+| identical sum | 33.168 | 4.097 | **0.838** | 0.950 | 1.020 |
+| disjoint sum | 32.738 | 5.702 | **0.922** | 0.934 | 1.367 |
+| identical max | 32.760 | 2.131 | **0.860** | 0.925 | 1.016 |
+
+结论：
+- GE baseline 本身就是 batched `Gather + Reduce` 单图路径，设备执行已接近最优；KGE+GE 当前 exec 略慢/持平，且 KGE plan（1.0–1.37ms）单独存在，总账明显不如 GE baseline；
+- ACLNN baseline 慢是因为 PyTorch 逐 relation 循环；不能用它对 GE baseline 判断后端优劣；
+- KV 场景要体现 KGE 价值，必须同时满足：关系计划可摊销（snapshot 稳定、plan cache 命中）且 shared union 真正减少设备工作量；否则直接走 GE baseline 更优；
+- 因此 KV 当前应归类为“GE 强 baseline 领先”，KGE+GE 收益不成立，不夸大。

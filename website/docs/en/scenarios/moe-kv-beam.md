@@ -125,3 +125,20 @@ Note: `grouped_by_length_prototype` remains an ablation, not a formal KGE plan; 
 - NeuralOperator FNO NPU: real `torch.fft.fftshift` operator boundary failure;
 - OpenFold full AF2 pipeline: database/JAX/weight dependency boundary; only real module/fixture benchmarks;
 - OpenFold formal KGE primitive ScenarioPlan execution: not integrated yet; no fabricated grouped KGE gains.
+
+
+## 44. KV scenario: GE baseline itself is a strong path
+
+Current-runtime KV comparison:
+
+| Scenario | ACLNN baseline | KGE+ACLNN | GE baseline exec | KGE+GE exec | KGE plan |
+|---|---:|---:|---:|---:|---:|
+| identical sum | 33.168 | 4.097 | **0.838** | 0.950 | 1.020 |
+| disjoint sum | 32.738 | 5.702 | **0.922** | 0.934 | 1.367 |
+| identical max | 32.760 | 2.131 | **0.860** | 0.925 | 1.016 |
+
+Conclusions:
+- GE baseline is already a batched `Gather + Reduce` single-graph path; device execution is near optimal; KGE+GE exec is slightly slower/tied, and KGE plan (1.0-1.37ms) is separate, so total accounting is clearly worse than GE baseline;
+- ACLNN baseline is slow because of the PyTorch per-relation loop; it must not be used to judge backend superiority vs GE;
+- for KGE to add KV value, the relation plan must be amortizable (stable snapshot, plan cache hit) AND shared union must actually reduce device work; otherwise direct GE baseline is better;
+- therefore KV is currently classified as "GE strong baseline leads"; do not overstate KGE+GE gains.
