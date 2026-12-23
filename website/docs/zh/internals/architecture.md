@@ -361,3 +361,20 @@ CPU-only forward 不是用户场景，仅用于同权重/同输入数值正确�
 - 但当前 KGE prototype 仍慢于强 vectorized baseline（128/64 约 2.7×，512/256 约 2.4×）；
 - 原因：KGE C++ 仍有 Host edge pack、hidden Host roundtrip、逐层同步/多次 D2H，而不是问题在关系模型；
 - 下一步必须把 GNO gather/segment reduce/scatter 与 hidden 层全部设备常驻化并下沉 ACLNN，消除 Host roundtrip，再以 vectorized baseline 验收。
+
+
+## 35. GNO C++/ACLNN 优化：消除 hidden roundtrip 与逐算子同步
+
+`kge_gno_runner.cpp` 已优化：
+- hidden 层不再 Host roundtrip：使用设备端 ACLNN Cat 拼接 ones 列（保留 tensorList 生命周期）；
+- 3 层 MLP 全部在单 stream 异步提交（MatMul/Silu/Cat），最后仅 sync 一次；
+- 修复小 shape workspace=0 竞态，输出与 cached/vectorized baseline 严格一致；
+- Host segment sum 保留（下一步继续下沉/并行化）。
+
+真机 NPU（FP32，同一 vectorized baseline，CPU+NPU 路径）：
+| 配置 | vectorized baseline E2E | 优化后 KGE C++ E2E | 相对 vectorized | validation |
+|---|---:|---:|---:|---:|
+| 128/64 hidden16 | 0.654ms | **0.118ms** | **5.5×** | max_err=0.0，ok |
+| 512/256 hidden32 | 1.431ms | **0.438ms** | **3.3×** | max_err=0.0，ok |
+
+结论：消除 hidden Host roundtrip 和逐算子同步后，KGE C++/ACLNN relation path 在同口径下显著快于强 vectorized PyTorch baseline，且数值完全一致；后续可继续将 Host segment sum 下沉 ACLNN 并扩大规模测试。

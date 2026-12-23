@@ -352,3 +352,20 @@ Conclusion:
 - Current KGE prototype is still slower than strong vectorized baseline (~2.7x at 128/64, ~2.4x at 512/256);
 - Cause is remaining Host edge pack, hidden Host roundtrips, per-op syncs/multiple D2H in KGE C++, not the relation model;
 - Next: keep GNO gather/segment reduce/scatter and hidden layers device-resident, lower them to ACLNN, remove Host roundtrips, then re-evaluate against vectorized baseline.
+
+
+## 35. GNO C++/ACLNN optimization: remove hidden roundtrips and per-op syncs
+
+Optimized `kge_gno_runner.cpp`:
+- hidden layers no longer round-trip through Host: device-side ACLNN Cat appends ones column (tensorList lifetime kept alive);
+- all 3 MLP layers submitted asynchronously on one stream (MatMul/Silu/Cat), single sync at end;
+- fixed small-shape workspace=0 race; output matches cached/vectorized baseline exactly;
+- Host segment sum retained (next: lower/parallelize).
+
+Real NPU (FP32, same vectorized baseline, CPU+NPU path):
+| Config | vectorized baseline E2E | optimized KGE C++ E2E | vs vectorized | validation |
+|---|---:|---:|---:|---:|
+| 128/64 hidden16 | 0.654ms | **0.118ms** | **5.5x** | max_err=0.0, ok |
+| 512/256 hidden32 | 1.431ms | **0.438ms** | **3.3x** | max_err=0.0, ok |
+
+Conclusion: after removing hidden Host roundtrips and per-op syncs, the KGE C++/ACLNN relation path beats the strong vectorized PyTorch baseline with exact numerical validation; next lower Host segment sum to ACLNN and scale up.

@@ -2,6 +2,7 @@
 #include <aclnn/acl_meta.h>
 #include "aclnn_matmul.h"
 #include "aclnn_silu.h"
+#include "aclnn_cat.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -17,22 +18,30 @@ static aclTensor* mk(void* p, i64 r, i64 c) {
   int64_t sh[2] = {r, c}; int64_t st[2] = {c, 1};
   return aclCreateTensor(sh, 2, ACL_FLOAT, st, 0, ACL_FORMAT_ND, sh, 2, p);
 }
-static void matmul(aclrtStream stream, aclTensor* a, aclTensor* b, aclTensor* c) {
+static void matmul_async(aclrtStream stream, aclTensor* a, aclTensor* b, aclTensor* c,
+                         std::vector<void*>& ws_bufs) {
   uint64_t ws = 0; aclOpExecutor* ex = nullptr;
   chk(aclnnMatmulGetWorkspaceSize(a, b, c, 0, &ws, &ex), "matmul ws");
   void* dws = nullptr;
-  if (ws) { chk(aclrtMalloc(&dws, ws, ACL_MEM_MALLOC_HUGE_FIRST), "matmul malloc ws"); }
+  if (ws) { chk(aclrtMalloc(&dws, ws, ACL_MEM_MALLOC_HUGE_FIRST), "matmul malloc ws"); ws_bufs.push_back(dws); }
   chk(aclnnMatmul(dws, ws, ex, stream), "matmul");
-  if (dws) { aclrtSynchronizeStream(stream); aclrtFree(dws); }
 }
-static void silu(aclrtStream stream, aclTensor* a, aclTensor* c) {
+static void silu_async(aclrtStream stream, aclTensor* a, aclTensor* c, std::vector<void*>& ws_bufs) {
   uint64_t ws = 0; aclOpExecutor* ex = nullptr;
   chk(aclnnSiluGetWorkspaceSize(a, c, &ws, &ex), "silu ws");
   void* dws = nullptr;
-  if (ws) { chk(aclrtMalloc(&dws, ws, ACL_MEM_MALLOC_HUGE_FIRST), "silu malloc ws"); }
+  if (ws) { chk(aclrtMalloc(&dws, ws, ACL_MEM_MALLOC_HUGE_FIRST), "silu malloc ws"); ws_bufs.push_back(dws); }
   chk(aclnnSilu(dws, ws, ex, stream), "silu");
-  if (dws) { aclrtSynchronizeStream(stream); aclrtFree(dws); }
 }
+static void cat_async(aclrtStream stream, aclTensorList* list, aclTensor* out,
+                      std::vector<void*>& ws_bufs) {
+  uint64_t ws = 0; aclOpExecutor* ex = nullptr;
+  chk(aclnnCatGetWorkspaceSize(list, 1, out, &ws, &ex), "cat ws");
+  void* dws = nullptr;
+  if (ws) { chk(aclrtMalloc(&dws, ws, ACL_MEM_MALLOC_HUGE_FIRST), "cat malloc ws"); ws_bufs.push_back(dws); }
+  chk(aclnnCat(dws, ws, ex, stream), "cat");
+}
+
 struct Work {
   int N=0,Q=0,C=0,B=0,E=0,H=0;
   std::vector<float> y,x,fy;
@@ -93,38 +102,33 @@ int main(int argc, char** argv) {
     aclrtStream st=nullptr; chk(aclrtCreateStream(&st), "stream");
     auto upload=[&](const std::vector<float>& h){ void* d=nullptr; chk(aclrtMalloc(&d,h.size()*4,ACL_MEM_MALLOC_HUGE_FIRST),"malloc"); chk(aclrtMemcpy(d,h.size()*4,h.data(),h.size()*4,ACL_MEMCPY_HOST_TO_DEVICE),"h2d"); return d; };
     void *dx0=upload(xin), *dw0=upload(w0a), *dw1=upload(w1a), *dw2=upload(w2a);
-    std::vector<float> hh(size_t(rows)*w.H), hc(size_t(rows)*w.C);
-    void *d01=nullptr,*d1=nullptr,*d12=nullptr,*d2=nullptr,*dout=nullptr;
-    chk(aclrtMalloc(&d01,hh.size()*4,ACL_MEM_MALLOC_HUGE_FIRST),"m1");
-    chk(aclrtMalloc(&d1,hh.size()*4,ACL_MEM_MALLOC_HUGE_FIRST),"m2");
-    chk(aclrtMalloc(&d12,hh.size()*4,ACL_MEM_MALLOC_HUGE_FIRST),"m3");
-    chk(aclrtMalloc(&d2,hh.size()*4,ACL_MEM_MALLOC_HUGE_FIRST),"m4");
-    chk(aclrtMalloc(&dout,hc.size()*4,ACL_MEM_MALLOC_HUGE_FIRST),"m5");
-    // device buffers for augmented hidden inputs: x1 [rows,H+1], x2 [rows,H+1]
-    std::vector<float> ones1(size_t(rows)*(w.H+1),1.0f);
-    void* dx1=upload(ones1); void* dx2=upload(ones1);
+    std::vector<float> one_col(size_t(rows), 1.0f);
+    void* done=upload(one_col);
+    std::vector<float> hc(size_t(rows)*w.C);
+    auto mkbuf=[&](size_t n, const char* tag){ void* p=nullptr; chk(aclrtMalloc(&p,n*4,ACL_MEM_MALLOC_HUGE_FIRST),tag); return p; };
+    void* d01=mkbuf(size_t(rows)*w.H,"m01"); void* d1=mkbuf(size_t(rows)*w.H,"m1");
+    void* dx1=mkbuf(size_t(rows)*(w.H+1),"mx1"); void* d12=mkbuf(size_t(rows)*w.H,"m12");
+    void* d2=mkbuf(size_t(rows)*w.H,"m2"); void* dx2=mkbuf(size_t(rows)*(w.H+1),"mx2");
+    void* dout=mkbuf(size_t(rows)*w.C,"mout");
     aclTensor *tx0=mk(dx0,rows,in_dim+1), *tw0=mk(dw0,in_dim+1,w.H), *t01=mk(d01,rows,w.H), *t1=mk(d1,rows,w.H);
-    aclTensor *tx1=mk(dx1,rows,w.H+1), *tw1=mk(dw1,w.H+1,w.H), *t12=mk(d12,rows,w.H), *t2=mk(d2,rows,w.H);
-    aclTensor *tx2=mk(dx2,rows,w.H+1), *tw2=mk(dw2,w.H+1,w.C), *tout=mk(dout,rows,w.C);
+    aclTensor *tone=mk(done,rows,1), *tx1=mk(dx1,rows,w.H+1), *tw1=mk(dw1,w.H+1,w.H),
+              *t12=mk(d12,rows,w.H), *t2=mk(d2,rows,w.H), *tx2=mk(dx2,rows,w.H+1),
+              *tw2=mk(dw2,w.H+1,w.C), *tout=mk(dout,rows,w.C);
+    const aclTensor* l1_ts[2] = {t1, tone};
+    const aclTensor* l2_ts[2] = {t2, tone};
+    aclTensorList* l1 = aclCreateTensorList(l1_ts, 2);
+    aclTensorList* l2 = aclCreateTensorList(l2_ts, 2);
     std::vector<float> y(size_t(w.B)*w.Q*w.C,0.0f);
     auto run=[&](){
-      matmul(st,tx0,tw0,t01); silu(st,t01,t1);
-      // copy t1 [rows,H] into dx1 first H cols with last col 1
-      // host roundtrip for augmented hidden (small benchmark): copy hidden to host, append ones, upload
-      aclrtSynchronizeStream(st);
-      chk(aclrtMemcpy(hh.data(),hh.size()*4,d1,hh.size()*4,ACL_MEMCPY_DEVICE_TO_HOST),"d2h1");
-      std::vector<float> aug1(size_t(rows)*(w.H+1),1.0f);
-      for(int r=0;r<rows;++r) memcpy(&aug1[size_t(r)*(w.H+1)],&hh[size_t(r)*w.H],size_t(w.H)*4);
-      chk(aclrtMemcpy(dx1,aug1.size()*4,aug1.data(),aug1.size()*4,ACL_MEMCPY_HOST_TO_DEVICE),"h2d1");
-      matmul(st,tx1,tw1,t12); silu(st,t12,t2);
-      aclrtSynchronizeStream(st);
-      chk(aclrtMemcpy(hh.data(),hh.size()*4,d2,hh.size()*4,ACL_MEMCPY_DEVICE_TO_HOST),"d2h2");
-      std::vector<float> aug2(size_t(rows)*(w.H+1),1.0f);
-      for(int r=0;r<rows;++r) memcpy(&aug2[size_t(r)*(w.H+1)],&hh[size_t(r)*w.H],size_t(w.H)*4);
-      chk(aclrtMemcpy(dx2,aug2.size()*4,aug2.data(),aug2.size()*4,ACL_MEMCPY_HOST_TO_DEVICE),"h2d2");
-      matmul(st,tx2,tw2,tout);
-      aclrtSynchronizeStream(st);
+      std::vector<void*> wsb;
+      matmul_async(st,tx0,tw0,t01,wsb); silu_async(st,t01,t1,wsb);
+      cat_async(st,l1,tx1,wsb);
+      matmul_async(st,tx1,tw1,t12,wsb); silu_async(st,t12,t2,wsb);
+      cat_async(st,l2,tx2,wsb);
+      matmul_async(st,tx2,tw2,tout,wsb);
+      chk(aclrtSynchronizeStream(st),"sync");
       chk(aclrtMemcpy(hc.data(),hc.size()*4,dout,hc.size()*4,ACL_MEMCPY_DEVICE_TO_HOST),"d2h3");
+      for (void* p : wsb) aclrtFree(p);
       std::fill(y.begin(),y.end(),0.0f);
       for(int b=0;b<w.B;++b) for(int e=0;e<w.E;++e){
         int r=b*w.E+e; int q=edge_q[e];
