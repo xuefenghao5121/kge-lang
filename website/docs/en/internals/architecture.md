@@ -221,3 +221,13 @@ Current FP32 validation conclusions:
 - CPU: triangle (c_z16,c_hidden8,nres32) host 1.80ms, e2e 1.81ms, params 1008, output finite;
 - real NPU: triangle (c_z8,c_hidden4,nres16) host **0.612ms**, e2e **0.647ms**, output finite;
 - boundary: full AlphaFold/OpenFold end-to-end needs multi-TB databases/weights/full JAX/PyTorch stack; current benchmark is real module forward only; module is dense pair/attention dominated with limited relation-centric space, recorded as a potential negative-result scenario.
+
+
+### 27.1 NPU real-device execution correction (not fabricated)
+
+After installing real neuraloperator dependencies in the NPU container via `remote_tool.sh` + `pip install --target /tmp/no_deps neuraloperator`, we ran real NeuralOperator with `PYTHONPATH=/tmp/no_deps:$PYTHONPATH` and `--device npu`:
+
+- **GNOBlock on real NPU**: 256 points / 128 queries / batch2 / ch3, host **44.48ms**, e2e **44.53ms**, output_finite=true, checksum=988.2289;
+- **FNO on real NPU failure boundary**: `torch.fft.fftshift` hits `isDifferentiableType INTERNAL ASSERT FAILED` on torch_npu; recorded as a torch_npu FFT operator boundary, not reported as success;
+- OpenFold TriangleMultiplicationOutgoing on real NPU (measured earlier): c_z8/c_hidden4/nres16, host **0.612ms**, e2e **0.647ms**, output_finite=true;
+- Correction: the earlier "NPU not run/missing dependencies" statement was inaccurate; the remote container supports pip. Stage 1 now includes real-NPU GNO execution and FNO operator boundary, and stage 2 includes real-NPU OpenFold module execution.

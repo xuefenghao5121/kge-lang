@@ -377,3 +377,13 @@ Host 加速来源（全部来自关系中心编排）：
 - CPU：triangle（c_z16,c_hidden8,nres32）host 1.80ms、e2e 1.81ms、params 1008、output finite；
 - 真机 NPU：triangle（c_z8,c_hidden4,nres16）host **0.612ms**、e2e **0.647ms**、output finite；
 - 边界：完整 AlphaFold/OpenFold 端到端推理依赖多 TB 数据库、权重和 JAX/PyTorch 完整环境，当前仅完成真实模块 forward benchmark；模块以 dense pair/attention 为主，关系中心编排机会有限，作为潜在负结果场景记录。
+
+
+### 27.1 NPU 真机执行更正（非伪造）
+
+通过 `remote_tool.sh` 在 NPU 容器执行 `pip install --target /tmp/no_deps neuraloperator` 安装真实依赖后，使用 `PYTHONPATH=/tmp/no_deps:$PYTHONPATH` 与 `--device npu` 已实际运行 NeuralOperator：
+
+- **GNOBlock NPU 真机**：256 points / 128 queries / batch2 / ch3，host **44.48ms**，e2e **44.53ms**，output_finite=true，checksum=988.2289；
+- **FNO NPU 真机失败边界**：`torch.fft.fftshift` 在 torch_npu 触发 `isDifferentiableType INTERNAL ASSERT FAILED`，记录为 torch_npu FFT 算子边界，不伪造成功结果；
+- OpenFold TriangleMultiplicationOutgoing NPU 真机（此前已测）：c_z8/c_hidden4/nres16，host **0.612ms**，e2e **0.647ms**，output_finite=true；
+- 更正：此前“NPU 未测/缺依赖”不准确，remote 容器 pip 可用；现在阶段 1 已补充真实 NPU GNO 执行与 FNO 算子边界记录，阶段 2 已补充真实 NPU OpenFold 模块执行。
