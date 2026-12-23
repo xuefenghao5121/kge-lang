@@ -67,6 +67,25 @@ struct Lin { void* ones=nullptr; void* w=nullptr; aclTensor* tone=nullptr; aclTe
     return y;
   }
 };
+static kge::progressive::ScenarioPlan template_plan(const std::string& name, int N, int Cz) {
+  auto tmpl = kge::progressive::builtin_template(name);
+  kge::progressive::ScenarioPlan sp;
+  kge::progressive::RelationModuleInstance in;
+  in.id = 1; in.template_type = name; in.weight_storage = 1;
+  in.shape = {1, N, N, Cz}; in.write_ids = {1};
+  auto prims = kge::progressive::expand_module_instance(tmpl, in);
+  sp.instances.push_back(in);
+  for (auto& p : prims) sp.primitives.push_back(std::move(p));
+  for (size_t i = 0; i < sp.primitives.size(); ++i) {
+    kge::progressive::RelationGroup g; g.id = i + 1; g.primitive_ids = {sp.primitives[i].id};
+    g.contract = {"formal template primitive group", "single", "interpreter dispatch", true};
+    sp.groups.push_back(std::move(g));
+  }
+  sp.plan_contract = {name + " template -> primitives -> interpreter", name, "ACLNN handlers", true};
+  if (!kge::progressive::verify_scenario_plan(sp).ok) throw std::runtime_error("template plan invalid: " + name);
+  return sp;
+}
+
 int main(int argc,char** argv){
   std::string bin,out; for(int i=1;i<argc;i++){std::string a=argv[i]; auto nx=[&]()->const char*{return (i+1<argc)?argv[++i]:"";}; if(a=="--bin")bin=nx(); else if(a=="--out")out=nx();}
   try{
@@ -84,22 +103,8 @@ int main(int argc,char** argv){
       auto lw=alloc_t(e,{Cz}); upload(lw.d,len); auto lb_t=alloc_t(e,{Cz}); upload(lb_t.d,lb);
       MTensor zn=alloc_t(e,{N,N,Cz});
       Lin l1; l1.init(e,Cz,Ch,w1,b1); Lin l2; l2.init(e,Ch,Cz,w2,b2);
-      // Build formal primitive DAG for PairTransition.
-      kge::progressive::ScenarioPlan pt;
-      auto mkp=[&](uint64_t id,kge::progressive::OpKind op,const std::string& role,
-                   const std::vector<uint64_t>& deps, const std::vector<int64_t>& sh, bool weighted)->kge::progressive::PrimitiveRelation{
-        kge::progressive::PrimitiveRelation r; r.id=id; r.module_instance_id=1; r.template_type="PairTransition";
-        r.layer=id; r.op=op; r.role=role; if(weighted){r.weight_binding="pair_weights";r.weight_storage=1;}
-        r.dtype=1;r.layout=0;r.shape=sh;r.writes={1};r.deps=deps;
-        r.contract={"pair primitive","real module op","ACLNN",true}; return r;
-      };
-      pt.primitives.push_back(mkp(1,kge::progressive::OpKind::LayerNorm,"ln",{}, {N,N,Cz},false));
-      pt.primitives.push_back(mkp(2,kge::progressive::OpKind::MatMul,"lin1",{1},{N,N,Ch},true));
-      pt.primitives.push_back(mkp(3,kge::progressive::OpKind::Elementwise,"relu",{2},{N,N,Ch},false));
-      pt.primitives.push_back(mkp(4,kge::progressive::OpKind::MatMul,"lin2",{3},{N,N,Cz},true));
-      for(size_t i=0;i<pt.primitives.size();++i){kge::progressive::RelationGroup g;g.id=i+1;g.primitive_ids={pt.primitives[i].id};g.contract={"group","1","ok",true};pt.groups.push_back(g);}
-      pt.plan_contract={"PairTransition primitive interpreter plan","real OpenFold ops","ACLNN handlers",true};
-      if(!kge::progressive::verify_scenario_plan(pt).ok) throw std::runtime_error("invalid PairTransition scenario plan");
+      auto pt = template_plan("PairTransition", N, Cz);
+      const uint64_t out_id = (1ULL << 16) | 4ULL;
       std::vector<std::unique_ptr<MTensor>> pool;
       auto hold=[&](MTensor&& m)->void*{ pool.push_back(std::make_unique<MTensor>(std::move(m))); return pool.back().get(); };
       kge::progressive::PrimitiveInterpreter interp;
@@ -114,7 +119,7 @@ int main(int argc,char** argv){
         auto o=l2.run(e,hflat,{N,N,Cz}); kge::progressive::ExecValue v; v.data=hold(std::move(o)); return v;});
       auto ires=interp.execute(pt);
       if(!ires.ok) throw std::runtime_error("PairTransition interpreter failed: "+ires.error);
-      auto it=ires.outputs.find(4); if(it==ires.outputs.end()) throw std::runtime_error("missing PairTransition output");
+      auto it=ires.outputs.find(out_id); if(it==ires.outputs.end()) throw std::runtime_error("missing PairTransition output");
       zout=*static_cast<MTensor*>(it->second.data);
       e.last_interpreter_ok=1; e.last_interpreter_primitives=pt.primitives.size();
     } else { // TriangleMultiplicativeUpdate outgoing via PrimitiveInterpreter
@@ -128,35 +133,8 @@ int main(int argc,char** argv){
       Lin l_bg; l_bg.init(e,Cz,Ch,bgw,bgb); Lin l_bp; l_bp.init(e,Cz,Ch,bpw,bpb);
       Lin l_z; l_z.init(e,Ch,Cz,lzw,lzb); Lin l_g; l_g.init(e,Cz,Cz,lgw,lgb);
 
-      kge::progressive::ScenarioPlan tp;
-      auto mkp=[&](uint64_t id,kge::progressive::OpKind op,const std::string& role,
-                   const std::vector<uint64_t>& deps,const std::vector<int64_t>& sh,bool weighted){
-        kge::progressive::PrimitiveRelation r; r.id=id; r.module_instance_id=1; r.template_type="TriangleMultiplicativeUpdate";
-        r.layer=id; r.op=op; r.role=role; if(weighted){r.weight_binding="triangle_weights";r.weight_storage=1;}
-        r.dtype=1;r.layout=0;r.shape=sh;r.writes={1};r.deps=deps;
-        r.contract={"triangle primitive","real OpenFold op","ACLNN",true}; return r;
-      };
-      tp.primitives.push_back(mkp(1,kge::progressive::OpKind::LayerNorm,"ln_in",{}, {N,N,Cz},false));
-      tp.primitives.push_back(mkp(2,kge::progressive::OpKind::MatMul,"linear_a_g",{1},{N,N,Ch},true));
-      tp.primitives.push_back(mkp(3,kge::progressive::OpKind::Elementwise,"sigmoid_a",{2},{N,N,Ch},false));
-      tp.primitives.push_back(mkp(4,kge::progressive::OpKind::MatMul,"linear_a_p",{1},{N,N,Ch},true));
-      tp.primitives.push_back(mkp(5,kge::progressive::OpKind::Mul,"mul_a",{3,4},{N,N,Ch},false));
-      tp.primitives.push_back(mkp(6,kge::progressive::OpKind::Elementwise,"perm_a",{5},{Ch,N,N},false));
-      tp.primitives.push_back(mkp(7,kge::progressive::OpKind::MatMul,"linear_b_g",{1},{N,N,Ch},true));
-      tp.primitives.push_back(mkp(8,kge::progressive::OpKind::Elementwise,"sigmoid_b",{7},{N,N,Ch},false));
-      tp.primitives.push_back(mkp(9,kge::progressive::OpKind::MatMul,"linear_b_p",{1},{N,N,Ch},true));
-      tp.primitives.push_back(mkp(10,kge::progressive::OpKind::Mul,"mul_b",{8,9},{N,N,Ch},false));
-      tp.primitives.push_back(mkp(11,kge::progressive::OpKind::Elementwise,"perm_b",{10},{Ch,N,N},false));
-      tp.primitives.push_back(mkp(12,kge::progressive::OpKind::MatMul,"combine_matmul",{6,11},{Ch,N,N},false));
-      tp.primitives.push_back(mkp(13,kge::progressive::OpKind::Elementwise,"perm_p",{12},{N,N,Ch},false));
-      tp.primitives.push_back(mkp(14,kge::progressive::OpKind::LayerNorm,"ln_out",{13},{N,N,Ch},false));
-      tp.primitives.push_back(mkp(15,kge::progressive::OpKind::MatMul,"linear_z",{14},{N,N,Cz},true));
-      tp.primitives.push_back(mkp(16,kge::progressive::OpKind::MatMul,"linear_g",{1},{N,N,Cz},true));
-      tp.primitives.push_back(mkp(17,kge::progressive::OpKind::Elementwise,"sigmoid_g",{16},{N,N,Cz},false));
-      tp.primitives.push_back(mkp(18,kge::progressive::OpKind::Mul,"final_mul",{15,17},{N,N,Cz},false));
-      for(size_t i=0;i<tp.primitives.size();++i){kge::progressive::RelationGroup g;g.id=i+1;g.primitive_ids={tp.primitives[i].id};g.contract={"group","1","ok",true};tp.groups.push_back(g);}
-      tp.plan_contract={"Triangle primitive interpreter plan","real OpenFold ops","ACLNN handlers",true};
-      if(!kge::progressive::verify_scenario_plan(tp).ok) throw std::runtime_error("invalid Triangle scenario plan");
+      auto tp = template_plan("TriangleMultiplicativeUpdate", N, Cz);
+      const uint64_t out_id = (1ULL << 16) | 18ULL;
       std::vector<std::unique_ptr<MTensor>> pool;
       auto hold=[&](MTensor&& m)->void*{ pool.push_back(std::make_unique<MTensor>(std::move(m))); return pool.back().get(); };
       auto arg=[&](const std::vector<kge::progressive::ExecValue>& a,size_t i)->MTensor*{return static_cast<MTensor*>(a[i].data);};
@@ -198,7 +176,7 @@ int main(int argc,char** argv){
         MTensor* in=arg(args,0); MTensor o=alloc_t(e,{N,N,Ch}); e.layernorm(in->t,lwo.t,lbo.t,Ch,o.t); kge::progressive::ExecValue v; v.data=hold(std::move(o)); return v;});
       auto ires=interp.execute(tp);
       if(!ires.ok) throw std::runtime_error("Triangle interpreter failed: "+ires.error);
-      auto it=ires.outputs.find(18); if(it==ires.outputs.end()) throw std::runtime_error("missing Triangle output");
+      auto it=ires.outputs.find(out_id); if(it==ires.outputs.end()) throw std::runtime_error("missing Triangle output");
       zout=*static_cast<MTensor*>(it->second.data);
       e.last_interpreter_ok=1; e.last_interpreter_primitives=tp.primitives.size();
     }

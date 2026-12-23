@@ -523,3 +523,11 @@ KV/Beam runner 仍输出 progressive plan 校验字段，但 GE KV/Beam adapter 
 `PrimitiveTemplateOp` 与 `PrimitiveRelation` 新增 `attrs`（如 `axis`、`eps`、`dims`）和 `input_roles` 显式输入绑定；`expand_module_instance` 自动传播到 primitive。这样通用 interpreter/ACLNN handler 不再只能依赖 role 或 runner 手写捕获，而可以按声明的 attrs/输入角色泛化分发（为 GNO gather/reduce 与 MoE/Beam 迁移做基础）。
 
 当前 OpenFold PairTransition/Triangle 已统一走 `PrimitiveInterpreter` + ACLNN handlers；GNO/MoE runner 的后续迁移将使用这些 attrs/input_roles 与通用 handler registry。
+
+## 正式 OpenFold 模板驱动 interpreter 执行
+
+`progressive_relation.hpp` 新增正式模板 `PairTransitionTemplate`（4 primitives）与 `TriangleMultiplicativeUpdateTemplate`（18 primitives，含 attrs/deps），`kge_openfold_runner.cpp` 改为通过 `template_plan()` 从正式模板展开 ScenarioPlan 并由 `PrimitiveInterpreter` 执行（不再在 runner 内手写 primitive/group 列表）。
+
+真机 NPU 复测：
+- PairTransition：`interpreter_ok=1`、`interpreter_primitives=4`、E2E≈0.952ms、max_err=0.0、validation ok；
+- TriangleMultiplicationOutgoing：`interpreter_ok=1`、`interpreter_primitives=18`、E2E≈2.047ms、max_err=0.0、validation ok。
