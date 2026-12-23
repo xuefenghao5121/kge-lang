@@ -37,7 +37,7 @@ description: "按真实场景归档 KGE-LANG 的严格实验结果、强基线�
 
 ## AI4S 关系 Schema / 契约（正式定义）
 
-已新增 `cpp/qwen_host_orch/ai4s_relation.hpp` 与 `test_ai4s_relation.cpp`，正式定义两类 AI4S 关系契约：
+已新增 `cpp/adapters/ai4s/ai4s_relation.hpp` 与 `test_ai4s_relation.cpp`，正式定义两类 AI4S 关系契约：
 
 ### GraphNeighborRelation（GNO）
 - 字段：relation id、op、weight_storage/K/N/dtype/layout、points/queries/feature_dim/batch、neighbors_index、row_splits、reducer(sum/mean)、padding_equivalent；
@@ -57,7 +57,7 @@ description: "按真实场景归档 KGE-LANG 的严格实验结果、强基线�
 
 ## 渐进式关系层级重构（POP 启发，已开始）
 
-新增 `cpp/qwen_host_orch/progressive_relation.hpp` 与 `test_progressive_relation.cpp`，正式落地 L0–L3 关系层级：
+新增 `cpp/kge/core/progressive_relation.hpp` 与 `test_progressive_relation.cpp`，正式落地 L0–L3 关系层级：
 
 | 层级 | 结构 | 契约/职责 |
 |---|---|---|

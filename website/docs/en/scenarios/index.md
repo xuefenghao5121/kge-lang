@@ -37,7 +37,7 @@ This chapter archives strict experiments by real application scenario as a track
 
 ## AI4S relation schema / contracts (formal definition)
 
-Added `cpp/qwen_host_orch/ai4s_relation.hpp` and `test_ai4s_relation.cpp`, formally defining two AI4S relation contracts:
+Added `cpp/adapters/ai4s/ai4s_relation.hpp` and `test_ai4s_relation.cpp`, formally defining two AI4S relation contracts:
 
 ### GraphNeighborRelation (GNO)
 - fields: relation id, op, weight_storage/K/N/dtype/layout, points/queries/feature_dim/batch, neighbors_index, row_splits, reducer(sum/mean), padding_equivalent;
@@ -57,7 +57,7 @@ Added `cpp/qwen_host_orch/ai4s_relation.hpp` and `test_ai4s_relation.cpp`, forma
 
 ## Progressive relation hierarchy refactor (POP-inspired, started)
 
-Added `cpp/qwen_host_orch/progressive_relation.hpp` and `test_progressive_relation.cpp`, implementing L0-L3 relation hierarchy:
+Added `cpp/kge/core/progressive_relation.hpp` and `test_progressive_relation.cpp`, implementing L0-L3 relation hierarchy:
 
 | Level | Structure | Contract/responsibility |
 |---|---|---|

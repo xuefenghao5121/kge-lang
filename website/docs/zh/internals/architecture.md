@@ -395,7 +395,7 @@ CPU-only forward 不是用户场景，仅用于同权重/同输入数值正确�
 
 ## AI4S 关系 Schema / 契约（正式定义）
 
-已新增 `cpp/qwen_host_orch/ai4s_relation.hpp` 与 `test_ai4s_relation.cpp`，正式定义两类 AI4S 关系契约：
+已新增 `cpp/adapters/ai4s/ai4s_relation.hpp` 与 `test_ai4s_relation.cpp`，正式定义两类 AI4S 关系契约：
 
 ### GraphNeighborRelation（GNO）
 - 字段：relation id、op、weight_storage/K/N/dtype/layout、points/queries/feature_dim/batch、neighbors_index、row_splits、reducer(sum/mean)、padding_equivalent；
@@ -415,7 +415,7 @@ CPU-only forward 不是用户场景，仅用于同权重/同输入数值正确�
 
 ## 渐进式关系层级重构（POP 启发，已开始）
 
-新增 `cpp/qwen_host_orch/progressive_relation.hpp` 与 `test_progressive_relation.cpp`，正式落地 L0–L3 关系层级：
+新增 `cpp/kge/core/progressive_relation.hpp` 与 `test_progressive_relation.cpp`，正式落地 L0–L3 关系层级：
 
 | 层级 | 结构 | 契约/职责 |
 |---|---|---|
@@ -429,3 +429,18 @@ CPU-only forward 不是用户场景，仅用于同权重/同输入数值正确�
 单元测试通过：GNO primitives=7、Pair primitives=5、scenario_verified=1。
 
 说明：此前 `ai4s_relation.hpp` 中的 `GraphNeighborRelation/PairModuleRelation` 属于粗粒度 module-level 旧定义，后续逐步迁移到 progressive hierarchy；场景脚本必须引用 module template，不能临时造“关系”。
+
+
+## 目录分层原则：核心框架与模型 adapter 解耦
+
+`qwen_host_orch` 是早期 Qwen/MoE 场景的 legacy runner 目录，不应承载模型无关的关系核心。新的关系中心编排框架按模型无关层与模型 adapter 分层：
+
+```text
+cpp/kge/core/              # 模型无关核心：progressive relation IR、decision/rewrite/verifier、schedule、cache、backend contract
+cpp/backends/              # ACLNN / GE lowering 与执行适配
+cpp/adapters/qwen/         # Qwen MoE / 多塔 / KV / Beam 场景 adapter（从 qwen_host_orch 逐步迁移）
+cpp/adapters/ai4s/         # AI4S（GNO / OpenFold 等）关系 schema 与 adapter
+scripts/adapters/          # 真实场景 benchmark / workload 导出脚本
+```
+
+本次已将新增的模型无关 `progressive_relation.hpp` 移至 `cpp/kge/core/`，AI4S 专用 schema 移至 `cpp/adapters/ai4s/`；后续新代码不得继续堆在 `qwen_host_orch` 下，旧 runner 作为兼容路径逐步迁移。
