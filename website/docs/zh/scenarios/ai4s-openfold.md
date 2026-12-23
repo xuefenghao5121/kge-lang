@@ -172,3 +172,30 @@ description: "真实 OpenFold Evoformer 模块在 Ascend NPU 上的 forward 实�
 - 两者测量边界仍有差异（baseline Python 调用 vs C++ per-group steady），当前表为调试/验证阶段数据，不能夸大收益；
 - 结果说明：PairTransition padded_batch 下 KGE C++ 收益明显，但 Triangle 当前 C++ ACLNN handler 组合更慢（多算子/permute/同步开销），不能把该 C++/ACLNN prototype 与 PyTorch/torch_npu 成熟执行栈的差异当作 Host 编排收益结论；core 评测应使用同一后端比较 individual/grouped/padded 关系策略，或等 OpenFold GE backend 接入后用同口径 2×2 对比；
 - OpenFold GE 后端尚未接入，KGE+GE 明确标为未测；完整 AF2 pipeline 仍为边界。
+
+
+## 50. OpenFold 多蛋白对比格式补齐：KGE-LANG + PyTorch / ACLNN baseline / KGE-LANG + ACLNN
+
+按反馈把 baseline 口径拉齐并增加 ACLNN baseline：
+
+- **PyTorch/torch_npu baseline（无 KGE）**：每个蛋白单独执行真实 OpenFold 模块；
+- **KGE-LANG + PyTorch/torch_npu**：同一真实 OpenFold PyTorch/torch_npu 后端上执行 KGE 关系策略（individual / grouped_by_length / padded_batch）；
+- **ACLNN baseline（无 KGE）**：C++/ACLNN 逐蛋白直接执行（individual 策略，未经 KGE 关系分组/批处理）；
+- **KGE-LANG + ACLNN**：C++/ACLNN batch+mask runner + formal ScenarioPlan/strategy；
+- **KGE-LANG + GE**：OpenFold GE backend 尚未接入，明确标注未测。
+
+| 模块 | KGE 策略 | PyTorch/torch_npu baseline（无 KGE） | KGE-LANG + PyTorch/torch_npu | ACLNN baseline（无 KGE） | KGE-LANG + ACLNN | KGE-LANG + GE | validation |
+|---|---|---:|---:|---:|---:|---|---:|
+| PairTransition | individual | 2.105ms | 2.105ms | 5.772ms | 5.772ms | 未接入/未测 | ok |
+| PairTransition | grouped_by_length | 2.105ms | 2.957ms | 5.772ms | 4.689ms | 未接入/未测 | ok |
+| PairTransition | padded_batch | 2.105ms | 3.155ms | 5.772ms | **1.017ms** | 未接入/未测 | ok |
+| TriangleMultiplicationOutgoing | individual | 4.087ms | 4.087ms | 16.181ms | 16.181ms | 未接入/未测 | ok |
+| TriangleMultiplicationOutgoing | grouped_by_length | 4.087ms | 2.650ms | 16.181ms | 8.677ms | 未接入/未测 | ok |
+| TriangleMultiplicationOutgoing | padded_batch | 4.087ms | **1.290ms** | 16.181ms | 5.524ms | 未接入/未测 | ok |
+
+说明：
+- 同一组 module+strategy 下，KGE-LANG + PyTorch 与 KGE-LANG + ACLNN 各自使用对应后端；ACLNN baseline 是逐蛋白 individual 的 ACLNN 直接执行；
+- 所有 validation 通过（max_err≤1e-8）；
+- 后端实现差异仍然存在（PyTorch/torch_npu 成熟栈 vs C++/ACLNN prototype），所以性能结论必须按同后端列比较：KGE-LANG+PyTorch vs PyTorch baseline，以及 KGE-LANG+ACLNN vs ACLNN baseline；跨后端只作为参考；
+- 当前 KGE+PyTorch padded_batch 对 Triangle 最优（1.290ms vs 4.087ms）；KGE+ACLNN padded_batch 对 Pair 最优（1.017ms vs 5.772ms）；
+- KGE+GE 尚未接入，明确未测。

@@ -806,3 +806,30 @@ Notes:
 - measurement boundaries still differ (Python baseline call vs C++ per-group steady); current table is debug/validation-stage data and must not overstate gains;
 - PairTransition padded_batch shows clear KGE C++ gain, but Triangle C++ handler composition is slower (multi-op/permute/sync overhead); the difference between this C++/ACLNN prototype and the mature PyTorch/torch_npu stack must not be treated as Host orchestration gain; core evaluation should compare individual/grouped/padded relation strategies on the same backend, or use a matched 2x2 protocol once OpenFold GE backend is integrated;
 - OpenFold GE backend not integrated; KGE+GE marked untested; full AF2 pipeline remains boundary.
+
+
+## 50. OpenFold multi-protein comparison format: KGE-LANG + PyTorch / ACLNN baseline / KGE-LANG + ACLNN
+
+Aligned baseline protocol and added ACLNN baseline:
+
+- **PyTorch/torch_npu baseline (no KGE)**: per-protein real OpenFold module execution;
+- **KGE-LANG + PyTorch/torch_npu**: KGE relation strategy (individual / grouped_by_length / padded_batch) executed on the same real OpenFold PyTorch/torch_npu backend;
+- **ACLNN baseline (no KGE)**: direct C++/ACLNN per-protein execution (individual strategy, no KGE grouping/batching);
+- **KGE-LANG + ACLNN**: C++/ACLNN batch+mask runner + formal ScenarioPlan strategy;
+- **KGE-LANG + GE**: OpenFold GE backend not integrated, explicitly untested.
+
+| Module | KGE strategy | PyTorch/torch_npu baseline (no KGE) | KGE-LANG + PyTorch/torch_npu | ACLNN baseline (no KGE) | KGE-LANG + ACLNN | KGE-LANG + GE | validation |
+|---|---|---:|---:|---:|---:|---|---:|
+| PairTransition | individual | 2.105ms | 2.105ms | 5.772ms | 5.772ms | not integrated | ok |
+| PairTransition | grouped_by_length | 2.105ms | 2.957ms | 5.772ms | 4.689ms | not integrated | ok |
+| PairTransition | padded_batch | 2.105ms | 3.155ms | 5.772ms | **1.017ms** | not integrated | ok |
+| TriangleMultiplicationOutgoing | individual | 4.087ms | 4.087ms | 16.181ms | 16.181ms | not integrated | ok |
+| TriangleMultiplicationOutgoing | grouped_by_length | 4.087ms | 2.650ms | 16.181ms | 8.677ms | not integrated | ok |
+| TriangleMultiplicationOutgoing | padded_batch | 4.087ms | **1.290ms** | 16.181ms | 5.524ms | not integrated | ok |
+
+Notes:
+- for the same module+strategy, KGE-LANG + PyTorch and KGE-LANG + ACLNN each use their own backend; ACLNN baseline is direct per-protein individual execution;
+- all validations pass (max_err<=1e-8);
+- backend implementation differences remain (mature PyTorch/torch_npu stack vs C++/ACLNN prototype), so performance conclusions must compare within the same backend: KGE-LANG+PyTorch vs PyTorch baseline, and KGE-LANG+ACLNN vs ACLNN baseline; cross-backend is reference only;
+- currently KGE+PyTorch padded_batch is best for Triangle (1.290ms vs 4.087ms); KGE+ACLNN padded_batch is best for Pair (1.017ms vs 5.772ms);
+- KGE+GE not integrated, explicitly untested.
