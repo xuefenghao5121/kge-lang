@@ -71,3 +71,26 @@ description: "按真实场景归档 KGE-LANG 的严格实验结果、强基线�
 单元测试通过：GNO primitives=7、Pair primitives=5、scenario_verified=1。
 
 说明：此前 `ai4s_relation.hpp` 中的 `GraphNeighborRelation/PairModuleRelation` 属于粗粒度 module-level 旧定义，后续逐步迁移到 progressive hierarchy；场景脚本必须引用 module template，不能临时造“关系”。
+
+
+## 42. 补齐 2×2 未测 KV 场景与 AI4S 场景表
+
+### KV 当前运行时补齐（FP32，GE exec 与 KGE plan 单列）
+| 场景 | ACLNN baseline cold | KGE+ACLNN | GE baseline exec | KGE+GE exec | validation |
+|---|---:|---:|---:|---:|---|
+| KV identical sum | 33.168 | 4.097 | 0.838 | 0.950（另 plan≈1.02） | 512/512 |
+| KV disjoint sum | 32.738 | 5.702 | 0.922 | 0.934（KGE plan 单列） | 512/512 |
+| KV identical max | 32.760 | 2.131 | 0.860 | 0.925（KGE plan 单列） | 512/512 |
+
+### AI4S 场景表（严格强 baseline，非弱 fallback）
+| 场景 | 路径 / baseline | KGE+ACLNN | validation / 状态 |
+|---|---|---:|---|
+| NeuralOperator GNO 128/64 hidden16 | vectorized strong baseline cold/steady **0.657 / 0.550ms** | KGE C++ cold/steady **0.138 / 0.128ms**（4.8× / 4.3×） | max_err=0.0，ok |
+| NeuralOperator GNO 512/256 hidden32 | vectorized strong baseline **1.408 / 1.296ms** | KGE C++ **0.677 / 0.438ms**（2.1× / 3.0×） | max_err=0.0，ok |
+| NeuralOperator FNO NPU | torch_npu FFT path | 未接入 KGE | 算子边界：`torch.fft.fftshift` internal assert，未伪造结果 |
+| OpenFold TriangleMultiplicationOutgoing fixture | CPU/NPU real module baseline：host/e2e 1.042/1.322ms | 未接入正式 primitive KGE plan | CPU-vs-NPU max_err=0.0，ok |
+| OpenFold PairTransition fixture | CPU/NPU real module baseline：host/e2e 0.922/0.933ms | 未接入正式 primitive KGE plan | CPU-vs-NPU max_err=0.0，ok |
+| OpenFold multi-protein [59,59,48,48,32,32] | individual 4.087ms / padded batch 1.290ms / grouped_by_length_prototype 2.650ms（triangle）；pair individual 2.105ms 最快 | 仅消融，不是正式 KGE plan | validation ok；负/边界证据 |
+| MoE/Multi 1M GE | — | — | **未测**：GE 1M 大 MatMul 按既定边界不作为验收项（非遗漏） |
+
+说明：AI4S 当前没有 GE 后端对照；GNO/OpenFold 的 KGE 路径是 ACLNN/C++ prototype；OpenFold 尚未完成正式 primitive RelationModule → ScenarioPlan 执行接入，因此不伪造 KGE grouped 结果。

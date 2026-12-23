@@ -71,3 +71,26 @@ Built-in templates: `MoEExpertMLP`, `KVUnionReduce`, `GNOBlock`, `PairModule`, `
 Unit test passes: GNO primitives=7, Pair primitives=5, scenario_verified=1.
 
 Note: `GraphNeighborRelation/PairModuleRelation` in the legacy `ai4s_relation.hpp` are coarse module-level definitions and will migrate to this hierarchy; scenario scripts must reference module templates, not invent "relations".
+
+
+## 42. Fill missing 2x2 KV scenarios and AI4S scenario table
+
+### KV current runtime completion (FP32, GE exec and KGE plan separate)
+| Scenario | ACLNN baseline cold | KGE+ACLNN | GE baseline exec | KGE+GE exec | validation |
+|---|---:|---:|---:|---:|---|
+| KV identical sum | 33.168 | 4.097 | 0.838 | 0.950 (+ plan ~1.02) | 512/512 |
+| KV disjoint sum | 32.738 | 5.702 | 0.922 | 0.934 (KGE plan separate) | 512/512 |
+| KV identical max | 32.760 | 2.131 | 0.860 | 0.925 (KGE plan separate) | 512/512 |
+
+### AI4S scenario table (strict strong baseline, not weak fallback)
+| Scenario | Path / baseline | KGE+ACLNN | validation / status |
+|---|---|---:|---|
+| NeuralOperator GNO 128/64 hidden16 | vectorized strong baseline cold/steady **0.657 / 0.550ms** | KGE C++ cold/steady **0.138 / 0.128ms** (4.8x / 4.3x) | max_err=0.0, ok |
+| NeuralOperator GNO 512/256 hidden32 | vectorized strong baseline **1.408 / 1.296ms** | KGE C++ **0.677 / 0.438ms** (2.1x / 3.0x) | max_err=0.0, ok |
+| NeuralOperator FNO NPU | torch_npu FFT path | KGE not integrated | operator boundary: `torch.fft.fftshift` internal assert, no fabricated result |
+| OpenFold TriangleMultiplicationOutgoing fixture | CPU/NPU real module baseline: host/e2e 1.042/1.322ms | formal primitive KGE plan not integrated | CPU-vs-NPU max_err=0.0, ok |
+| OpenFold PairTransition fixture | CPU/NPU real module baseline: host/e2e 0.922/0.933ms | formal primitive KGE plan not integrated | CPU-vs-NPU max_err=0.0, ok |
+| OpenFold multi-protein [59,59,48,48,32,32] | individual 4.087ms / padded batch 1.290ms / grouped_by_length_prototype 2.650ms (triangle); pair individual 2.105ms fastest | ablation only, not formal KGE plan | validation ok; negative/boundary evidence |
+| MoE/Multi 1M GE | — | — | **untested**: GE 1M large-MatMul out of acceptance boundary (not an omission) |
+
+Note: AI4S currently has no GE backend comparison; GNO/OpenFold KGE paths are ACLNN/C++ prototypes; OpenFold formal primitive RelationModule -> ScenarioPlan execution integration is not complete, so grouped KGE results are not fabricated.
