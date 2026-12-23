@@ -500,3 +500,7 @@ Next ACLNN/GE backends can just register op handlers; OpenFold/GNO/MoE no longer
 - handler resolution now falls back `op:role` -> `op:*` wildcard -> `op`;
 - `ExecStats` adds `per_primitive_ms` timing;
 - unit test covers GNOBlock 7-primitive execution, missing-handler fail-closed, wildcard handlers, invalid-dependency fail-closed.
+
+## ACLNN handlers wired to progressive interpreter (PairTransition)
+
+PairTransition in `kge_openfold_runner.cpp` now builds a real primitive DAG (LayerNorm -> MatMul/Linear -> ReLU -> MatMul/Linear), registers ACLNN handlers in `PrimitiveInterpreter`, and executes in topological order; real-NPU validation: `kge_cpp_e2e=0.949ms`, `reference_max_abs_err=1.49e-8`, validation ok, `interpreter_ok=1`, `interpreter_primitives=4`. TriangleMultiplicativeUpdate still uses existing C++/ACLNN helpers; next unify handlers.

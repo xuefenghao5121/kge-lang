@@ -8,10 +8,12 @@
 #include "aclnn_permute.h"
 #include "aclnn_layer_norm.h"
 #include "progressive_adapter.hpp"
+#include "progressive_executor.hpp"
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <memory>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -19,7 +21,7 @@ using i64=int64_t;
 static void chk(int r,const char* w){if(r)throw std::runtime_error(std::string(w)+" ret="+std::to_string(r));}
 static i64 ns(){timespec t{};clock_gettime(CLOCK_MONOTONIC,&t);return i64(t.tv_sec)*1000000000LL+t.tv_nsec;}
 struct Eng {
-  aclrtStream st=nullptr; std::vector<void*> ws_keep; int64_t model_rows=0;
+  aclrtStream st=nullptr; std::vector<void*> ws_keep; int64_t model_rows=0; int last_interpreter_ok=0; size_t last_interpreter_primitives=0;
   static std::vector<int64_t> strides(const std::vector<int64_t>& sh){std::vector<int64_t> s(sh.size(),1); for(int i=(int)sh.size()-2;i>=0;--i)s[i]=s[i+1]*sh[i+1]; return s;}
   static aclTensor* mk(void* p,const std::vector<int64_t>& sh){auto s=strides(sh); return aclCreateTensor(sh.data(),sh.size(),ACL_FLOAT,s.data(),0,ACL_FORMAT_ND,sh.data(),sh.size(),p);}
   void ws_alloc(uint64_t w, void** out){ if(!w){*out=nullptr;return;} chk(aclrtMalloc(out,w,ACL_MEM_MALLOC_HUGE_FIRST),"ws"); ws_keep.push_back(*out); }
@@ -77,14 +79,44 @@ int main(int argc,char** argv){
     MTensor zout; double last_ms=0.0;
     for(int rep=0;rep<2;++rep){ i64 t0=ns();
     if(rep>0){f.clear(); f.seekg(wpos);}
-    if(type==0){ // PairTransition
+    if(type==0){ // PairTransition via generic progressive PrimitiveInterpreter
       auto len=rd(f,Cz);auto lb=rd(f,Cz);auto w1=rd(f,size_t(Ch)*Cz);auto b1=rd(f,Ch);auto w2=rd(f,size_t(Cz)*Ch);auto b2=rd(f,Cz);
       auto lw=alloc_t(e,{Cz}); upload(lw.d,len); auto lb_t=alloc_t(e,{Cz}); upload(lb_t.d,lb);
-      MTensor zn=alloc_t(e,{N,N,Cz}); e.layernorm(zin.t,lw.t,lb_t.t,Cz,zn.t);
-      Lin l1; l1.init(e,Cz,Ch,w1,b1); auto h=l1.run(e,zn,{N,N,Ch});
-      MTensor hr=alloc_t(e,{N,N,Ch}); e.relu(h.t,hr.t);
-      MTensor hflat=hr; hflat.t=Eng::mk(hflat.d,{e.model_rows,Ch}); hflat.sh={e.model_rows,Ch};
-      Lin l2; l2.init(e,Ch,Cz,w2,b2); zout=l2.run(e,hflat,{N,N,Cz});
+      MTensor zn=alloc_t(e,{N,N,Cz});
+      Lin l1; l1.init(e,Cz,Ch,w1,b1); Lin l2; l2.init(e,Ch,Cz,w2,b2);
+      // Build formal primitive DAG for PairTransition.
+      kge::progressive::ScenarioPlan pt;
+      auto mkp=[&](uint64_t id,kge::progressive::OpKind op,const std::string& role,
+                   const std::vector<uint64_t>& deps, const std::vector<int64_t>& sh, bool weighted)->kge::progressive::PrimitiveRelation{
+        kge::progressive::PrimitiveRelation r; r.id=id; r.module_instance_id=1; r.template_type="PairTransition";
+        r.layer=id; r.op=op; r.role=role; if(weighted){r.weight_binding="pair_weights";r.weight_storage=1;}
+        r.dtype=1;r.layout=0;r.shape=sh;r.writes={1};r.deps=deps;
+        r.contract={"pair primitive","real module op","ACLNN",true}; return r;
+      };
+      pt.primitives.push_back(mkp(1,kge::progressive::OpKind::LayerNorm,"ln",{}, {N,N,Cz},false));
+      pt.primitives.push_back(mkp(2,kge::progressive::OpKind::MatMul,"lin1",{1},{N,N,Ch},true));
+      pt.primitives.push_back(mkp(3,kge::progressive::OpKind::Elementwise,"relu",{2},{N,N,Ch},false));
+      pt.primitives.push_back(mkp(4,kge::progressive::OpKind::MatMul,"lin2",{3},{N,N,Cz},true));
+      for(size_t i=0;i<pt.primitives.size();++i){kge::progressive::RelationGroup g;g.id=i+1;g.primitive_ids={pt.primitives[i].id};g.contract={"group","1","ok",true};pt.groups.push_back(g);}
+      pt.plan_contract={"PairTransition primitive interpreter plan","real OpenFold ops","ACLNN handlers",true};
+      if(!kge::progressive::verify_scenario_plan(pt).ok) throw std::runtime_error("invalid PairTransition scenario plan");
+      std::vector<std::unique_ptr<MTensor>> pool;
+      auto hold=[&](MTensor&& m)->void*{ pool.push_back(std::make_unique<MTensor>(std::move(m))); return pool.back().get(); };
+      kge::progressive::PrimitiveInterpreter interp;
+      interp.register_handler("LayerNorm:ln",[&](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>&,kge::progressive::ExecContext&){
+        e.layernorm(zin.t,lw.t,lb_t.t,Cz,zn.d?zn.t:zn.t); kge::progressive::ExecValue v; v.data=hold(MTensor{zn.d,zn.sh,zn.t}); return v;});
+      interp.register_handler("MatMul:lin1",[&](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>& args,kge::progressive::ExecContext&){
+        MTensor* in=static_cast<MTensor*>(args[0].data); auto h=l1.run(e,*in,{N,N,Ch}); kge::progressive::ExecValue v; v.data=hold(std::move(h)); return v;});
+      interp.register_handler("Elementwise:relu",[&](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>& args,kge::progressive::ExecContext&){
+        MTensor* in=static_cast<MTensor*>(args[0].data); MTensor hr=alloc_t(e,{N,N,Ch}); e.relu(in->t,hr.t); kge::progressive::ExecValue v; v.data=hold(std::move(hr)); return v;});
+      interp.register_handler("MatMul:lin2",[&](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>& args,kge::progressive::ExecContext&){
+        MTensor* in=static_cast<MTensor*>(args[0].data); MTensor hflat=*in; hflat.t=Eng::mk(hflat.d,{e.model_rows,Ch}); hflat.sh={e.model_rows,Ch};
+        auto o=l2.run(e,hflat,{N,N,Cz}); kge::progressive::ExecValue v; v.data=hold(std::move(o)); return v;});
+      auto ires=interp.execute(pt);
+      if(!ires.ok) throw std::runtime_error("PairTransition interpreter failed: "+ires.error);
+      auto it=ires.outputs.find(4); if(it==ires.outputs.end()) throw std::runtime_error("missing PairTransition output");
+      zout=*static_cast<MTensor*>(it->second.data);
+      e.last_interpreter_ok=1; e.last_interpreter_primitives=pt.primitives.size();
     } else { // TriangleMultiplicativeUpdate outgoing
       auto lni=rd(f,Cz);auto lnib=rd(f,Cz);auto lno=rd(f,Ch);auto lnob=rd(f,Ch);
       auto apw=rd(f,size_t(Ch)*Cz);auto apb=rd(f,Ch);auto agw=rd(f,size_t(Ch)*Cz);auto agb=rd(f,Ch);

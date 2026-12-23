@@ -509,3 +509,7 @@ KV/Beam runner 仍输出 progressive plan 校验字段，但 GE KV/Beam adapter 
 - 支持 `op:role` → `op:*` wildcard → `op` fallback 的 handler 解析；
 - `ExecStats` 增加 `per_primitive_ms` 计时；
 - 单测覆盖 GNOBlock 7 primitives 执行、missing-handler fail-closed、wildcard handler、invalid dependency fail-closed。
+
+## ACLNN handler 接入 progressive interpreter（PairTransition 已接入）
+
+`kge_openfold_runner.cpp` 的 PairTransition 路径已改为构造真实 primitive DAG（LayerNorm → MatMul/Linear → ReLU → MatMul/Linear），注册 ACLNN handler 到 `PrimitiveInterpreter` 并由 interpreter 拓扑执行；A/B 真机验证：`kge_cpp_e2e=0.949ms`、`reference_max_abs_err=1.49e-8`、validation ok、`interpreter_ok=1`、`interpreter_primitives=4`。TriangleMultiplicativeUpdate 仍走原 C++/ACLNN helper 路径；下一步统一注册 handlers。

@@ -76,6 +76,8 @@ def main():
     res={'library':'openfold/alphafold fixture','path':'KGE C++/ACLNN primitive runner',
          'module':a.module,'residues':N,'c_z':c_z,'c_hidden':Ch,'device':a.device,'precision':'fp32',
          'kge_cpp_e2e_ms':cj.get('e2e_ms'),'reference_max_abs_err':err,'validation_ok':int(ok),
+         'interpreter_ok':cj.get('interpreter_ok'),'interpreter_primitives':cj.get('interpreter_primitives'),
+         'progressive_plan_verified':cj.get('progressive_plan_verified'),
          'runner':a.runner}
     for f in (tmpb,tmpo):
         try: os.unlink(f)
