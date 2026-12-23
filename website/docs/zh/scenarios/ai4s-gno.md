@@ -1,0 +1,61 @@
+---
+title: "NeuralOperator GNO 真实场景"
+description: "真实 NeuralOperator GNO 模型在 Ascend NPU 上的强基线实验、Cold/Steady 结果、性能归因与边界。"
+---
+
+# NeuralOperator GNO 真实场景
+
+## 实验对象
+
+- 真实库：`neuraloperator/neuraloperator` 的 `GNOBlock`；
+- 配置：`transform_type=nonlinear`、`pos_embedding_type=None`、`channel_mlp_non_linearity=F.silu`、`use_open3d_neighbor_search=False`、`use_torch_scatter_reduce=False`；
+- 真实路径：CPU 输入 → H2D → NPU forward → sync → D2H；
+- 关系映射：Host 预计算邻居关系计划（`neighbors_index/row_splits`、query 分组、共享 channel_mlp 权重绑定），KGE C++/ACLNN 执行共享 MLP 与 Host segment sum。
+
+## 强 Baseline 定义
+
+1. `baseline_native`：真实 GNOBlock，每轮 neighbor_search + neuralop 原生 `segment_csr`（Python 逐 query 循环）；
+2. `baseline_cached_nbr`：复用 CPU 邻居计划 + 同 integral_transform，用于隔离“缓存邻居”收益；
+3. `baseline_vectorized`：复用邻居计划 + PyTorch 向量化 gather/channel_mlp/`index_add_`，消除 Python 逐 query 循环；**最终强 baseline**。
+
+## 严格结果（真机 NPU，FP32）
+
+### Cold / Steady（KGE 优化后，与 vectorized baseline 同边界）
+
+| 配置 | baseline cold / steady | KGE cold / steady | Cold 加速 | Steady 加速 | validation |
+|---|---:|---:|---:|---:|---:|
+| 128/64 hidden16 | 0.657 / 0.550ms | **0.138 / 0.128ms** | **4.8×** | **4.3×** | max_err=0.0，ok |
+| 512/256 hidden32 | 1.408 / 1.296ms | **0.677 / 0.438ms** | **2.1×** | **3.0×** | max_err=0.0，ok |
+
+### 弱 Baseline 与归因（历史记录，不能作为最终收益）
+
+- native baseline 128/64：123.68ms；512/256：485.61ms；
+- cached-neighbor baseline：121.72 / 483.70ms（仅缓存邻居收益很小）；
+- 阶段 profiling：`neighbor_search` 约 2.85ms，`integral_transform`（缓存邻居）约 484.99ms；
+- 主要瓶颈是 neuralop 原生 `segment_csr` 的 Python 逐 query 循环/大量小算子 dispatch，而非 neighbor search 或 H2D；
+- 因此早期 81×/7× 是相对弱 native baseline 的结果，**已更正**；最终结论只使用 vectorized strong baseline。
+
+## KGE 优化历史与关键字
+
+- v1：Host pack + ACLNN MLP + Host roundtrip，验证通过但慢于强 baseline；
+- 修复 small-shape workspace=0 异步竞态（Host D2H 前显式 sync），validation 恢复一致；
+- v2：设备端 ACLNN `Cat` 拼接 ones 列，消除 hidden Host roundtrip；
+- 单 stream 异步提交全部 MatMul/Silu/Cat，最后只 sync 一次；
+- 结果：相对 vectorized baseline Cold/Steady 全面领先。
+
+## 当前边界与待追踪项
+
+- Host segment sum 仍为 C++ Host 归约（线程并行尝试因线程开销回退，未提交退化版本）；
+- 动态 topology（坐标/邻接变化）尚未完成增量关系计划验证；
+- 更大规模与多 relation group 调度待继续测量。
+
+## 复现命令
+
+```bash
+# 强 baseline + KGE C++ GNO 对照（NPU 容器）
+python3 scripts/bench_ai4s_gno_cpp.py \
+  --neuralop-source /tmp/no_deps \
+  --device npu \
+  --points 512 --queries 256 --channels 3 --hidden 32 \
+  --warmup 1 --iters 3 --out-json /tmp/gno.json
+```

@@ -115,6 +115,33 @@
     ]
   },
   {
+    "title": "场景实验",
+    "icon": "flask-conical",
+    "collapsible": true,
+    "children": [
+      {
+        "title": "场景追踪总览",
+        "path": "/scenarios/",
+        "icon": "activity"
+      },
+      {
+        "title": "NeuralOperator GNO",
+        "path": "/scenarios/ai4s-gno/",
+        "icon": "cpu"
+      },
+      {
+        "title": "OpenFold / AlphaFold",
+        "path": "/scenarios/ai4s-openfold/",
+        "icon": "git-branch"
+      },
+      {
+        "title": "MoE / KV / Beam",
+        "path": "/scenarios/moe-kv-beam/",
+        "icon": "layers"
+      }
+    ]
+  },
+  {
     "title": "参考",
     "icon": "library",
     "collapsible": true,

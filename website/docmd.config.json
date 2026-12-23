@@ -184,6 +184,33 @@
       ]
     },
     {
+      "title": "Scenario Experiments",
+      "icon": "flask-conical",
+      "collapsible": true,
+      "children": [
+        {
+          "title": "Scenario Tracking",
+          "path": "/scenarios/",
+          "icon": "activity"
+        },
+        {
+          "title": "NeuralOperator GNO",
+          "path": "/scenarios/ai4s-gno/",
+          "icon": "cpu"
+        },
+        {
+          "title": "OpenFold / AlphaFold",
+          "path": "/scenarios/ai4s-openfold/",
+          "icon": "git-branch"
+        },
+        {
+          "title": "MoE / KV / Beam",
+          "path": "/scenarios/moe-kv-beam/",
+          "icon": "layers"
+        }
+      ]
+    },
+    {
       "title": "Reference",
       "icon": "library",
       "collapsible": true,
