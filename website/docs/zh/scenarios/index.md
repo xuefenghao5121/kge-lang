@@ -33,3 +33,23 @@ description: "按真实场景归档 KGE-LANG 的严格实验结果、强基线�
 
 - **GNO**：同时记录 `native`（弱）、`cached_nbr`（中）、`vectorized`（强）。最终结论只使用 `vectorized` 强 baseline；弱 baseline 与强 baseline 的差距主要来自 neuralop Python 逐 query `segment_csr` fallback，不等同于 KGE Host 编排收益。详见 [GNO 场景](ai4s-gno.md)。
 - **MoE / KV / Beam**：使用 ACLNN eager / GE baseline 作为强 baseline；未采用弱 fallback 数字作为结论。详见 [MoE/KV/Beam 场景](moe-kv-beam.md)。
+
+
+## AI4S 关系 Schema / 契约（正式定义）
+
+已新增 `cpp/qwen_host_orch/ai4s_relation.hpp` 与 `test_ai4s_relation.cpp`，正式定义两类 AI4S 关系契约：
+
+### GraphNeighborRelation（GNO）
+- 字段：relation id、op、weight_storage/K/N/dtype/layout、points/queries/feature_dim/batch、neighbors_index、row_splits、reducer(sum/mean)、padding_equivalent；
+- 合法性：row_splits 单调、ends 与边数一致、邻居索引在合法范围、weight/reducer/layout 合法；
+- 融合合法性：必须同 op、同 weight contract、同 feature_dim/reducer；不能由脚本临时按长度/分组发明。
+
+### PairModuleRelation（OpenFold/AlphaFold）
+- 字段：relation id、module(triangle_multiplicative_update/pair_transition)、weight_storage、c_z/c_hidden/nres/batch、dtype/layout、write_ids、padding_equivalent；
+- 合法性：module/shape/weight/write ids 无冲突；
+- 融合合法性：同 module/weight/shape；不同 nres 只有在显式 `padding_equivalent` 契约下才允许融合。
+
+### 当前实验归类
+- GNO C++/ACLNN prototype 的 neighbor plan 满足 GraphNeighborRelation 字段/索引/权重契约，但执行路径仍是 prototype；
+- OpenFold `grouped_by_length_prototype` 和多蛋白脚本仍是 fixture/ablation，不是正式 KGE plan；正式 grouped 实验必须使用上述契约 + rewrite/verifier + ExecutionPlan 后重新生成；
+- 单测 `test_ai4s_relation`：通过契约校验、合法融合、非法融合（weight 不匹配、不同 nres 无 padding 契约）检查。

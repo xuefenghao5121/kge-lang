@@ -33,3 +33,23 @@ This chapter archives strict experiments by real application scenario as a track
 
 - **GNO**: records `native` (weak), `cached_nbr` (medium), and `vectorized` (strong). Final claims use only the `vectorized` strong baseline; the weak-to-strong gap mainly comes from eliminating neuralop Python per-query `segment_csr` fallback and is not equivalent to KGE Host orchestration gain. See [GNO scenario](ai4s-gno.md).
 - **MoE / KV / Beam**: ACLNN eager / GE baseline are used as strong baselines; weak fallback numbers are not used as final conclusions. See [MoE/KV/Beam scenario](moe-kv-beam.md).
+
+
+## AI4S relation schema / contracts (formal definition)
+
+Added `cpp/qwen_host_orch/ai4s_relation.hpp` and `test_ai4s_relation.cpp`, formally defining two AI4S relation contracts:
+
+### GraphNeighborRelation (GNO)
+- fields: relation id, op, weight_storage/K/N/dtype/layout, points/queries/feature_dim/batch, neighbors_index, row_splits, reducer(sum/mean), padding_equivalent;
+- validity: monotonic row_splits, end matches edge count, neighbor indices in range, valid weight/reducer/layout;
+- fusion legality: same op, weight contract, feature_dim/reducer; scripts may not invent grouping by length/arbitrary rules.
+
+### PairModuleRelation (OpenFold/AlphaFold)
+- fields: relation id, module(triangle_multiplicative_update/pair_transition), weight_storage, c_z/c_hidden/nres/batch, dtype/layout, write_ids, padding_equivalent;
+- validity: module/shape/weight/write ids non-conflicting;
+- fusion legality: same module/weight/shape; different nres allowed only under explicit `padding_equivalent` contract.
+
+### Current experiment classification
+- GNO C++/ACLNN neighbor plan satisfies GraphNeighborRelation fields/index/weight contract, but execution remains a prototype;
+- OpenFold `grouped_by_length_prototype` and multi-protein scripts remain fixture/ablation experiments, not formal KGE plans; formal grouped experiments must use the contract + rewrite/verifier + ExecutionPlan;
+- unit test `test_ai4s_relation` passes contract validation, legal fusion, and illegal fusion checks (weight mismatch, different nres without padding contract).
