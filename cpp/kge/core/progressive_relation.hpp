@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <map>
+#include <utility>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -57,6 +58,7 @@ struct PrimitiveTemplateOp {
   std::vector<size_t> deps;    // indices within template primitive list
   std::vector<std::string> inputs;
   std::string output;
+  std::map<std::string,std::string> attrs; // eps, dims, reducer, axis...
 };
 
 struct RelationModuleTemplate {
@@ -99,6 +101,8 @@ struct PrimitiveRelation {
   std::vector<uint64_t> deps;
   bool padding_equivalent = false;
   ContractDescriptor contract;
+  std::vector<std::string> input_roles;
+  std::map<std::string,std::string> attrs;
 };
 
 struct RelationGroup {
@@ -131,7 +135,7 @@ inline RelationModuleTemplate builtin_template(const std::string& type) {
     t.inputs = {"kv_table", "indices"}; t.outputs = {"reduced_rows"};
     t.primitives = {
       {OpKind::Gather, "gather_kv", "", "", {}, {"kv_table", "indices"}, "gathered"},
-      {OpKind::SegmentReduce, "reduce", "", "sum", {0}, {"gathered"}, "reduced_rows"}};
+      {OpKind::SegmentReduce, "reduce", "", "sum", {0}, {"gathered"}, "reduced_rows", {{"axis","0"}}}};
   } else if (type == "GNOBlock") {
     t.weight_bindings = {"shared_channel_mlp"};
     t.inputs = {"node_coords", "node_features", "query_coords", "neighbor_indices"};
@@ -143,7 +147,7 @@ inline RelationModuleTemplate builtin_template(const std::string& type) {
       {OpKind::MatMul, "mlp1", "shared_channel_mlp", "", {2}, {"hidden0_act"}, "hidden1"},
       {OpKind::Silu, "silu1", "", "", {3}, {"hidden1"}, "hidden1_act"},
       {OpKind::Mul, "gate", "", "", {4, 0}, {"hidden1_act", "edge_features"}, "weighted_edges"},
-      {OpKind::SegmentReduce, "segment_reduce", "", "sum", {5}, {"weighted_edges"}, "query_features"}};
+      {OpKind::SegmentReduce, "segment_reduce", "", "sum", {5}, {"weighted_edges"}, "query_features", {{"axis","0"}}}};
   } else if (type == "PairModule") {
     t.weight_bindings = {"pair_module_weights"};
     t.inputs = {"pair_tensor"}; t.outputs = {"pair_tensor_out"};
@@ -203,6 +207,8 @@ inline std::vector<PrimitiveRelation> expand_module_instance(
     r.dtype = in.dtype; r.layout = in.layout; r.shape = in.shape;
     r.reducer = p.reducer.empty() ? "" : (in.reducer.empty() ? "sum" : in.reducer);
     r.padding_equivalent = in.padding_equivalent;
+    r.input_roles = p.inputs;
+    r.attrs = p.attrs;
     for (size_t d : p.deps) r.deps.push_back((in.id << 16) | static_cast<uint64_t>(d + 1));
     for (size_t k = 0; k < in.write_ids.size(); ++k)
       r.writes.push_back(in.write_ids[k]);

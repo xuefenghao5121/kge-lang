@@ -508,3 +508,9 @@ PairTransition in `kge_openfold_runner.cpp` now builds a real primitive DAG (Lay
 ## TriangleMultiplicativeUpdate wired to progressive interpreter
 
 TriangleMultiplicationOutgoing in `kge_openfold_runner.cpp` now registers 18 ACLNN primitive handlers (LayerNorm_IN, a/b gating Linear/Sigmoid/Mul, Permute, batched MatMul, Permute, LayerNorm_OUT, Linear_z, Linear_g/Sigmoid, Mul) and executes via `PrimitiveInterpreter` DAG; real-NPU validation: `kge_cpp_e2e=2.02ms`, `reference_max_abs_err=0.0`, `validation_ok=1`, `interpreter_ok=1`, `interpreter_primitives=18`.
+
+### Primitive schema generalization: attrs / input_roles
+
+`PrimitiveTemplateOp` and `PrimitiveRelation` add `attrs` (e.g. `axis`, `eps`, `dims`) and `input_roles` for explicit input binding; `expand_module_instance` propagates them to primitives. Generic interpreter/ACLNN handlers can dispatch by declared attrs/input roles rather than only roles or runner-captured state (foundation for GNO gather/reduce and MoE/Beam migration).
+
+OpenFold PairTransition/Triangle already run through `PrimitiveInterpreter` + ACLNN handlers; subsequent GNO/MoE migration will use attrs/input_roles and the generic handler registry.

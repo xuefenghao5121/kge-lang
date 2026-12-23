@@ -517,3 +517,9 @@ KV/Beam runner 仍输出 progressive plan 校验字段，但 GE KV/Beam adapter 
 ## TriangleMultiplicationUpdate 接入 progressive interpreter
 
 `kge_openfold_runner.cpp` 的 TriangleMultiplicationOutgoing 已注册 18 个 ACLNN primitive handlers（LayerNorm_IN、a/b gating Linear/Sigmoid/Mul、Permute、batch MatMul、Permute、LayerNorm_OUT、Linear_z、Linear_g/Sigmoid、Mul），由 `PrimitiveInterpreter` 按 DAG 执行；真机 NPU 验证：`kge_cpp_e2e=2.02ms`、`reference_max_abs_err=0.0`、`validation_ok=1`、`interpreter_ok=1`、`interpreter_primitives=18`。
+
+### Primitive schema 泛化：attrs / input_roles
+
+`PrimitiveTemplateOp` 与 `PrimitiveRelation` 新增 `attrs`（如 `axis`、`eps`、`dims`）和 `input_roles` 显式输入绑定；`expand_module_instance` 自动传播到 primitive。这样通用 interpreter/ACLNN handler 不再只能依赖 role 或 runner 手写捕获，而可以按声明的 attrs/输入角色泛化分发（为 GNO gather/reduce 与 MoE/Beam 迁移做基础）。
+
+当前 OpenFold PairTransition/Triangle 已统一走 `PrimitiveInterpreter` + ACLNN handlers；GNO/MoE runner 的后续迁移将使用这些 attrs/input_roles 与通用 handler registry。

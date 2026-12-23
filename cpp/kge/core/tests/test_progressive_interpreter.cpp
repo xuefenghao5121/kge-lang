@@ -27,6 +27,9 @@ int main() {
   interp.register_handler("Mul:gate", mock);
   interp.register_handler("SegmentReduce:segment_reduce", mock);
   auto res = interp.execute(sp);
+  bool has_attrs = false;
+  for (const auto& p : sp.primitives) if (p.op == OpKind::SegmentReduce && p.attrs.count("axis")) has_attrs = true;
+  if (!has_attrs) { std::cerr << "primitive attrs missing\n"; return 5; }
   if (!res.ok || res.stats.executed != 7 || res.stats.order.size() != 7) {
     std::cerr << "execute failed: " << res.error << "\n"; return 1;
   }
