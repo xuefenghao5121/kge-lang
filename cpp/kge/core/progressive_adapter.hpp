@@ -97,4 +97,58 @@ inline bool verify_and_count(const ScenarioPlan& sp, size_t* primitives, size_t*
   return true;
 }
 
+
+struct ProgressiveRewriteStats {
+  size_t primitives_before = 0;
+  size_t groups_before = 0;
+  size_t groups_after = 0;
+  size_t fused_pairs = 0;
+};
+
+// Legal primitive-level grouping pass: group compatible primitives across
+// module instances by (op, weight binding/storage, dtype/layout, reducer,
+// padding contract, disjoint writes). This is the canonical relation rewrite
+// stage; legacy module-level execution remains compatible but consumes only
+// verified canonical plans.
+inline void rewrite_progressive_groups(ScenarioPlan& sp, ProgressiveRewriteStats* stats = nullptr) {
+  ProgressiveRewriteStats st;
+  st.primitives_before = sp.primitives.size();
+  st.groups_before = sp.groups.size();
+  std::vector<RelationGroup> groups;
+  std::vector<size_t> assigned(sp.primitives.size(), 0);
+  for (size_t i = 0; i < sp.primitives.size(); ++i) {
+    if (assigned[i]) continue;
+    RelationGroup g;
+    g.id = groups.size() + 1;
+    g.primitive_ids.push_back(sp.primitives[i].id);
+    assigned[i] = 1;
+    for (size_t j = i + 1; j < sp.primitives.size(); ++j) {
+      if (assigned[j]) continue;
+      bool ok = true;
+      for (uint64_t id : g.primitive_ids) {
+        auto it = std::find_if(sp.primitives.begin(), sp.primitives.end(),
+                               [&](const PrimitiveRelation& p){return p.id == id;});
+        if (it == sp.primitives.end()) { ok = false; break; }
+        auto legal = can_group_primitives(*it, sp.primitives[j]);
+        if (!legal.ok) { ok = false; break; }
+      }
+      if (ok) {
+        g.primitive_ids.push_back(sp.primitives[j].id);
+        assigned[j] = 1;
+        ++st.fused_pairs;
+      }
+    }
+    g.group_key = std::string(op_name(sp.primitives[i].op)) + ":" +
+                  sp.primitives[i].weight_binding + ":" +
+                  std::to_string(sp.primitives[i].weight_storage);
+    g.contract = {"progressive primitive grouping contract",
+                  "primitives=" + std::to_string(g.primitive_ids.size()),
+                  "canonical group before backend lowering", true};
+    groups.push_back(std::move(g));
+  }
+  sp.groups = std::move(groups);
+  st.groups_after = sp.groups.size();
+  if (stats) *stats = st;
+}
+
 }  // namespace kge::progressive

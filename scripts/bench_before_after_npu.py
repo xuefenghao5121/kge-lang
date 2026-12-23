@@ -26,7 +26,7 @@ import torch_npu
 
 DEVICE = "npu:0"
 ROOT = Path(__file__).resolve().parent.parent
-BIN = ROOT / "cpp" / "qwen_host_orch"
+BIN = ROOT / "cpp" / "adapters" / "qwen"
 MODELS = Path(os.environ.get("KGE_MODELS", "/mnt/workspace/models"))
 OUT_DEFAULT = ROOT / "data" / "before_after_user_baselines.json"
 PRECISION = "bf16"

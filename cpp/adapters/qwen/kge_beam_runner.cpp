@@ -197,6 +197,10 @@ int main(int argc,char**argv){
       size_t progressive_prims = 0, progressive_groups = 0;
       bool progressive_ok = kge::progressive::verify_and_count(
           progressive_plan, &progressive_prims, &progressive_groups);
+      kge::progressive::ProgressiveRewriteStats prw;
+      kge::progressive::rewrite_progressive_groups(progressive_plan, &prw);
+      progressive_ok = kge::progressive::verify_and_count(
+          progressive_plan, &progressive_prims, &progressive_groups) && progressive_ok;
       double e2e=double(w1-t0)/1e6;
       double host=plan_tot+launch_tot;
       js<<"  {\"repeat\":"<<rep<<",\"mode\":\""<<mode<<"\",\"iters\":"<<iters<<",\"branches\":"<<w.Q
@@ -207,6 +211,8 @@ int main(int argc,char**argv){
         <<",\"progressive_plan_verified\":"<<(progressive_ok?1:0)
         <<",\"progressive_primitives\":"<<progressive_prims
         <<",\"progressive_groups\":"<<progressive_groups
+        <<",\"progressive_rewritten_groups\":"<<prw.groups_after
+        <<",\"progressive_fused_pairs\":"<<prw.fused_pairs
         <<",\"backend\":\""<<backend_name<<"\",\"backend_reason\":\""<<backend_reason<<"\""
         <<",\"backend_cost_ns\":"<<backend_cost_ns
         <<",\"backend_plan_commands\":"<<backend_plan.commands.size()

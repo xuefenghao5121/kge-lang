@@ -784,6 +784,10 @@ int main(int argc, char** argv) try {
   size_t progressive_prims = 0, progressive_groups = 0;
   bool progressive_ok = kge::progressive::verify_and_count(
       progressive_plan, &progressive_prims, &progressive_groups);
+  kge::progressive::ProgressiveRewriteStats prw;
+  kge::progressive::rewrite_progressive_groups(progressive_plan, &prw);
+  progressive_ok = kge::progressive::verify_and_count(
+      progressive_plan, &progressive_prims, &progressive_groups) && progressive_ok;
   std::ostringstream json;
   json.precision(10);
   json << "{\"scenario\":\"kv_device\""
@@ -799,6 +803,8 @@ int main(int argc, char** argv) try {
        << ",\"progressive_plan_verified\":" << (progressive_ok ? 1 : 0)
        << ",\"progressive_primitives\":" << progressive_prims
        << ",\"progressive_groups\":" << progressive_groups
+       << ",\"progressive_rewritten_groups\":" << prw.groups_after
+       << ",\"progressive_fused_pairs\":" << prw.fused_pairs
        << ",\"backend_plan_commands\":" << backend_plan.commands.size()
        << ",\"backend_plan_cache_hit\":" << (backend_plan_cache_hit ? 1 : 0)
        << ",\"backend_budget_ok\":" << (backend_budget.within_budget ? 1 : 0)

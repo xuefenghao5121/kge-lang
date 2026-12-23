@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <unordered_set>
 
 namespace kge::progressive {
 
@@ -176,9 +177,11 @@ inline ContractResult validate_module_instance(const RelationModuleTemplate& t,
   if (in.shape.empty() || std::any_of(in.shape.begin(), in.shape.end(), [](int64_t x){return x<=0;}))
     return {false, "bad shape"};
   if (in.write_ids.empty()) return {false, "missing write ids"};
-  auto ws = in.write_ids; std::sort(ws.begin(), ws.end());
-  if (std::adjacent_find(ws.begin(), ws.end()) != ws.end())
-    return {false, "duplicate write id"};
+  {
+    std::unordered_set<uint64_t> seen;
+    seen.reserve(in.write_ids.size() * 2 + 1);
+    for (uint64_t x : in.write_ids) if (!seen.insert(x).second) return {false, "duplicate write id"};
+  }
   return {true, "module_instance_valid"};
 }
 
@@ -221,8 +224,11 @@ inline ContractResult validate_primitive_relation(const PrimitiveRelation& r) {
   if (r.op == OpKind::SegmentReduce && r.reducer != "sum" && r.reducer != "mean" && r.reducer != "max")
     return {false, "bad reducer"};
   if (!r.weight_binding.empty() && r.weight_storage == 0) return {false, "missing weight storage"};
-  auto ws = r.writes; std::sort(ws.begin(), ws.end());
-  if (std::adjacent_find(ws.begin(), ws.end()) != ws.end()) return {false, "duplicate write"};
+  {
+    std::unordered_set<uint64_t> seen;
+    seen.reserve(r.writes.size() * 2 + 1);
+    for (uint64_t x : r.writes) if (!seen.insert(x).second) return {false, "duplicate write"};
+  }
   return {true, "primitive_relation_valid"};
 }
 
@@ -236,8 +242,17 @@ inline ContractResult can_group_primitives(const PrimitiveRelation& a, const Pri
   if (a.reducer != b.reducer) return {false, "reducer mismatch"};
   if (a.padding_equivalent != b.padding_equivalent && a.op != OpKind::SegmentReduce)
     return {false, "padding contract mismatch"};
-  for (uint64_t x : a.writes) for (uint64_t y : b.writes)
-    if (x == y) return {false, "write conflict"};
+  if (!a.writes.empty() && !b.writes.empty()) {
+    const auto& small = a.writes.size() <= b.writes.size() ? a.writes : b.writes;
+    const auto& large = a.writes.size() <= b.writes.size() ? b.writes : a.writes;
+    if (small.size() < 64) {
+      for (uint64_t x : small)
+        if (std::find(large.begin(), large.end(), x) != large.end()) return {false, "write conflict"};
+    } else {
+      std::unordered_set<uint64_t> large_set(large.begin(), large.end());
+      for (uint64_t x : small) if (large_set.count(x)) return {false, "write conflict"};
+    }
+  }
   return {true, "primitive_group_legal"};
 }
 

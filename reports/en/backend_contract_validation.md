@@ -576,3 +576,25 @@ Conclusion: after aligning Cold (input H2D/pack included) and Steady (inputs res
 - `d2h_ms~0.015ms`;
 - `reduce_ms~0.010ms` (Host segment sum only ~1%);
 - conclusion: Host segment sum is not the bottleneck; device op execution dominates, and dynamic-scenario extra cost is Host relation-plan recomputation.
+
+
+## 38. Full performance regression after progressive hierarchy integration (FP32)
+
+`progressive_adapter.hpp` is wired into MoE/KV/Beam/GNO runners with primitive-level rewrite/grouping; all scenarios emit `progressive_plan_verified=1`, `progressive_rewritten_groups`, `progressive_fused_pairs`.
+
+`bench_before_after_npu.py --scenario all --precision fp32 --warmup 1 --iters 2` real-NPU regression (this run's NPU runtime state was slower overall; baseline and KGE measured in the same run):
+
+| Scenario | baseline steady | KGE steady | validation | progressive verified / rewritten groups |
+|---|---:|---:|---|---|
+| moe | 5.008ms | 4.825ms | 1024/1024 | 1 / 14 |
+| moe_shared | 5.015ms | 4.873ms | 1024/1024 | 1 / 5 |
+| multitower_shared | 5.196ms | 4.878ms | 1024/1024 | 1 / 5 |
+| moe_long (1M) | 2289.450ms | 2245.700ms | 1048576/1048576 | 1 / 14 |
+| multitower (1M) | 2301.739ms | 2316.690ms | 1047552/1048576* | 1 / 11 |
+| beam | 20.374ms | 21.819ms | — | 1 / 1 |
+| kv_identical_sum | 33.168ms | 4.097ms | 512/512 | 1 / 2 |
+| kv_disjoint_sum | 32.738ms | 5.702ms | 512/512 | 1 / 2 |
+| kv_identical_max | 32.760ms | 2.131ms | 512/512 | 1 / 2 |
+
+* 1M multi-tower 512-row tolerance boundary remains (FP32 output vs BF16 reference), also present in baseline.
+Note: this run's absolute baselines are higher than earlier records (short MoE baseline 5.0ms vs 2.56ms), indicating NPU/runtime variance; relative results, validation, and progressive-plan verification are valid. Earlier tables remain historical; formal report should be re-measured after stable cold start.

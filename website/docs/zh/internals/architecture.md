@@ -455,3 +455,25 @@ scripts/adapters/          # 真实场景 benchmark / workload 导出脚本
 - GNO：runner 构造 `GNOBlock` 模板实例并展开 7 个 primitives；
 - 输出 `progressive_plan_verified / progressive_primitives / progressive_groups`；
 - 旧 runner 仍执行兼容路径，后续逐步切到 canonical progressive plan。
+
+
+## 38. 渐进式关系层级接入后全量性能回归（FP32）
+
+`progressive_adapter.hpp` 已接入 MoE/KV/Beam/GNO runner 并新增 primitive-level rewrite/grouping；所有场景输出 `progressive_plan_verified=1`、`progressive_rewritten_groups`、`progressive_fused_pairs`。
+
+`bench_before_after_npu.py --scenario all --precision fp32 --warmup 1 --iters 2` 真机回归（本次 NPU 运行时状态整体偏慢，baseline 与 KGE 同轮测量）：
+
+| 场景 | baseline steady | KGE steady | validation | progressive verified / rewritten groups |
+|---|---:|---:|---|---|
+| moe | 5.008ms | 4.825ms | 1024/1024 | 1 / 14 |
+| moe_shared | 5.015ms | 4.873ms | 1024/1024 | 1 / 5 |
+| multitower_shared | 5.196ms | 4.878ms | 1024/1024 | 1 / 5 |
+| moe_long (1M) | 2289.450ms | 2245.700ms | 1048576/1048576 | 1 / 14 |
+| multitower (1M) | 2301.739ms | 2316.690ms | 1047552/1048576* | 1 / 11 |
+| beam | 20.374ms | 21.819ms | — | 1 / 1 |
+| kv_identical_sum | 33.168ms | 4.097ms | 512/512 | 1 / 2 |
+| kv_disjoint_sum | 32.738ms | 5.702ms | 512/512 | 1 / 2 |
+| kv_identical_max | 32.760ms | 2.131ms | 512/512 | 1 / 2 |
+
+* 多塔 1M 的 512 行仍为 FP32-vs-BF16 reference 容差边界；baseline 同样存在。
+说明：本轮基线整体耗时高于此前记录（如短 MoE baseline 5.0ms vs 2.56ms），属于 NPU/运行时状态波动；同轮相对结果、validation 和 progressive plan 校验均有效。此前性能表仍作为历史口径保留，正式报告需在稳定环境冷启动后复测。

@@ -11,7 +11,7 @@
 #include <iostream>
 #include <string>
 #include <vector>
-#include "progressive_relation.hpp"
+#include "progressive_adapter.hpp"
 using i64 = int64_t;
 static void chk(int r, const char* w) { if (r) throw std::runtime_error(std::string(w) + " ret=" + std::to_string(r)); }
 static i64 ns() { timespec t{}; clock_gettime(CLOCK_MONOTONIC, &t); return i64(t.tv_sec) * 1000000000LL + t.tv_nsec; }
@@ -176,6 +176,8 @@ int main(int argc, char** argv) {
       }
       psp.plan_contract = {"progressive GNO scenario plan", "GNOBlock template expanded", "ACLNN runtime", true};
     }
+    kge::progressive::ProgressiveRewriteStats prw;
+    kge::progressive::rewrite_progressive_groups(psp, &prw);
     auto pver = kge::progressive::verify_scenario_plan(psp);
     std::ofstream fo(out, std::ios::binary); fo.write((char*)y.data(), y.size()*4);
     std::cout << "{\"backend\":\"aclnn\",\"precision\":\"fp32\",\"groups\":1,\"rows\":"<<rows
@@ -188,6 +190,8 @@ int main(int argc, char** argv) {
               <<",\"progressive_plan_verified\":"<<(pver.ok?1:0)
               <<",\"progressive_primitives\":"<<psp.primitives.size()
               <<",\"progressive_groups\":"<<psp.groups.size()
+              <<",\"progressive_rewritten_groups\":"<<prw.groups_after
+              <<",\"progressive_fused_pairs\":"<<prw.fused_pairs
               <<",\"reduce_ms\":"<<last_reduce_ms
               <<",\"iters\":"<<iters<<"}\n";
   } catch (std::exception& e) { std::cerr << "ERROR: " << e.what() << "\n"; return 1; }
