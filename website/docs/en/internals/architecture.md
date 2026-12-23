@@ -240,3 +240,15 @@ Both real-model harnesses now run a CPU reference with identical weights/inputs 
 - **NeuralOperator GNOBlock (NPU)**: 256 points/128 queries/batch2/ch3, host 45.47ms, e2e 45.53ms, `reference_max_abs_err=0.0001626`, `reference_validation_ok=1`, output finite;
 - **OpenFold TriangleMultiplicationOutgoing (NPU)**: c_z8/c_hidden4/nres16, host 0.640ms, e2e 0.677ms, `reference_max_abs_err=0.0`, `reference_validation_ok=1`, output finite;
 - FNO NPU still records the `torch.fft.fftshift` operator-boundary failure, no fabricated result.
+
+
+## 29. Protocol correction: CPU is validation oracle only; performance baseline must be CPU Host + NPU execution
+
+CPU-only forward is not a user scenario; it is only a same-weight/same-input numerical oracle. The real user path is **Host CPU orchestration + NPU execution**. The AI4S harness now reports the real CPU+NPU path (weights resident on NPU; per iteration CPU input -> H2D -> NPU forward -> sync -> D2H):
+
+| Model | device-resident step | **CPU+NPU user Host** | **CPU+NPU user E2E** | CPU-vs-NPU max_err |
+|---|---:|---:|---:|---:|
+| NeuralOperator GNOBlock (NPU) | 45.29ms | **39.38ms** | **39.48ms** | 0.0, validation ok |
+| OpenFold TriangleMultiplicationOutgoing (NPU) | 0.645ms | **0.543ms** | **0.631ms** | 0.0, validation ok |
+
+CPU reference is for numerical validation only; future KGE Host orchestration performance must be compared on the real CPU+NPU user path (Host submit + E2E), never CPU-only or device-only step as end-to-end baseline.

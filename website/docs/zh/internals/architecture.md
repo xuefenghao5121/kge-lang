@@ -249,3 +249,15 @@ ACLNN 和 GE 共享全部 Host 关系编排资产：
 - **NeuralOperator GNOBlock (NPU)**：256 points/128 queries/batch2/ch3，host 45.47ms，e2e 45.53ms，`reference_max_abs_err=0.0001626`，`reference_validation_ok=1`，output finite；
 - **OpenFold TriangleMultiplicationOutgoing (NPU)**：c_z8/c_hidden4/nres16，host 0.640ms，e2e 0.677ms，`reference_max_abs_err=0.0`，`reference_validation_ok=1`，output finite；
 - FNO NPU 仍记录 `torch.fft.fftshift` 算子边界失败，不伪造结果。
+
+
+## 29. 口径更正：CPU 仅作校验 oracle，性能基线必须是 CPU Host + NPU 执行
+
+CPU-only forward 不是用户场景，仅用于同权重/同输入数值正确性对比；真实用户路径是 **Host CPU 编排 + NPU 执行**。AI4S harness 已补充真实 CPU+NPU 路径（权重常驻 NPU；每轮 CPU 输入 → H2D → NPU forward → sync → D2H）：
+
+| 模型 | 驻留 device step | **CPU+NPU 用户 Host** | **CPU+NPU 用户 E2E** | CPU-vs-NPU max_err |
+|---|---:|---:|---:|---:|
+| NeuralOperator GNOBlock (NPU) | 45.29ms | **39.38ms** | **39.48ms** | 0.0，validation ok |
+| OpenFold TriangleMultiplicationOutgoing (NPU) | 0.645ms | **0.543ms** | **0.631ms** | 0.0，validation ok |
+
+说明：CPU reference 仅做数值 oracle；后续 KGE Host 编排性能必须对比真实 CPU+NPU 用户路径（Host submit + E2E），不能把 CPU-only 或 device-only step 当作端到端基线。

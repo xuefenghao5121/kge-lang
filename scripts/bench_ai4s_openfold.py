@@ -60,6 +60,29 @@ def main():
             "pair_tensor": [a.batch, a.nres, a.nres, a.c_z],
             "relation_opportunity": "pointwise dense MLP over pair rows; relation grouping by batch/row possible, kernel-dominated",
         }
+    # Real user path on CPU+NPU: model weights resident on NPU, each call starts
+    # from CPU input -> H2D -> NPU forward -> sync -> D2H output.
+    user_host_ms = 0.0
+    user_e2e_ms = 0.0
+    if a.device == "npu":
+        with torch.no_grad():
+            for _ in range(a.warmup):
+                zd = z_cpu.to(dev)
+                _ = model(zd)
+                torch.npu.synchronize()
+            ush, use = [], []
+            for _ in range(a.iters):
+                torch.npu.synchronize()
+                t0 = time.perf_counter()
+                zd = z_cpu.to(dev)
+                out_user = model(zd)
+                t1 = time.perf_counter()
+                torch.npu.synchronize()
+                _ = out_user.cpu()
+                t2 = time.perf_counter()
+                ush.append((t1 - t0) * 1e3); use.append((t2 - t0) * 1e3)
+        user_host_ms = float(sorted(ush)[len(ush) // 2])
+        user_e2e_ms = float(sorted(use)[len(use) // 2])
     ref_out = None
     if a.device == "npu":
         ref_model = copy.deepcopy(model).to("cpu").eval()
@@ -90,6 +113,10 @@ def main():
         "input_shape": list(ode.shape),
         "host_ms": float(sorted(hs)[len(hs)//2]),
         "e2e_ms": float(sorted(es)[len(es)//2]),
+        "cpu_npu_user_host_ms": user_host_ms,
+        "cpu_npu_user_e2e_ms": user_e2e_ms,
+        "resident_device_host_ms": float(sorted(hs)[len(hs)//2]),
+        "resident_device_e2e_ms": float(sorted(es)[len(es)//2]),
         "output_finite": bool(torch.isfinite(ode).all()),
         "output_checksum": float(ode.sum()),
         "reference_max_abs_err": max_err,
