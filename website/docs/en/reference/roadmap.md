@@ -41,3 +41,87 @@ description: "Current status, productization directions, and explicit non-goals 
 - Use `--reference-check` and full validation for every optimization.
 - Record Host/device metrics separately and update both Chinese and English docs/reports.
 - See the repository README and `reports/` for validation conventions.
+
+## TIGA-inspired Development Plan (relation-centric Host orchestration track)
+
+This section is the formal next-stage development plan. All work must strengthen the relation-centric Host orchestration framework; Host-side gains are the primary acceptance target, not GE/ACLNN backend kernels or GE 1M large-MatMul throughput.
+
+### Completed foundation
+
+- Relation IR, grouping, read/write mapping, shared-weight/KV merging;
+- Explicit rewrite pass pipeline (canonicalize / fuse_same_expert) and legality verifier;
+- Backend-agnostic expert batch fusion in shared ExecutionPlan;
+- Snapshot PlanCache / BindingGuard / ArtifactCache;
+- `IncrementalGroupCache` foundation API;
+- `BackendCostModel` measured prepare/launch calibration API and runner flags;
+- `PlanSchedule` slot/workspace/event/join metadata and legality checks.
+
+### P0: prioritize
+
+1. **Land incremental snapshot request loop**
+   - wire `IncrementalGroupCache` into multi-snapshot / continuous decode request loops;
+   - recompute only affected relations/groups on snapshot change and reuse unchanged groups/bindings;
+   - emit `incremental_reused_groups / replanned_groups / plan_ms_amortized`;
+   - acceptance: group reuse rate, plan_ms amortization, full validation.
+
+2. **Make event-driven schedule drive Host execution**
+   - use `PlanSchedule` `slot_reuse / stream_order / join_events / workspace_slots` to drive ACLNN Host execution;
+   - explicit event record/wait, overlap pack/H2D/launch/D2H/scatter and slot reuse;
+   - emit `schedule_verified / schedule_compliance / event_wait_ms`;
+   - acceptance: schedule compliance, correct workspace reuse, lower Host submit/sync_wait.
+
+3. **Relation-level memory planning and cost-closed-loop plan search**
+   - liveness / alias / view analysis for group buffers, I/O, KV slices, shared weights; copy elimination;
+   - enumerate shared_group_rows, KV union/tile, streams, waves, slot/workspace plans; select with measured calibrated cost;
+   - produce reusable policy profiles instead of hardcoded constants;
+   - acceptance: fewer copies/allocs, lower Host pre-NPU, explainable plan selection.
+
+### P1: next
+
+4. **Relation algebra rewrite expansion**
+   - selection/projection pushdown, duplicate relation elimination, CSE, shared view normalization, prefix/KV merging;
+   - each rewrite has legality + cost guard integrated into verifier.
+
+5. **Multi-request / multi-tower relation batching**
+   - merge same-weight/KV/expert relations across requests/towers; relation-level batching and shared scheduling.
+
+6. **KV relation lifecycle management**
+   - refcount, snapshot delta, inverse mapping, cross-request prefix sharing and invalidation.
+
+7. **Beam relation-pruning compilation**
+   - compile Trie/branch constraints into active branch/row/vocab relation subsets on Host before backend.
+
+8. **Unified relation-level artifact invalidation**
+   - unify plan/graph/binding artifact keys on relation/group fingerprints for partial invalidation and local rebuild.
+
+9. **Layout/view planning**
+   - record weight/KV/output layout and alignment in the relation layer; unify view/slice/reshape planning.
+
+### P2: engineering and explainability
+
+10. **Plan Diff, Pass Trace, Host attribution**
+    - snapshot plan diff, rewrite pass traces, cache hit/miss, Host stage bottleneck attribution and timeline.
+
+11. **Property tests and random relation generator**
+    - randomly generate MoE/shared-weight/KV/multi-tower relations; validate rewrite equivalence, schedule legality, ACLNN/GE plan parity.
+
+12. **Lowering consistency verifier**
+    - validate plan fingerprint, groups, reads/writes, schedule events/workspace before ACLNN/GE lowering; forbid backend semantic drift.
+
+13. **Offline autotuning and policy artifacts**
+    - search group/tile/stream/slot parameters from real stage data; output policy profiles and regression baselines.
+
+### Unified acceptance protocol
+
+- FP32 precision; Cold / Steady dual metrics;
+- primary metrics: Host submit, plan_ms, cache hits, group/launch count, copy/alloc count, schedule compliance;
+- E2E/device execution are user-facing results, not a substitute for Host attribution;
+- all validation must pass; unmeasured items explicitly marked, never fabricated;
+- every feature requires implementation, unit/real-NPU validation, performance comparison, and bilingual report + docmd sync.
+
+### Explicit non-goals
+
+- GE/ACLNN kernel, TBE, graph compiler tuning;
+- GE 1M large-MatMul throughput tuning;
+- one worker/stream per relation;
+- duplicating relation planning/decisions in adapters.
