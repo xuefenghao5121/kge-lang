@@ -622,3 +622,27 @@ CPU-only forward 不是用户场景，仅用于同权重/同输入数值正确�
 
 \* 多塔 1M 的 512 行为 FP32 vs BF16 reference 容差边界，baseline 同样存在。
 说明：beam/KV 的 baseline steady 字段本次脚本未填充（beam 输入常驻、KV baseline 输入常驻，cold 即对应其常驻口径）；所有 KGE 场景 `progressive_plan_verified=1`。
+
+
+## 41. 完整 2×2 当前运行时对比表（FP32，CPU Host + NPU）
+
+按正式 2×2 原则补齐 GE baseline 与 KGE+GE（同轮 NPU，FP32；GE/KV plan 边界单列）：
+
+| 场景 | ACLNN baseline | KGE+ACLNN | GE baseline | KGE+GE | validation / 说明 |
+|---|---:|---:|---:|---:|---|
+| 短 MoE | 5.008 stable / 4.726 cold | 4.825 | 10.552 | **8.817** | 1024/1024；GE baseline/GE KGE 均通过 |
+| 共享权重 MoE | 5.015 / 5.594 | 4.873 | 9.340 | **4.786** | 1024/1024；GE v3 共享计划融合 |
+| 共享权重多塔 | 5.196 / 7.193 | 4.878 | 9.161 | **4.821** | 1024/1024；GE v3 共享计划融合 |
+| MoE 1M | 2289.450 / 4041.548 | **2245.700** | 未测 | 未测 | 1048576/1048576 |
+| 多塔 1M | 2301.739 / 3904.601 | **2316.690** | 未测 | 未测 | 1047552/1048576* |
+| Beam | 20.374 cold | 21.819 | 117.567 | **111.968** | 705536/705536；GE 单 MatMul，无关系结构收益 |
+| KV identical sum | 33.168 cold | 4.097 | 0.838 exec | 0.950 exec（另 KV plan 1.02） | 512/512；KGE+GE plan 单列 |
+| KV disjoint sum | 32.738 cold | 5.702 | 未测当前 | 未测当前 | 512/512（历史数据保留） |
+| KV identical max | 32.760 cold | 2.131 | 未测当前 | 未测当前 | 512/512（历史数据保留） |
+
+说明：
+- ACLNN/GE baseline、KGE 均在当前运行时测量；历史稳定表保留对比；
+- GE baseline 使用真实 GE baseline script；KGE+GE 使用 plan-driven adapter；KV 的 GE 执行与 KGE plan 分开；
+- 共享/短 MoE 当前运行时 GE baseline 约 9–10.5ms；KGE+GE 4.8–8.8ms；
+- GE 1M 按既定边界未测；Beam GE 仍为单 MatMul 无结构收益；
+- 此前 2×2 历史稳定数值仍见前文/报告，当前表用于渐进式重构后同一运行时对照。

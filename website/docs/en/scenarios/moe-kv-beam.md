@@ -52,3 +52,27 @@ Commit-level bisect confirmed: `fac73f1 -> 45e4ed2 -> 61fc8b0 -> 1141d5d -> eac2
 
 * 1M multi-tower 512 rows remain FP32-vs-BF16-reference tolerance boundary, also present in baseline.
 Note: beam/KV baseline steady fields were not populated by the script this run (inputs resident; cold corresponds to steady boundary); all KGE scenarios have `progressive_plan_verified=1`.
+
+
+## 41. Complete 2x2 current-runtime comparison (FP32, CPU Host + NPU)
+
+Completed GE baseline and KGE+GE under the formal 2x2 principle (same NPU run, FP32; GE/KV plan boundaries separated):
+
+| Scenario | ACLNN baseline | KGE+ACLNN | GE baseline | KGE+GE | validation / notes |
+|---|---:|---:|---:|---:|---|
+| Short MoE | 5.008 steady / 4.726 cold | 4.825 | 10.552 | **8.817** | 1024/1024; GE baseline/GE KGE pass |
+| Shared-weight MoE | 5.015 / 5.594 | 4.873 | 9.340 | **4.786** | 1024/1024; GE v3 shared plan fusion |
+| Shared-weight multi-tower | 5.196 / 7.193 | 4.878 | 9.161 | **4.821** | 1024/1024; GE v3 shared plan fusion |
+| MoE 1M | 2289.450 / 4041.548 | **2245.700** | untested | untested | 1048576/1048576 |
+| Multi-tower 1M | 2301.739 / 3904.601 | **2316.690** | untested | untested | 1047552/1048576* |
+| Beam | 20.374 cold | 21.819 | 117.567 | **111.968** | 705536/705536; GE single MatMul, no structural gain |
+| KV identical sum | 33.168 cold | 4.097 | 0.838 exec | 0.950 exec (+ KV plan 1.02) | 512/512; KGE+GE plan separate |
+| KV disjoint sum | 32.738 cold | 5.702 | not current | not current | 512/512 (historical retained) |
+| KV identical max | 32.760 cold | 2.131 | not current | not current | 512/512 (historical retained) |
+
+Notes:
+- ACLNN/GE baselines and KGE measured on the current runtime; historical stable tables retained;
+- GE baseline via real GE baseline script; KGE+GE via plan-driven adapter; KV GE exec and KGE plan reported separately;
+- current GE baseline for short/shared MoE ~9-10.5ms; KGE+GE 4.8-8.8ms;
+- GE 1M untested by established boundary; Beam GE remains single MatMul without structural gain;
+- prior stable 2x2 numbers remain in earlier sections/report; this table is the same-runtime post-refactor comparison.
