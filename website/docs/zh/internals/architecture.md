@@ -477,3 +477,9 @@ scripts/adapters/          # 真实场景 benchmark / workload 导出脚本
 
 * 多塔 1M 的 512 行仍为 FP32-vs-BF16 reference 容差边界；baseline 同样存在。
 说明：本轮基线整体耗时高于此前记录（如短 MoE baseline 5.0ms vs 2.56ms），属于 NPU/运行时状态波动；同轮相对结果、validation 和 progressive plan 校验均有效。此前性能表仍作为历史口径保留，正式报告需在稳定环境冷启动后复测。
+
+## 渐进式 ScenarioPlan 接到执行与 GE lowering（MoE 已打通）
+
+`to_execution_plan` 现在以 progressive canonical plan 为源：legacy groups → `moe_scenario_from_execution` → primitive grouping rewrite → verify → `moe_execution_from_scenario` 生成 canonical ExecutionPlan，ACLNN 执行与 `--dump-plan` 输出均来自该 canonical plan。GE `ge_backend_adapter` 消费该 plan JSON 并输出 `progressive_plan_verified`（来自 plan `rewrite_verified`）；shared MoE 真机复测：progressive_plan_verified=1、canonical groups=1、ACLNN validation 1024/1024、GE validation 1024/1024。
+
+KV/Beam runner 仍输出 progressive plan 校验字段，但 GE KV/Beam adapter 目前仍消费 legacy KV/Beam plan JSON；后续需把 progressive fingerprint 写入 KV/Beam plan artifact 并让 adapter 强校验。

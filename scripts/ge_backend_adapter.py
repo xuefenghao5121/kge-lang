@@ -191,6 +191,7 @@ def main():
             "groups": len(groups), "rows": sum(int(g["rows"]) for g in groups),
             "iters": args.iters, "tiled": 1, "tile_rows": tile_rows,
             "lowering_version": lowering["version"],
+        "progressive_plan_verified": int(plan.get("rewrite_verified", 0)),
             "lowering_expert_batches": lowering["num_expert_batches"],
             "lowering_reuse": lowering["reuse"],
             "graph_cache_key": None, "graph_cache_hit": 0,

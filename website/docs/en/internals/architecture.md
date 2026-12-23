@@ -468,3 +468,9 @@ Added `cpp/kge/core/progressive_adapter.hpp`: maps legacy coarse relations/plans
 
 * 1M multi-tower 512-row tolerance boundary remains (FP32 output vs BF16 reference), also present in baseline.
 Note: this run's absolute baselines are higher than earlier records (short MoE baseline 5.0ms vs 2.56ms), indicating NPU/runtime variance; relative results, validation, and progressive-plan verification are valid. Earlier tables remain historical; formal report should be re-measured after stable cold start.
+
+## Progressive ScenarioPlan wired to execution and GE lowering (MoE path)
+
+`to_execution_plan` now treats the progressive canonical plan as source: legacy groups -> `moe_scenario_from_execution` -> primitive grouping rewrite -> verify -> `moe_execution_from_scenario` produces canonical ExecutionPlan; ACLNN execution and `--dump-plan` both use this canonical plan. GE `ge_backend_adapter` consumes the plan JSON and emits `progressive_plan_verified` (from plan `rewrite_verified`); shared MoE real-NPU recheck: progressive_plan_verified=1, canonical groups=1, ACLNN validation 1024/1024, GE validation 1024/1024.
+
+KV/Beam runners still emit progressive verification fields, but GE KV/Beam adapters still consume legacy KV/Beam plan JSON; next step is to attach progressive fingerprint to KV/Beam plan artifacts and require verification in adapters.

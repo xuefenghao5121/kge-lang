@@ -1413,7 +1413,18 @@ kge::moe::ExecutionPlan to_execution_plan(const kge::decision::DecisionPlan& dp,
     g.writes = g.reads;
     ep.groups.push_back(std::move(g));
   }
-  return kge::moe::rewrite_execution_plan(ep);
+  ep = kge::moe::rewrite_execution_plan(ep);
+  int64_t K = 1536, N = 2240;
+  if (!dw.relations.empty()) { K = dw.relations[0].weight.K; N = dw.relations[0].weight.N; }
+  auto progressive = kge::progressive::moe_scenario_from_execution(ep, K, N);
+  kge::progressive::ProgressiveRewriteStats prw;
+  kge::progressive::rewrite_progressive_groups(progressive, &prw);
+  auto pv = kge::progressive::verify_scenario_plan(progressive);
+  if (!pv.ok) throw std::runtime_error("progressive canonical plan failed: " + pv.reason);
+  auto canonical = kge::progressive::moe_execution_from_scenario(progressive);
+  canonical.relations = ep.relations;
+  canonical.rewrite_verified = true;
+  return canonical;
 }
 
 struct CachedDecisionPlan {

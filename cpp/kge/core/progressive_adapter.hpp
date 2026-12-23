@@ -231,4 +231,22 @@ inline PairPlanBuildResult build_pair_scenario_from_lengths(
   return out;
 }
 
+
+inline kge::moe::ExecutionPlan moe_execution_from_scenario(const ScenarioPlan& sp) {
+  kge::moe::ExecutionPlan ep;
+  for (const auto& in : sp.instances) {
+    if (in.template_type != "MoEExpertMLP") continue;
+    kge::moe::Group g;
+    g.expert = static_cast<int>(in.weight_storage) - 1;
+    g.reads = in.write_ids;
+    g.writes = in.write_ids;
+    ep.tokens = std::max(ep.tokens, in.write_ids.empty() ? size_t{0} :
+                         (*std::max_element(in.write_ids.begin(), in.write_ids.end()) + 1));
+    ep.groups.push_back(std::move(g));
+  }
+  ep.relations = 0;
+  ep.rewrite_verified = true;
+  return ep;
+}
+
 }  // namespace kge::progressive
