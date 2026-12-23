@@ -424,3 +424,18 @@ CPU-only forward 不是用户场景，仅用于同权重/同输入数值正确�
 - CPU 同配置：10.305→7.862ms，约 1.31×。
 
 结论：静态几何/邻居拓扑下，关系计划缓存带来真实 Host 收益，但当前原型仍复用 Python neuralop integral kernel，且 neighbor search 只占部分开销；后续需接入 KGE C++/ACLNN 关系执行以放大 gather/MLP/reduce 的 Host 编排收益。
+
+
+## 31. NeuralOperator GNO 的 KGE C++/ACLNN 关系路径打通
+
+新增 `cpp/qwen_host_orch/kge_gno_runner.cpp` 与 `scripts/bench_ai4s_gno_cpp.py`：
+- Host 预计算邻居关系计划（neighbors_index/row_splits/edges/groups/共享权重绑定）；
+- C++ 按 relation plan 在 Host 打包边特征，使用 ACLNN FP32 MatMul + Silu 执行共享 channel_mlp，再按 row_splits 做 segment sum 写回；
+- 与真实 NeuralOperator GNOBlock（含每轮 neighbor_search）在同一 CPU+NPU 用户路径对比。
+
+真机 NPU（128 points/64 queries/ch3/hidden16，FP32，edges=1276）：
+- 真实 GNOBlock baseline：host **20.116ms**，e2e **20.202ms**；
+- KGE C++/ACLNN relation path：steady host/e2e **0.247ms**（约 **81.5×/81.9×**）；
+- 关系计划冷启动 `plan_ms=3.700ms`（含 Host neighbor search/plan），冷启动总账约 **3.95ms**（仍约 5.1×）；
+- 输出校验：`reference_max_abs_err=7.15e-7`，`validation_ok=1`，双方 output finite；
+- 边界：当前 prototype 在 Host 做边特征 pack/segment sum，hidden 层有 Host roundtrip，尚未把全部 gather/reduce 下沉 ACLNN；小规模 edges=1276，relation groups=1，后续需扩大规模并做全 ACLNN gather/reduce 与多 group 调度。

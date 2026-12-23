@@ -268,3 +268,18 @@ Real NPU (256 points/128 queries/ch3/hidden32, FP32, CPU input->H2D->forward->sy
 - CPU same config: 10.305->7.862 ms, ~1.31x.
 
 Conclusion: with static geometry/neighbor topology, relation-plan caching yields real Host gains, but the prototype still reuses Python neuralop integral kernels and neighbor search is only part of the cost; next step is a KGE C++/ACLNN relation execution path to amplify gather/MLP/reduce Host orchestration gains.
+
+
+## 31. NeuralOperator GNO KGE C++/ACLNN relation path wired
+
+Added `cpp/qwen_host_orch/kge_gno_runner.cpp` and `scripts/bench_ai4s_gno_cpp.py`:
+- Host precomputes neighbor relation plan (neighbors_index/row_splits/edges/groups/shared weight binding);
+- C++ packs edge features on Host per relation plan, executes shared channel_mlp with ACLNN FP32 MatMul + Silu, then segment-sums by row_splits;
+- compared against real NeuralOperator GNOBlock (including per-call neighbor_search) on the same CPU+NPU user path.
+
+Real NPU (128 points/64 queries/ch3/hidden16, FP32, edges=1276):
+- real GNOBlock baseline: host **20.116ms**, e2e **20.202ms**;
+- KGE C++/ACLNN relation path: steady host/e2e **0.247ms** (~**81.5x/81.9x**);
+- relation plan cold start `plan_ms=3.700ms` (Host neighbor search/plan), cold total ~**3.95ms** (~5.1x);
+- validation: `reference_max_abs_err=7.15e-7`, `validation_ok=1`, both outputs finite;
+- boundary: prototype does edge-feature pack/segment-sum on Host and has hidden-layer Host roundtrips; not all gather/reduce are lowered to ACLNN yet; small edges=1276, relation groups=1; next scale up and implement full ACLNN gather/reduce and multi-group scheduling.

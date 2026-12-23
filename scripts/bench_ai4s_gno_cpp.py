@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Real NeuralOperator GNOBlock vs KGE C++/ACLNN relation-path benchmark."""
+import argparse, json, struct, subprocess, sys, time, tempfile, os
+import numpy as np
+import torch
+import torch.nn.functional as F
+import torch_npu  # noqa: F401
+
+
+def sync(dev):
+    if dev == "npu":
+        torch.npu.synchronize()
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--neuralop-source", default="")
+    ap.add_argument("--runner", default="./cpp/qwen_host_orch/kge_gno_runner")
+    ap.add_argument("--device", default="npu", choices=["npu", "cpu"])
+    ap.add_argument("--points", type=int, default=256)
+    ap.add_argument("--queries", type=int, default=128)
+    ap.add_argument("--channels", type=int, default=3)
+    ap.add_argument("--hidden", type=int, default=32)
+    ap.add_argument("--radius", type=float, default=0.25)
+    ap.add_argument("--batch", type=int, default=2)
+    ap.add_argument("--warmup", type=int, default=1)
+    ap.add_argument("--iters", type=int, default=3)
+    ap.add_argument("--out-json", default="")
+    a = ap.parse_args()
+    if a.neuralop_source:
+        sys.path.insert(0, a.neuralop_source)
+    from neuralop.layers.gno_block import GNOBlock
+    torch.manual_seed(0)
+    dev = torch.device("npu:0") if a.device == "npu" else torch.device("cpu")
+    model = GNOBlock(
+        in_channels=a.channels, out_channels=a.channels, coord_dim=2,
+        radius=a.radius, transform_type="nonlinear", pos_embedding_type=None,
+        channel_mlp_layers=[a.hidden, a.hidden],
+        channel_mlp_non_linearity=F.silu,
+        use_open3d_neighbor_search=False, use_torch_scatter_reduce=False,
+    ).eval().to(dev)
+    y_cpu = torch.rand(a.points, 2); x_cpu = torch.rand(a.queries, 2)
+    fy_cpu = torch.rand(a.batch, a.points, a.channels)
+    y, x, fy = y_cpu.to(dev), x_cpu.to(dev), fy_cpu.to(dev)
+    # Host relation plan: neighbor search once on CPU (static geometry snapshot)
+    plan_t0 = time.perf_counter()
+    with torch.no_grad():
+        nbrs_cpu = model.neighbor_search(data=y_cpu, queries=x_cpu, radius=a.radius)
+    plan_ms = (time.perf_counter() - plan_t0) * 1e3
+    neigh = nbrs_cpu["neighbors_index"].to(torch.int32).cpu().numpy()
+    splits = nbrs_cpu["neighbors_row_splits"].to(torch.int32).cpu().numpy()
+    E = int(neigh.size)
+    fcs = model.integral_transform.channel_mlp.fcs
+    layers = [tuple(f.weight.detach().float().cpu().numpy().shape) for f in fcs]
+    tmp_bin = tempfile.mktemp(suffix=".bin"); tmp_out = tempfile.mktemp(suffix=".bin")
+    with open(tmp_bin, "wb") as f:
+        f.write(struct.pack("<6i", a.points, a.queries, a.channels, a.batch, E, a.hidden))
+        for arr in [y_cpu.numpy(), x_cpu.numpy(), fy_cpu.numpy(), neigh, splits]:
+            f.write(np.ascontiguousarray(arr, dtype=np.int32 if arr.dtype==np.int32 else np.float32).tobytes())
+        for fc in fcs:
+            f.write(np.ascontiguousarray(fc.weight.detach().float().cpu().numpy(), dtype=np.float32).tobytes())
+            f.write(np.ascontiguousarray(fc.bias.detach().float().cpu().numpy(), dtype=np.float32).tobytes())
+    def baseline_step():
+        yd, xd, fyd = y_cpu.to(dev), x_cpu.to(dev), fy_cpu.to(dev)
+        return model(yd, xd, fyd)
+    with torch.no_grad():
+        for _ in range(a.warmup):
+            _ = baseline_step(); sync(a.device)
+        bh, be = [], []
+        for _ in range(a.iters):
+            sync(a.device); t0 = time.perf_counter(); out = baseline_step(); t1 = time.perf_counter()
+            sync(a.device); _ = out.cpu(); t2 = time.perf_counter()
+            bh.append((t1-t0)*1e3); be.append((t2-t0)*1e3)
+        base_out = out.detach().float().cpu()
+    proc = subprocess.run([a.runner, "--bin", tmp_bin, "--out", tmp_out,
+                           "--iters", str(a.iters), "--warmup", str(a.warmup)],
+                          text=True, capture_output=True)
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr[-2000:])
+    cpp_json = json.loads(proc.stdout.strip().splitlines()[-1])
+    cpp_out = torch.from_numpy(np.fromfile(tmp_out, dtype=np.float32).reshape(a.batch, a.queries, a.channels))
+    max_err = float((base_out - cpp_out).abs().max())
+    ok = bool(torch.isfinite(cpp_out).all()) and max_err <= 0.05
+    res = {
+        "library": "neuraloperator", "model": "GNOBlock", "path": "KGE C++/ACLNN relation prototype",
+        "device": a.device, "precision": "fp32",
+        "baseline_host_ms": float(sorted(bh)[len(bh)//2]),
+        "baseline_e2e_ms": float(sorted(be)[len(be)//2]),
+        "kge_cpp_host_ms": cpp_json["host_ms_per_iter"],
+        "kge_cpp_e2e_ms": cpp_json["e2e_ms_per_iter"],
+        "host_speedup": float(sorted(bh)[len(bh)//2]) / max(cpp_json["host_ms_per_iter"], 1e-9),
+        "e2e_speedup": float(sorted(be)[len(be)//2]) / max(cpp_json["e2e_ms_per_iter"], 1e-9),
+        "plan_ms": plan_ms, "relation_groups": 1, "edges": E,
+        "reference_max_abs_err": max_err, "validation_ok": int(ok),
+        "baseline_output_finite": bool(torch.isfinite(base_out).all()),
+        "cpp_output_finite": bool(torch.isfinite(cpp_out).all()),
+    }
+    for p in (tmp_bin, tmp_out):
+        try: os.unlink(p)
+        except OSError: pass
+    if a.out_json:
+        json.dump(res, open(a.out_json, "w"), indent=2)
+    print(json.dumps(res, indent=2))
+
+
+if __name__ == "__main__":
+    main()
