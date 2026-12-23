@@ -789,5 +789,5 @@ CPU-only forward 不是用户场景，仅用于同权重/同输入数值正确�
 - baseline 为真实 OpenFold PyTorch/torch_npu 模块在 fixture 多蛋白上的 CPU+NPU 执行时间；
 - KGE+ACLNN 为当前 C++ ACLNN batch+mask runner 的各 group steady E2E 之和；
 - 两者测量边界仍有差异（baseline Python 调用 vs C++ per-group steady），当前表为调试/验证阶段数据，不能夸大收益；
-- 结果说明：PairTransition padded_batch 下 KGE C++ 收益明显，但 Triangle 当前 C++ ACLNN handler 组合更慢（多算子/permute/同步开销），需要继续优化算子组合/schedule 或回退到更强 baseline 对比；
+- 结果说明：PairTransition padded_batch 下 KGE C++ 收益明显，但 Triangle 当前 C++ ACLNN handler 组合更慢（多算子/permute/同步开销），不能把该 C++/ACLNN prototype 与 PyTorch/torch_npu 成熟执行栈的差异当作 Host 编排收益结论；core 评测应使用同一后端比较 individual/grouped/padded 关系策略，或等 OpenFold GE backend 接入后用同口径 2×2 对比；
 - OpenFold GE 后端尚未接入，KGE+GE 明确标为未测；完整 AF2 pipeline 仍为边界。

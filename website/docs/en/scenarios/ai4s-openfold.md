@@ -177,5 +177,5 @@ Notes:
 - baseline is real OpenFold PyTorch/torch_npu module fixture multi-protein CPU+NPU time;
 - KGE+ACLNN is current C++ ACLNN batch+mask runner sum of per-group steady E2E;
 - measurement boundaries still differ (Python baseline call vs C++ per-group steady); current table is debug/validation-stage data and must not overstate gains;
-- PairTransition padded_batch shows clear KGE C++ gain, but Triangle C++ handler composition is slower (multi-op/permute/sync overhead); needs further op composition/schedule optimization or stronger baseline comparison;
+- PairTransition padded_batch shows clear KGE C++ gain, but Triangle C++ handler composition is slower (multi-op/permute/sync overhead); the difference between this C++/ACLNN prototype and the mature PyTorch/torch_npu stack must not be treated as Host orchestration gain; core evaluation should compare individual/grouped/padded relation strategies on the same backend, or use a matched 2x2 protocol once OpenFold GE backend is integrated;
 - OpenFold GE backend not integrated; KGE+GE marked untested; full AF2 pipeline remains boundary.
