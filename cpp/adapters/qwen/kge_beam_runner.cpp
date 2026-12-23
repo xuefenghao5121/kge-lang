@@ -2,6 +2,7 @@
 #include <aclnn/acl_meta.h>
 #include "aclnn_matmul.h"
 #include "backend.hpp"
+#include "progressive_adapter.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstring>
@@ -192,6 +193,10 @@ int main(int argc,char**argv){
         double gv=fp32?hout_f[i]:bf2f(hout[i]);
         double ev=fp32?ref_f[i]:bf2f(w.ref[i]);
         double e=std::abs(gv-ev); if(e>maxerr)maxerr=e; if(e>0.05)bad++;}
+      auto progressive_plan = kge::progressive::beam_scenario_from_branches(w.Q, w.H, w.V);
+      size_t progressive_prims = 0, progressive_groups = 0;
+      bool progressive_ok = kge::progressive::verify_and_count(
+          progressive_plan, &progressive_prims, &progressive_groups);
       double e2e=double(w1-t0)/1e6;
       double host=plan_tot+launch_tot;
       js<<"  {\"repeat\":"<<rep<<",\"mode\":\""<<mode<<"\",\"iters\":"<<iters<<",\"branches\":"<<w.Q
@@ -199,6 +204,9 @@ int main(int argc,char**argv){
         <<",\"host_span_ms\":"<<host<<",\"sync_wait_ms\":"<<double(w1-w0)/1e6
         <<",\"e2e_ms\":"<<e2e<<",\"max_abs_err\":"<<maxerr<<",\"bad\":"<<bad
         <<",\"precision\":\""<<precision<<"\""
+        <<",\"progressive_plan_verified\":"<<(progressive_ok?1:0)
+        <<",\"progressive_primitives\":"<<progressive_prims
+        <<",\"progressive_groups\":"<<progressive_groups
         <<",\"backend\":\""<<backend_name<<"\",\"backend_reason\":\""<<backend_reason<<"\""
         <<",\"backend_cost_ns\":"<<backend_cost_ns
         <<",\"backend_plan_commands\":"<<backend_plan.commands.size()

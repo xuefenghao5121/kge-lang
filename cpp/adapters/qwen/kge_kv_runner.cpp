@@ -4,6 +4,7 @@
 #include "aclnn_index_select.h"
 #include "aclnn_reduce_sum.h"
 #include "plan_cache.hpp"
+#include "progressive_adapter.hpp"
 #include "relation_decision.hpp"
 #include "backend.hpp"
 
@@ -778,6 +779,11 @@ int main(int argc, char** argv) try {
   size_t output_rows = 0;
   for (const auto& r : relations) output_rows += r.indices.size();
 
+  auto progressive_plan = kge::progressive::kv_scenario_from_groups(
+      plan.groups.size(), relations.size(), args.kv_len, args.width);
+  size_t progressive_prims = 0, progressive_groups = 0;
+  bool progressive_ok = kge::progressive::verify_and_count(
+      progressive_plan, &progressive_prims, &progressive_groups);
   std::ostringstream json;
   json.precision(10);
   json << "{\"scenario\":\"kv_device\""
@@ -790,6 +796,9 @@ int main(int argc, char** argv) try {
        << ",\"backend_reason\":\"" << backend_reason << "\""
        << ",\"backend_cost_ns\":" << backend_cost_ns
        << ",\"backend_cost_calibrated\":" << (bcm.calibrated ? 1 : 0)
+       << ",\"progressive_plan_verified\":" << (progressive_ok ? 1 : 0)
+       << ",\"progressive_primitives\":" << progressive_prims
+       << ",\"progressive_groups\":" << progressive_groups
        << ",\"backend_plan_commands\":" << backend_plan.commands.size()
        << ",\"backend_plan_cache_hit\":" << (backend_plan_cache_hit ? 1 : 0)
        << ",\"backend_budget_ok\":" << (backend_budget.within_budget ? 1 : 0)

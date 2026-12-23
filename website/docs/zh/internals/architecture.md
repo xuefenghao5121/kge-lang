@@ -444,3 +444,14 @@ scripts/adapters/          # 真实场景 benchmark / workload 导出脚本
 ```
 
 迁移已完成：模型无关头文件全部位于 `cpp/kge/core/`，Qwen/MoE/KV/Beam runner 位于 `cpp/adapters/qwen/`，GNO runner 位于 `cpp/adapters/ai4s/`，核心测试位于 `cpp/kge/core/tests/`；`qwen_host_orch` 目录已移除，后续新代码不得再引用该旧路径。
+
+## 渐进式层级接入现有 planner/runner（兼容层）
+
+新增 `cpp/kge/core/progressive_adapter.hpp`：在不破坏旧执行路径的前提下，将现有粗粒度 relation/decision 映射为 `RelationModuleInstance -> PrimitiveRelation -> ScenarioPlan`：
+
+- MoE：每个 ExecutionPlan group 映射为 `MoEExpertMLP` 实例（5 个 primitive relations）；
+- KV：DecisionPlan groups 映射为 `KVUnionReduce` 实例（Gather + SegmentReduce primitives）；
+- Beam：branches 映射为 `BeamLMHead` 实例；
+- GNO：runner 构造 `GNOBlock` 模板实例并展开 7 个 primitives；
+- 输出 `progressive_plan_verified / progressive_primitives / progressive_groups`；
+- 旧 runner 仍执行兼容路径，后续逐步切到 canonical progressive plan。

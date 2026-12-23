@@ -435,3 +435,14 @@ scripts/adapters/          # real-scenario benchmark / workload export scripts
 ```
 
 Migration completed: all model-agnostic headers are in `cpp/kge/core/`, Qwen/MoE/KV/Beam runners in `cpp/adapters/qwen/`, GNO runner in `cpp/adapters/ai4s/`, and core tests in `cpp/kge/core/tests/`; `qwen_host_orch` has been removed and new code must not reference it.
+
+## Progressive hierarchy integrated into existing planner/runners (compatibility layer)
+
+Added `cpp/kge/core/progressive_adapter.hpp`: maps legacy coarse relations/plans into `RelationModuleInstance -> PrimitiveRelation -> ScenarioPlan` without breaking existing execution paths:
+
+- MoE: each ExecutionPlan group maps to `MoEExpertMLP` (5 primitive relations);
+- KV: DecisionPlan groups map to `KVUnionReduce` (Gather + SegmentReduce);
+- Beam: branches map to `BeamLMHead`;
+- GNO: runner builds a `GNOBlock` template instance and expands 7 primitives;
+- outputs `progressive_plan_verified / progressive_primitives / progressive_groups`;
+- legacy runners remain compatibility execution paths while migrating to canonical progressive plan.

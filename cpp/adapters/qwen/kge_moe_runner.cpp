@@ -7,6 +7,7 @@
 #include "relation_decision.hpp"
 #include "backend.hpp"
 #include "relation_rewrite.hpp"
+#include "progressive_adapter.hpp"
 #include "execution_schedule.hpp"
 #include "policy_profile.hpp"
 #include "plan_cache.hpp"
@@ -2135,9 +2136,16 @@ int run_moe_fp32_aclnn(ModeCtx& ctx, const WorkloadData& w, i64 row_limit,
     }
     if (ok) ++valid;
   }
+  auto progressive_plan = kge::progressive::moe_scenario_from_execution(ep, w.K, w.NE);
+  size_t progressive_prims = 0, progressive_groups = 0;
+  bool progressive_ok = kge::progressive::verify_and_count(
+      progressive_plan, &progressive_prims, &progressive_groups);
   std::ofstream f(json_out);
   if (!f) throw std::runtime_error("cannot open json out");
   f << "[{\"backend\":\"aclnn\",\"precision\":\"fp32\",\"prepared\":" << (prepared ? 1 : 0)
+    << ",\"progressive_plan_verified\":" << (progressive_ok ? 1 : 0)
+    << ",\"progressive_primitives\":" << progressive_prims
+    << ",\"progressive_groups\":" << progressive_groups
     << ",\"resident_buffers\":1,\"async_slots\":" << (allow_slots ? 2 : 1)
     << ",\"plan_ms\":" << plan_ns / 1e6
     << ",\"pack_ms\":" << pack_ns / 1e6 / iters

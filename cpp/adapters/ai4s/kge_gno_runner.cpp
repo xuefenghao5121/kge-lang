@@ -11,6 +11,7 @@
 #include <iostream>
 #include <string>
 #include <vector>
+#include "progressive_relation.hpp"
 using i64 = int64_t;
 static void chk(int r, const char* w) { if (r) throw std::runtime_error(std::string(w) + " ret=" + std::to_string(r)); }
 static i64 ns() { timespec t{}; clock_gettime(CLOCK_MONOTONIC, &t); return i64(t.tv_sec) * 1000000000LL + t.tv_nsec; }
@@ -155,6 +156,27 @@ int main(int argc, char** argv) {
     i64 steady=0, cold=0;
     for(int i=0;i<iters;i++){ i64 t0=ns(); run(); steady+=ns()-t0; }
     for(int i=0;i<iters;i++){ i64 t0=ns(); cold_prep(); run(); cold+=ns()-t0; }
+    kge::progressive::ScenarioPlan psp;
+    {
+      auto tmpl = kge::progressive::builtin_template("GNOBlock");
+      kge::progressive::RelationModuleInstance in;
+      in.id = 1; in.template_type = "GNOBlock"; in.weight_storage = 1;
+      in.shape = {static_cast<int64_t>(rows), static_cast<int64_t>(w.C)};
+      in.write_ids = {1};
+      in.reducer = "sum";
+      auto prims = kge::progressive::expand_module_instance(tmpl, in);
+      psp.instances.push_back(in);
+      for (auto& pr : prims) psp.primitives.push_back(std::move(pr));
+      for (size_t i = 0; i < psp.primitives.size(); ++i) {
+        kge::progressive::RelationGroup grp;
+        grp.id = i + 1; grp.primitive_ids = {psp.primitives[i].id};
+        grp.group_key = psp.primitives[i].template_type + ":" + psp.primitives[i].role;
+        grp.contract = {"primitive group contract", "single primitive", "GNO compatibility path", true};
+        psp.groups.push_back(std::move(grp));
+      }
+      psp.plan_contract = {"progressive GNO scenario plan", "GNOBlock template expanded", "ACLNN runtime", true};
+    }
+    auto pver = kge::progressive::verify_scenario_plan(psp);
     std::ofstream fo(out, std::ios::binary); fo.write((char*)y.data(), y.size()*4);
     std::cout << "{\"backend\":\"aclnn\",\"precision\":\"fp32\",\"groups\":1,\"rows\":"<<rows
               <<",\"steady_e2e_ms\":"<<double(steady)/1e6/iters
@@ -163,6 +185,9 @@ int main(int argc, char** argv) {
               <<",\"host_ms_per_iter\":"<<double(cold)/1e6/iters
               <<",\"device_ms\":"<<last_dev_ms
               <<",\"d2h_ms\":"<<last_d2h_ms
+              <<",\"progressive_plan_verified\":"<<(pver.ok?1:0)
+              <<",\"progressive_primitives\":"<<psp.primitives.size()
+              <<",\"progressive_groups\":"<<psp.groups.size()
               <<",\"reduce_ms\":"<<last_reduce_ms
               <<",\"iters\":"<<iters<<"}\n";
   } catch (std::exception& e) { std::cerr << "ERROR: " << e.what() << "\n"; return 1; }
