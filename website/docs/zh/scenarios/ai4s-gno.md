@@ -82,3 +82,29 @@ python3 scripts/bench_ai4s_gno_cpp.py \
 - `d2h_ms≈0.015ms`；
 - `reduce_ms≈0.010ms`（Host segment sum 仅约1%）；
 - 结论：Host segment sum 不是瓶颈，当前主要成本是设备算子执行；动态场景额外成本是 Host 关系计划重算。
+
+
+## 强 / 弱 Baseline 对比差异（必须区分）
+
+三种 baseline 的实现边界不同，不能混用：
+
+| Baseline | 每轮 neighbor_search | 归约实现 | 性质 |
+|---|---|---|---|
+| `baseline_native`（弱） | 是（NPU） | neuralop 原生 `segment_csr`：Python 逐 query `einsum` 循环 | 真实默认实现，但存在明显 Python fallback 开销 |
+| `baseline_cached_nbr`（中） | 否（缓存 CPU 邻居） | 仍为 Python 逐 query `segment_csr` | 用于隔离“缓存邻居”本身的收益 |
+| `baseline_vectorized`（强，最终验收） | 否（缓存 CPU 邻居） | PyTorch 向量化 gather + MLP + `index_add_` | 消除了 Python per-query 循环，作为最终强基线 |
+
+### 同配置数值对比（真机 NPU，FP32）
+
+| 配置 | `native` 弱 baseline | `cached_nbr` 中 baseline | `vectorized` 强 baseline | KGE C++ | 弱→强 baseline 差距 | KGE vs 强 baseline |
+|---|---:|---:|---:|---:|---:|---:|
+| 128/64 hidden16 | 123.68ms | 121.72ms | **0.657ms cold / 0.550ms steady** | **0.138 / 0.128ms** | 约 **188×** | **4.8× / 4.3×** |
+| 512/256 hidden32 | 485.61ms | 483.70ms | **1.408ms cold / 1.296ms steady** | **0.677 / 0.438ms** | 约 **345×** | **2.1× / 3.0×** |
+| 1024/512 hidden32 | — | — | **6.127ms cold / 4.937ms steady** | **8.812 / 4.814ms** | — | Cold **0.70×（更慢）**；Steady **1.03×（收益有限）** |
+
+### 差异结论
+
+- `cached_nbr` 相对 `native` 只省少量 neighbor search 时间（约 1–2ms），不是主要差异；
+- 弱→强 baseline 约 188–345× 的差距，主要来自 **消除 neuralop Python 逐 query `segment_csr` 循环/大量小算子 dispatch**；
+- 因此：**早期相对弱 baseline 的 81×/7× 不能作为 KGE Host 编排结论；最终只采用 `baseline_vectorized` 强 baseline 的同口径结果**；
+- 在 1024/512 大规模和动态 topology 场景，强 baseline 下 KGE 稳态收益收窄到约 1.03×，Cold 更慢；这是明确的适用边界，已如实归档。

@@ -81,3 +81,29 @@ python3 scripts/bench_ai4s_gno_cpp.py \
 - `d2h_ms~0.015ms`;
 - `reduce_ms~0.010ms` (Host segment sum only ~1%);
 - conclusion: Host segment sum is not the bottleneck; device op execution dominates, and dynamic-scenario extra cost is Host relation-plan recomputation.
+
+
+## Weak vs strong baseline comparison differences (must be distinguished)
+
+The three baselines have different implementation boundaries and must not be mixed:
+
+| Baseline | Per-call neighbor_search | Reduction | Nature |
+|---|---|---|---|
+| `baseline_native` (weak) | yes (NPU) | neuralop native `segment_csr`: Python per-query `einsum` loop | real default implementation with heavy Python-fallback overhead |
+| `baseline_cached_nbr` (medium) | no (cached CPU neighbors) | still Python per-query `segment_csr` | isolates neighbor-cache gain only |
+| `baseline_vectorized` (strong, final acceptance) | no (cached CPU neighbors) | PyTorch vectorized gather + MLP + `index_add_` | removes Python per-query loop; final strong baseline |
+
+### Same-config numeric comparison (real NPU, FP32)
+
+| Config | `native` weak | `cached_nbr` medium | `vectorized` strong | KGE C++ | weak -> strong gap | KGE vs strong |
+|---|---:|---:|---:|---:|---:|---:|
+| 128/64 hidden16 | 123.68ms | 121.72ms | **0.657ms cold / 0.550ms steady** | **0.138 / 0.128ms** | ~**188x** | **4.8x / 4.3x** |
+| 512/256 hidden32 | 485.61ms | 483.70ms | **1.408ms cold / 1.296ms steady** | **0.677 / 0.438ms** | ~**345x** | **2.1x / 3.0x** |
+| 1024/512 hidden32 | — | — | **6.127ms cold / 4.937ms steady** | **8.812 / 4.814ms** | — | Cold **0.70x (slower)**; Steady **1.03x (limited)** |
+
+### Conclusions
+
+- `cached_nbr` only saves a small neighbor-search amount (~1-2ms) vs `native`; not the main difference;
+- the ~188-345x weak-to-strong gap comes mainly from eliminating the neuralop Python per-query `segment_csr` loop / many small-op dispatches;
+- therefore early 81x/7x numbers against the weak baseline are not KGE Host orchestration claims; final results only use the aligned `baseline_vectorized` strong baseline;
+- at 1024/512 scale and dynamic topology, KGE steady gain narrows to ~1.03x and Cold is slower; this applicability boundary is recorded honestly.

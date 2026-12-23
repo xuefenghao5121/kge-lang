@@ -27,3 +27,9 @@ description: "按真实场景归档 KGE-LANG 的严格实验结果、强基线�
 - 强基线优先：不允许只对弱 fallback baseline 报加速比；
 - validation 在计时外，必须记录 max_err 与 validation_ok；
 - 每次实验记录 commit、配置、结果 JSON 字段和边界/失败记录。
+
+
+## 强 / 弱 Baseline 标记说明
+
+- **GNO**：同时记录 `native`（弱）、`cached_nbr`（中）、`vectorized`（强）。最终结论只使用 `vectorized` 强 baseline；弱 baseline 与强 baseline 的差距主要来自 neuralop Python 逐 query `segment_csr` fallback，不等同于 KGE Host 编排收益。详见 [GNO 场景](ai4s-gno.md)。
+- **MoE / KV / Beam**：使用 ACLNN eager / GE baseline 作为强 baseline；未采用弱 fallback 数字作为结论。详见 [MoE/KV/Beam 场景](moe-kv-beam.md)。

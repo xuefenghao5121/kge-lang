@@ -27,3 +27,9 @@ This chapter archives strict experiments by real application scenario as a track
 - strong baseline first: never claim speedup only vs weak fallback;
 - validation outside timing, record max_err and validation_ok;
 - every experiment records commit, config, result JSON fields and boundaries/failures.
+
+
+## Weak / strong baseline labeling
+
+- **GNO**: records `native` (weak), `cached_nbr` (medium), and `vectorized` (strong). Final claims use only the `vectorized` strong baseline; the weak-to-strong gap mainly comes from eliminating neuralop Python per-query `segment_csr` fallback and is not equivalent to KGE Host orchestration gain. See [GNO scenario](ai4s-gno.md).
+- **MoE / KV / Beam**: ACLNN eager / GE baseline are used as strong baselines; weak fallback numbers are not used as final conclusions. See [MoE/KV/Beam scenario](moe-kv-beam.md).
