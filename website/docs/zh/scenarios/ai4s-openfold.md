@@ -31,3 +31,19 @@ description: "真实 OpenFold Evoformer 模块在 Ascend NPU 上的 forward 实�
 
 - `scripts/bench_ai4s_openfold.py`
 - 报告：`reports/backend_contract_validation.md` / `reports/en/backend_contract_validation.md`
+
+
+## OpenFold 测试夹具（真实 features.pkl）真机结果
+
+已新增 `scripts/bench_ai4s_openfold_fixture.py`，直接加载 OpenFold `tests/test_data/features.pkl` 真实夹具构造 pair 输入，运行真实 OpenFold Evoformer 模块（NPU，FP32，CPU-vs-NPU 严格校验）：
+
+夹具信息：59 residues、8 templates、7435 MSA rows。
+
+| 模块 | Host | E2E | CPU-vs-NPU max_err | validation |
+|---|---:|---:|---:|---|
+| TriangleMultiplicationOutgoing (c_z16,c_hidden8) | 1.042ms | 1.322ms | 0.0 | ok |
+| PairTransition (c_z16,n=2) | 0.922ms | 0.933ms | 0.0 | ok |
+
+- 说明：使用真实 OpenFold feature fixture 派生的 pair 输入，不是完整 AF2 数据库/pipeline；
+- 已补齐 PairTransition 的 NPU 严格结果；
+- 下一步：可用该测试夹具继续构造多蛋白/动态残基长度场景，评估关系分组/共享权重机会；若 dense 主导则记录负结果。

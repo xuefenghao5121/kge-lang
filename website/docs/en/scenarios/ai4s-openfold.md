@@ -29,3 +29,19 @@ description: "Real OpenFold Evoformer module forward on Ascend NPU, numerical va
 
 - `scripts/bench_ai4s_openfold.py`
 - reports: `reports/backend_contract_validation.md` / `reports/en/backend_contract_validation.md`
+
+
+## OpenFold test fixture (real features.pkl) real-device results
+
+Added `scripts/bench_ai4s_openfold_fixture.py`, loading OpenFold `tests/test_data/features.pkl` real fixture to build pair input and run real OpenFold Evoformer modules (NPU, FP32, strict CPU-vs-NPU validation):
+
+Fixture: 59 residues, 8 templates, 7435 MSA rows.
+
+| Module | Host | E2E | CPU-vs-NPU max_err | validation |
+|---|---:|---:|---:|---|
+| TriangleMultiplicationOutgoing (c_z16,c_hidden8) | 1.042ms | 1.322ms | 0.0 | ok |
+| PairTransition (c_z16,n=2) | 0.922ms | 0.933ms | 0.0 | ok |
+
+- Note: fixture-derived pair input from real OpenFold test data, not full AF2 database/pipeline;
+- PairTransition NPU strict result now added;
+- Next: use fixture for multi-protein/dynamic-residue scenarios to evaluate relation grouping/shared-weight opportunities; record negative result if dense-dominated.
