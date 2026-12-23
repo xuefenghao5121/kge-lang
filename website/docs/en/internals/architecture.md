@@ -474,3 +474,11 @@ Note: this run's absolute baselines are higher than earlier records (short MoE b
 `to_execution_plan` now treats the progressive canonical plan as source: legacy groups -> `moe_scenario_from_execution` -> primitive grouping rewrite -> verify -> `moe_execution_from_scenario` produces canonical ExecutionPlan; ACLNN execution and `--dump-plan` both use this canonical plan. GE `ge_backend_adapter` consumes the plan JSON and emits `progressive_plan_verified` (from plan `rewrite_verified`); shared MoE real-NPU recheck: progressive_plan_verified=1, canonical groups=1, ACLNN validation 1024/1024, GE validation 1024/1024.
 
 KV/Beam runners still emit progressive verification fields, but GE KV/Beam adapters still consume legacy KV/Beam plan JSON; next step is to attach progressive fingerprint to KV/Beam plan artifacts and require verification in adapters.
+
+
+## 46. KV/Beam plan artifacts integrated with progressive verification
+
+- `progressive_adapter.hpp` adds `scenario_fingerprint(ScenarioPlan)`;
+- `kge_kv_runner --dump-kv-plan` emits `progressive_plan_verified / progressive_plan_fingerprint / progressive_primitives / progressive_groups`; `ge_kv_adapter.py` requires `progressive_plan_verified=1` for plan-driven KV paths and reports the fields; real-NPU recheck: plan verified=1, GE validation 512/512;
+- `kge_beam_runner --dump-backend-plan` emits `progressive_plan_verified / progressive_plan_fingerprint`; `ge_beam_adapter.py` requires verified=1 for backend-plan paths;
+- MoE/KV/Beam GE lowering entry points now require progressive ScenarioPlan verification; unverified/tampered plans are rejected.

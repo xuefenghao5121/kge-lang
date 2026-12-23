@@ -44,6 +44,8 @@ def main():
         idx_np = np.arange(R * topk, dtype=np.int32).reshape(R, topk)
     if args.kv_plan:
         plan = json.load(open(args.kv_plan))
+        if int(plan.get("progressive_plan_verified", 0)) != 1:
+            raise RuntimeError("KV plan missing verified progressive ScenarioPlan")
         rel_ids = {int(r["id"]): int(r["output_id"]) for r in plan["relations"]}
         groups = plan["groups"]
         op = plan["op"]
@@ -182,6 +184,8 @@ def main():
            "lowering_reuse": lowering["reuse"],
            "kv_plan_cache_key": cache_key,
            "kv_plan_cache_hit": plan_cache_hit,
+           "progressive_plan_verified": int(plan.get("progressive_plan_verified", 0)),
+           "progressive_plan_fingerprint": plan.get("progressive_plan_fingerprint"),
            "kv_plan_artifact": lowered_plan_path,
            "kv_graph_cache_hit": graph_cache_hit,
            "kv_graph_build_ms": graph_build_ms,

@@ -94,7 +94,19 @@ int main(int argc,char**argv){
       c.group_index = bi; c.slot = bi & 1; c.expert = -1; c.rows = 1; c.op = "beam_lm_head";
       backend_plan.commands.push_back(c);
     }
-    const std::string backend_plan_json = kge::backend::backend_plan_to_json(backend_plan);
+    auto progressive_plan = kge::progressive::beam_scenario_from_branches(w.Q, w.H, w.V);
+    kge::progressive::ProgressiveRewriteStats progressive_rw;
+    kge::progressive::rewrite_progressive_groups(progressive_plan, &progressive_rw);
+    size_t progressive_prims = 0, progressive_groups = 0;
+    bool progressive_ok = kge::progressive::verify_and_count(
+        progressive_plan, &progressive_prims, &progressive_groups);
+    uint64_t progressive_fp = kge::progressive::scenario_fingerprint(progressive_plan);
+    std::string backend_plan_json = kge::backend::backend_plan_to_json(backend_plan);
+    if (backend_plan_json.size() >= 2) {
+      backend_plan_json.pop_back();
+      backend_plan_json += ",\"progressive_plan_verified\":" + std::to_string(progressive_ok ? 1 : 0)
+          + ",\"progressive_plan_fingerprint\":" + std::to_string(progressive_fp) + "}";
+    }
     kge::backend::ArtifactKey inproc_key;
     inproc_key.backend = bsel.chosen; inproc_key.route_version = 1; inproc_key.kv_version = 1;
     inproc_key.plan_hash = plan_hash; inproc_key.config_hash = plan_hash ^ static_cast<uint64_t>(w.Q);
@@ -193,14 +205,6 @@ int main(int argc,char**argv){
         double gv=fp32?hout_f[i]:bf2f(hout[i]);
         double ev=fp32?ref_f[i]:bf2f(w.ref[i]);
         double e=std::abs(gv-ev); if(e>maxerr)maxerr=e; if(e>0.05)bad++;}
-      auto progressive_plan = kge::progressive::beam_scenario_from_branches(w.Q, w.H, w.V);
-      size_t progressive_prims = 0, progressive_groups = 0;
-      bool progressive_ok = kge::progressive::verify_and_count(
-          progressive_plan, &progressive_prims, &progressive_groups);
-      kge::progressive::ProgressiveRewriteStats prw;
-      kge::progressive::rewrite_progressive_groups(progressive_plan, &prw);
-      progressive_ok = kge::progressive::verify_and_count(
-          progressive_plan, &progressive_prims, &progressive_groups) && progressive_ok;
       double e2e=double(w1-t0)/1e6;
       double host=plan_tot+launch_tot;
       js<<"  {\"repeat\":"<<rep<<",\"mode\":\""<<mode<<"\",\"iters\":"<<iters<<",\"branches\":"<<w.Q
@@ -211,8 +215,9 @@ int main(int argc,char**argv){
         <<",\"progressive_plan_verified\":"<<(progressive_ok?1:0)
         <<",\"progressive_primitives\":"<<progressive_prims
         <<",\"progressive_groups\":"<<progressive_groups
-        <<",\"progressive_rewritten_groups\":"<<prw.groups_after
-        <<",\"progressive_fused_pairs\":"<<prw.fused_pairs
+        <<",\"progressive_rewritten_groups\":"<<progressive_rw.groups_after
+        <<",\"progressive_fused_pairs\":"<<progressive_rw.fused_pairs
+        <<",\"progressive_plan_fingerprint\":"<<progressive_fp
         <<",\"backend\":\""<<backend_name<<"\",\"backend_reason\":\""<<backend_reason<<"\""
         <<",\"backend_cost_ns\":"<<backend_cost_ns
         <<",\"backend_plan_commands\":"<<backend_plan.commands.size()

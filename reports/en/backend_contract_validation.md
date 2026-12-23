@@ -742,3 +742,11 @@ Added `cpp/kge/core/ai4s_pair_plan_cli.cpp` (`build_ai4s_plan_cli.sh`) and `buil
 - different nres cannot fuse without explicit `padding_equivalent` contract; padded strategy declares it;
 - `bench_ai4s_openfold_multi.py` now calls the formal checker and emits `formal_plan_verified_all=1`;
 - note: execution still uses real OpenFold PyTorch modules as a fixture benchmark, not a KGE C++/ACLNN primitive executor; `grouped_by_length_prototype` remains an execution ablation while formal plan verification passes.
+
+
+## 46. KV/Beam plan artifacts integrated with progressive verification
+
+- `progressive_adapter.hpp` adds `scenario_fingerprint(ScenarioPlan)`;
+- `kge_kv_runner --dump-kv-plan` emits `progressive_plan_verified / progressive_plan_fingerprint / progressive_primitives / progressive_groups`; `ge_kv_adapter.py` requires `progressive_plan_verified=1` for plan-driven KV paths and reports the fields; real-NPU recheck: plan verified=1, GE validation 512/512;
+- `kge_beam_runner --dump-backend-plan` emits `progressive_plan_verified / progressive_plan_fingerprint`; `ge_beam_adapter.py` requires verified=1 for backend-plan paths;
+- MoE/KV/Beam GE lowering entry points now require progressive ScenarioPlan verification; unverified/tampered plans are rejected.

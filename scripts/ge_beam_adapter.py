@@ -31,6 +31,8 @@ def main():
     weight = load_bf16_f32(os.path.join(args.workload_dir, "weight.bin"), (H, V))
     ref = load_bf16_f32(os.path.join(args.workload_dir, "ref.bin"), (S, V))
     plan = json.load(open(args.backend_plan)) if args.backend_plan else {}
+    if plan and int(plan.get("progressive_plan_verified", 0)) != 1:
+        raise RuntimeError("Beam backend plan missing verified progressive ScenarioPlan")
     lowering = lower_beam_plan(plan if plan else None, Q, H, V)
     plan_driven = lowering["plan_driven"]
     acl.init(); acl.rt.set_device(0)
@@ -60,7 +62,9 @@ def main():
     err = np.abs(got[:S] - ref); maxerr = float(err.max()); bad = int((err > 0.05).sum())
     res = {"backend": "ge", "backend_capability": "fp32_matmulv2", "plan_fingerprint": plan.get("plan_fingerprint"),
            "commands": len(plan.get("commands", [])), "plan_driven": int(plan_driven), "branches": Q, "load_ms": load_ms,
-           "lowering_version": lowering["version"], "lowering_single_graph": lowering["single_graph"],
+           "lowering_version": lowering["version"],
+           "progressive_plan_verified": int(plan.get("progressive_plan_verified", 0)),
+           "progressive_plan_fingerprint": plan.get("progressive_plan_fingerprint"), "lowering_single_graph": lowering["single_graph"],
            "lowering_shared_weight_input": lowering["reuse"]["shared_weight_input"],
            "lowering_branches_bound": lowering["reuse"]["branch_commands_bound"],
            "host_submit_ms_median": float(np.median(hs)), "sync_wait_ms_median": float(np.median(ss)),

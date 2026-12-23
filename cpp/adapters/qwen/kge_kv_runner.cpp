@@ -590,6 +590,14 @@ int main(int argc, char** argv) try {
       bf << backend_plan_json << "\n";
   }
 
+  auto progressive_plan = kge::progressive::kv_scenario_from_groups(
+      plan.groups.size(), relations.size(), args.kv_len, args.width);
+  kge::progressive::ProgressiveRewriteStats progressive_rw;
+  kge::progressive::rewrite_progressive_groups(progressive_plan, &progressive_rw);
+  size_t progressive_prims = 0, progressive_groups = 0;
+  bool progressive_ok = kge::progressive::verify_and_count(
+      progressive_plan, &progressive_prims, &progressive_groups);
+  uint64_t progressive_fp = kge::progressive::scenario_fingerprint(progressive_plan);
   if (!args.dump_kv_plan.empty()) {
     std::ofstream kf(args.dump_kv_plan);
     if (!kf) throw std::runtime_error("cannot open kv plan path");
@@ -622,7 +630,10 @@ int main(int argc, char** argv) try {
       }
       kf << "]}";
     }
-    kf << "]}\n";
+    kf << "],\"progressive_plan_verified\":" << (progressive_ok ? 1 : 0)
+       << ",\"progressive_plan_fingerprint\":" << progressive_fp
+       << ",\"progressive_primitives\":" << progressive_prims
+       << ",\"progressive_groups\":" << progressive_groups << "}\n";
   }
 
   const int64_t R = static_cast<int64_t>(args.relations);
@@ -779,15 +790,6 @@ int main(int argc, char** argv) try {
   size_t output_rows = 0;
   for (const auto& r : relations) output_rows += r.indices.size();
 
-  auto progressive_plan = kge::progressive::kv_scenario_from_groups(
-      plan.groups.size(), relations.size(), args.kv_len, args.width);
-  size_t progressive_prims = 0, progressive_groups = 0;
-  bool progressive_ok = kge::progressive::verify_and_count(
-      progressive_plan, &progressive_prims, &progressive_groups);
-  kge::progressive::ProgressiveRewriteStats prw;
-  kge::progressive::rewrite_progressive_groups(progressive_plan, &prw);
-  progressive_ok = kge::progressive::verify_and_count(
-      progressive_plan, &progressive_prims, &progressive_groups) && progressive_ok;
   std::ostringstream json;
   json.precision(10);
   json << "{\"scenario\":\"kv_device\""
@@ -803,8 +805,9 @@ int main(int argc, char** argv) try {
        << ",\"progressive_plan_verified\":" << (progressive_ok ? 1 : 0)
        << ",\"progressive_primitives\":" << progressive_prims
        << ",\"progressive_groups\":" << progressive_groups
-       << ",\"progressive_rewritten_groups\":" << prw.groups_after
-       << ",\"progressive_fused_pairs\":" << prw.fused_pairs
+       << ",\"progressive_rewritten_groups\":" << progressive_rw.groups_after
+       << ",\"progressive_fused_pairs\":" << progressive_rw.fused_pairs
+       << ",\"progressive_plan_fingerprint\":" << progressive_fp
        << ",\"backend_plan_commands\":" << backend_plan.commands.size()
        << ",\"backend_plan_cache_hit\":" << (backend_plan_cache_hit ? 1 : 0)
        << ",\"backend_budget_ok\":" << (backend_budget.within_budget ? 1 : 0)

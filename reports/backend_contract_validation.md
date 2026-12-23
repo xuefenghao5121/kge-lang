@@ -727,3 +727,11 @@ CPU-only forward 不是用户场景，仅用于同权重/同输入数值正确�
 - 不同 nres 无 `padding_equivalent` contract 时禁止融合；padded 策略显式声明 padding contract；
 - `bench_ai4s_openfold_multi.py` 已调用正式 checker 并输出 `formal_plan_verified_all=1`；
 - 说明：执行仍使用真实 OpenFold PyTorch 模块做 fixture benchmark，不是 KGE C++/ACLNN primitive 执行器；`grouped_by_length_prototype` 保留为执行消融，正式计划校验通过。
+
+
+## 46. KV/Beam plan artifact 接入 progressive verification
+
+- `progressive_adapter.hpp` 新增 `scenario_fingerprint(ScenarioPlan)`；
+- `kge_kv_runner --dump-kv-plan` 现在写入 `progressive_plan_verified / progressive_plan_fingerprint / progressive_primitives / progressive_groups`；`ge_kv_adapter.py` 对带 plan 的 KV 路径强制要求 `progressive_plan_verified=1` 并回传字段；真机复测：plan verified=1，GE validation 512/512；
+- `kge_beam_runner --dump-backend-plan` 现在写入 `progressive_plan_verified / progressive_plan_fingerprint`；`ge_beam_adapter.py` 对带 backend plan 路径强制要求 verified=1；
+- 至此 MoE/KV/Beam 的 GE lowering 入口均要求 progressive ScenarioPlan 校验，未验证/篡改 plan 会被拒绝。

@@ -483,3 +483,11 @@ scripts/adapters/          # 真实场景 benchmark / workload 导出脚本
 `to_execution_plan` 现在以 progressive canonical plan 为源：legacy groups → `moe_scenario_from_execution` → primitive grouping rewrite → verify → `moe_execution_from_scenario` 生成 canonical ExecutionPlan，ACLNN 执行与 `--dump-plan` 输出均来自该 canonical plan。GE `ge_backend_adapter` 消费该 plan JSON 并输出 `progressive_plan_verified`（来自 plan `rewrite_verified`）；shared MoE 真机复测：progressive_plan_verified=1、canonical groups=1、ACLNN validation 1024/1024、GE validation 1024/1024。
 
 KV/Beam runner 仍输出 progressive plan 校验字段，但 GE KV/Beam adapter 目前仍消费 legacy KV/Beam plan JSON；后续需把 progressive fingerprint 写入 KV/Beam plan artifact 并让 adapter 强校验。
+
+
+## 46. KV/Beam plan artifact 接入 progressive verification
+
+- `progressive_adapter.hpp` 新增 `scenario_fingerprint(ScenarioPlan)`；
+- `kge_kv_runner --dump-kv-plan` 现在写入 `progressive_plan_verified / progressive_plan_fingerprint / progressive_primitives / progressive_groups`；`ge_kv_adapter.py` 对带 plan 的 KV 路径强制要求 `progressive_plan_verified=1` 并回传字段；真机复测：plan verified=1，GE validation 512/512；
+- `kge_beam_runner --dump-backend-plan` 现在写入 `progressive_plan_verified / progressive_plan_fingerprint`；`ge_beam_adapter.py` 对带 backend plan 路径强制要求 verified=1；
+- 至此 MoE/KV/Beam 的 GE lowering 入口均要求 progressive ScenarioPlan 校验，未验证/篡改 plan 会被拒绝。

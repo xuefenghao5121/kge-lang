@@ -249,4 +249,24 @@ inline kge::moe::ExecutionPlan moe_execution_from_scenario(const ScenarioPlan& s
   return ep;
 }
 
+
+inline uint64_t scenario_fingerprint(const ScenarioPlan& sp) {
+  uint64_t h = 1469598103934665603ULL;
+  auto mix = [&](uint64_t v){ h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2); };
+  for (const auto& in : sp.instances) {
+    mix(in.id); mix(in.weight_storage); mix(static_cast<uint64_t>(in.shape.size()));
+    for (int64_t x : in.shape) mix(static_cast<uint64_t>(x));
+    for (uint64_t w : in.write_ids) mix(w);
+  }
+  for (const auto& p : sp.primitives) {
+    mix(p.id); mix(static_cast<uint64_t>(p.op)); mix(p.weight_storage);
+    for (uint64_t w : p.writes) mix(w);
+    for (uint64_t d : p.deps) mix(d);
+  }
+  for (const auto& g : sp.groups) {
+    mix(g.id); for (uint64_t id : g.primitive_ids) mix(id);
+  }
+  return h;
+}
+
 }  // namespace kge::progressive
