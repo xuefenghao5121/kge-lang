@@ -491,3 +491,16 @@ KV/Beam runner 仍输出 progressive plan 校验字段，但 GE KV/Beam adapter 
 - `kge_kv_runner --dump-kv-plan` 现在写入 `progressive_plan_verified / progressive_plan_fingerprint / progressive_primitives / progressive_groups`；`ge_kv_adapter.py` 对带 plan 的 KV 路径强制要求 `progressive_plan_verified=1` 并回传字段；真机复测：plan verified=1，GE validation 512/512；
 - `kge_beam_runner --dump-backend-plan` 现在写入 `progressive_plan_verified / progressive_plan_fingerprint`；`ge_beam_adapter.py` 对带 backend plan 路径强制要求 verified=1；
 - 至此 MoE/KV/Beam 的 GE lowering 入口均要求 progressive ScenarioPlan 校验，未验证/篡改 plan 会被拒绝。
+
+## 通用 progressive primitive interpreter 抽象
+
+新增 `cpp/kge/core/progressive_executor.hpp` 与 `test_progressive_interpreter.cpp`：
+
+- `PrimitiveInterpreter::execute(ScenarioPlan)` 先 `verify_scenario_plan`；
+- 按 PrimitiveRelation `deps` 做拓扑排序（检测缺失依赖/环，fail-closed）；
+- 通过 `register_handler("op:role", handler)` 或 `register_op_handler(op, handler)` 注册后端 kernel；
+- 自动按依赖收集输入 `ExecValue`、分发 primitive、存储输出；
+- 缺少 handler/输出为空时 fail-closed；
+- 单测：GNOBlock 7 个 primitives 全部按 DAG 执行，missing-handler 场景拒绝。
+
+后续 ACLNN/GE backend 只需注册 op handlers；OpenFold/GNO/MoE 不再各自手写完整调度循环，而是由 ScenarioPlan + interpreter 驱动。

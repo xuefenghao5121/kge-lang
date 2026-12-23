@@ -482,3 +482,16 @@ KV/Beam runners still emit progressive verification fields, but GE KV/Beam adapt
 - `kge_kv_runner --dump-kv-plan` emits `progressive_plan_verified / progressive_plan_fingerprint / progressive_primitives / progressive_groups`; `ge_kv_adapter.py` requires `progressive_plan_verified=1` for plan-driven KV paths and reports the fields; real-NPU recheck: plan verified=1, GE validation 512/512;
 - `kge_beam_runner --dump-backend-plan` emits `progressive_plan_verified / progressive_plan_fingerprint`; `ge_beam_adapter.py` requires verified=1 for backend-plan paths;
 - MoE/KV/Beam GE lowering entry points now require progressive ScenarioPlan verification; unverified/tampered plans are rejected.
+
+## Generic progressive primitive interpreter abstraction
+
+Added `cpp/kge/core/progressive_executor.hpp` and `test_progressive_interpreter.cpp`:
+
+- `PrimitiveInterpreter::execute(ScenarioPlan)` first runs `verify_scenario_plan`;
+- topologically orders primitives by `deps` (detects missing deps/cycles, fail-closed);
+- backends register kernels via `register_handler("op:role", handler)` or `register_op_handler(op, handler)`;
+- automatically gathers dependency `ExecValue`s, dispatches primitives, stores outputs;
+- fails closed on missing handler/null output;
+- unit test executes all 7 GNOBlock primitives in DAG order and rejects missing-handler plans.
+
+Next ACLNN/GE backends can just register op handlers; OpenFold/GNO/MoE no longer need their own full scheduling loops — driven by ScenarioPlan + interpreter.
