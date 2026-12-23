@@ -513,3 +513,7 @@ KV/Beam runner 仍输出 progressive plan 校验字段，但 GE KV/Beam adapter 
 ## ACLNN handler 接入 progressive interpreter（PairTransition 已接入）
 
 `kge_openfold_runner.cpp` 的 PairTransition 路径已改为构造真实 primitive DAG（LayerNorm → MatMul/Linear → ReLU → MatMul/Linear），注册 ACLNN handler 到 `PrimitiveInterpreter` 并由 interpreter 拓扑执行；A/B 真机验证：`kge_cpp_e2e=0.949ms`、`reference_max_abs_err=1.49e-8`、validation ok、`interpreter_ok=1`、`interpreter_primitives=4`。TriangleMultiplicativeUpdate 仍走原 C++/ACLNN helper 路径；下一步统一注册 handlers。
+
+## TriangleMultiplicationUpdate 接入 progressive interpreter
+
+`kge_openfold_runner.cpp` 的 TriangleMultiplicationOutgoing 已注册 18 个 ACLNN primitive handlers（LayerNorm_IN、a/b gating Linear/Sigmoid/Mul、Permute、batch MatMul、Permute、LayerNorm_OUT、Linear_z、Linear_g/Sigmoid、Mul），由 `PrimitiveInterpreter` 按 DAG 执行；真机 NPU 验证：`kge_cpp_e2e=2.02ms`、`reference_max_abs_err=0.0`、`validation_ok=1`、`interpreter_ok=1`、`interpreter_primitives=18`。

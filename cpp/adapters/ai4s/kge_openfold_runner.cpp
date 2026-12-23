@@ -117,35 +117,90 @@ int main(int argc,char** argv){
       auto it=ires.outputs.find(4); if(it==ires.outputs.end()) throw std::runtime_error("missing PairTransition output");
       zout=*static_cast<MTensor*>(it->second.data);
       e.last_interpreter_ok=1; e.last_interpreter_primitives=pt.primitives.size();
-    } else { // TriangleMultiplicativeUpdate outgoing
+    } else { // TriangleMultiplicativeUpdate outgoing via PrimitiveInterpreter
       auto lni=rd(f,Cz);auto lnib=rd(f,Cz);auto lno=rd(f,Ch);auto lnob=rd(f,Ch);
       auto apw=rd(f,size_t(Ch)*Cz);auto apb=rd(f,Ch);auto agw=rd(f,size_t(Ch)*Cz);auto agb=rd(f,Ch);
       auto bpw=rd(f,size_t(Ch)*Cz);auto bpb=rd(f,Ch);auto bgw=rd(f,size_t(Ch)*Cz);auto bgb=rd(f,Ch);
       auto lzw=rd(f,size_t(Cz)*Ch);auto lzb=rd(f,Cz);auto lgw=rd(f,size_t(Cz)*Cz);auto lgb=rd(f,Cz);
       auto lwi=alloc_t(e,{Cz});upload(lwi.d,lni);auto lbi=alloc_t(e,{Cz});upload(lbi.d,lnib);
       auto lwo=alloc_t(e,{Ch});upload(lwo.d,lno);auto lbo=alloc_t(e,{Ch});upload(lbo.d,lnob);
-      MTensor zn=alloc_t(e,{N,N,Cz});e.layernorm(zin.t,lwi.t,lbi.t,Cz,zn.t);
-      auto tflat=zn; tflat.t=Eng::mk(tflat.d,{e.model_rows,Cz});tflat.sh={e.model_rows,Cz};
-      auto proj=[&](const std::vector<float>& gw,const std::vector<float>& gb,const std::vector<float>& pw,const std::vector<float>& pb,std::vector<int64_t> perm_dims){
-        Lin lg; lg.init(e,Cz,Ch,gw,gb); auto g=lg.run(e,tflat,{N,N,Ch});
-        MTensor gs=alloc_t(e,{N,N,Ch}); e.sig(g.t,gs.t);
-        Lin lp; lp.init(e,Cz,Ch,pw,pb); auto p=lp.run(e,tflat,{N,N,Ch});
-        MTensor a=alloc_t(e,{N,N,Ch}); e.mul(gs.t,p.t,a.t);
-        MTensor ap=alloc_t(e,{Ch,N,N}); e.permute(a.t,perm_dims,ap.t);
-        return ap;
+      Lin l_ag; l_ag.init(e,Cz,Ch,agw,agb); Lin l_ap; l_ap.init(e,Cz,Ch,apw,apb);
+      Lin l_bg; l_bg.init(e,Cz,Ch,bgw,bgb); Lin l_bp; l_bp.init(e,Cz,Ch,bpw,bpb);
+      Lin l_z; l_z.init(e,Ch,Cz,lzw,lzb); Lin l_g; l_g.init(e,Cz,Cz,lgw,lgb);
+
+      kge::progressive::ScenarioPlan tp;
+      auto mkp=[&](uint64_t id,kge::progressive::OpKind op,const std::string& role,
+                   const std::vector<uint64_t>& deps,const std::vector<int64_t>& sh,bool weighted){
+        kge::progressive::PrimitiveRelation r; r.id=id; r.module_instance_id=1; r.template_type="TriangleMultiplicativeUpdate";
+        r.layer=id; r.op=op; r.role=role; if(weighted){r.weight_binding="triangle_weights";r.weight_storage=1;}
+        r.dtype=1;r.layout=0;r.shape=sh;r.writes={1};r.deps=deps;
+        r.contract={"triangle primitive","real OpenFold op","ACLNN",true}; return r;
       };
-      auto a=proj(agw,agb,apw,apb,{2,0,1});
-      auto b=proj(bgw,bgb,bpw,bpb,{2,1,0});
-      // batch matmul over Ch: [Ch,N,N] x [Ch,N,N] -> [Ch,N,N]
-      a.t=Eng::mk(a.d,{Ch,N,N}); b.t=Eng::mk(b.d,{Ch,N,N});
-      MTensor p=alloc_t(e,{Ch,N,N}); e.matmul(a.t,b.t,p.t);
-      MTensor pp=alloc_t(e,{N,N,Ch}); e.permute(p.t,{1,2,0},pp.t);
-      auto pflat=pp; pflat.t=Eng::mk(pflat.d,{e.model_rows,Ch});pflat.sh={e.model_rows,Ch};
-      MTensor x=alloc_t(e,{N,N,Ch}); e.layernorm(pp.t,lwo.t,lbo.t,Ch,x.t);
-      auto xflat=x; xflat.t=Eng::mk(xflat.d,{e.model_rows,Ch});xflat.sh={e.model_rows,Ch};
-      Lin lz; lz.init(e,Ch,Cz,lzw,lzb); auto xo=lz.run(e,xflat,{N,N,Cz});
-      Lin lg; lg.init(e,Cz,Cz,lgw,lgb); auto g=lg.run(e,tflat,{N,N,Cz}); MTensor gs=alloc_t(e,{N,N,Cz}); e.sig(g.t,gs.t);
-      zout=alloc_t(e,{N,N,Cz}); e.mul(xo.t,gs.t,zout.t);
+      tp.primitives.push_back(mkp(1,kge::progressive::OpKind::LayerNorm,"ln_in",{}, {N,N,Cz},false));
+      tp.primitives.push_back(mkp(2,kge::progressive::OpKind::MatMul,"linear_a_g",{1},{N,N,Ch},true));
+      tp.primitives.push_back(mkp(3,kge::progressive::OpKind::Elementwise,"sigmoid_a",{2},{N,N,Ch},false));
+      tp.primitives.push_back(mkp(4,kge::progressive::OpKind::MatMul,"linear_a_p",{1},{N,N,Ch},true));
+      tp.primitives.push_back(mkp(5,kge::progressive::OpKind::Mul,"mul_a",{3,4},{N,N,Ch},false));
+      tp.primitives.push_back(mkp(6,kge::progressive::OpKind::Elementwise,"perm_a",{5},{Ch,N,N},false));
+      tp.primitives.push_back(mkp(7,kge::progressive::OpKind::MatMul,"linear_b_g",{1},{N,N,Ch},true));
+      tp.primitives.push_back(mkp(8,kge::progressive::OpKind::Elementwise,"sigmoid_b",{7},{N,N,Ch},false));
+      tp.primitives.push_back(mkp(9,kge::progressive::OpKind::MatMul,"linear_b_p",{1},{N,N,Ch},true));
+      tp.primitives.push_back(mkp(10,kge::progressive::OpKind::Mul,"mul_b",{8,9},{N,N,Ch},false));
+      tp.primitives.push_back(mkp(11,kge::progressive::OpKind::Elementwise,"perm_b",{10},{Ch,N,N},false));
+      tp.primitives.push_back(mkp(12,kge::progressive::OpKind::MatMul,"combine_matmul",{6,11},{Ch,N,N},false));
+      tp.primitives.push_back(mkp(13,kge::progressive::OpKind::Elementwise,"perm_p",{12},{N,N,Ch},false));
+      tp.primitives.push_back(mkp(14,kge::progressive::OpKind::LayerNorm,"ln_out",{13},{N,N,Ch},false));
+      tp.primitives.push_back(mkp(15,kge::progressive::OpKind::MatMul,"linear_z",{14},{N,N,Cz},true));
+      tp.primitives.push_back(mkp(16,kge::progressive::OpKind::MatMul,"linear_g",{1},{N,N,Cz},true));
+      tp.primitives.push_back(mkp(17,kge::progressive::OpKind::Elementwise,"sigmoid_g",{16},{N,N,Cz},false));
+      tp.primitives.push_back(mkp(18,kge::progressive::OpKind::Mul,"final_mul",{15,17},{N,N,Cz},false));
+      for(size_t i=0;i<tp.primitives.size();++i){kge::progressive::RelationGroup g;g.id=i+1;g.primitive_ids={tp.primitives[i].id};g.contract={"group","1","ok",true};tp.groups.push_back(g);}
+      tp.plan_contract={"Triangle primitive interpreter plan","real OpenFold ops","ACLNN handlers",true};
+      if(!kge::progressive::verify_scenario_plan(tp).ok) throw std::runtime_error("invalid Triangle scenario plan");
+      std::vector<std::unique_ptr<MTensor>> pool;
+      auto hold=[&](MTensor&& m)->void*{ pool.push_back(std::make_unique<MTensor>(std::move(m))); return pool.back().get(); };
+      auto arg=[&](const std::vector<kge::progressive::ExecValue>& a,size_t i)->MTensor*{return static_cast<MTensor*>(a[i].data);};
+      kge::progressive::PrimitiveInterpreter interp;
+      interp.register_handler("LayerNorm:ln_in",[&](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>&,kge::progressive::ExecContext&){
+        MTensor o=alloc_t(e,{N,N,Cz}); e.layernorm(zin.t,lwi.t,lbi.t,Cz,o.t); kge::progressive::ExecValue v; v.data=hold(std::move(o)); return v;});
+      auto reg_lin=[&](const std::string& key,Lin& lin,int in_d,int out_d,const std::vector<int64_t>& sh){
+        interp.register_handler(key,[&lin,in_d,out_d,sh,&hold,&arg,&e](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>& args,kge::progressive::ExecContext&){
+          MTensor* in=arg(args,0); MTensor inv=*in; (void)in_d; auto out=lin.run(e,inv,sh); kge::progressive::ExecValue v; v.data=hold(std::move(out)); return v;});
+      };
+      reg_lin("MatMul:linear_a_g",l_ag,Cz,Ch,{N,N,Ch});
+      reg_lin("MatMul:linear_a_p",l_ap,Cz,Ch,{N,N,Ch});
+      reg_lin("MatMul:linear_b_g",l_bg,Cz,Ch,{N,N,Ch});
+      reg_lin("MatMul:linear_b_p",l_bp,Cz,Ch,{N,N,Ch});
+      reg_lin("MatMul:linear_z",l_z,Ch,Cz,{N,N,Cz});
+      reg_lin("MatMul:linear_g",l_g,Cz,Cz,{N,N,Cz});
+      auto reg_sig=[&](const std::string& key,const std::vector<int64_t>& sh){
+        interp.register_handler(key,[&e,&hold,&arg,sh](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>& args,kge::progressive::ExecContext&){
+          MTensor* in=arg(args,0); MTensor o=alloc_t(e,{sh[0],sh[1],sh[2]}); e.sig(in->t,o.t); kge::progressive::ExecValue v; v.data=hold(std::move(o)); return v;});
+      };
+      reg_sig("Elementwise:sigmoid_a",{N,N,Ch}); reg_sig("Elementwise:sigmoid_b",{N,N,Ch}); reg_sig("Elementwise:sigmoid_g",{N,N,Cz});
+      auto reg_mul=[&](const std::string& key,const std::vector<int64_t>& sh){
+        interp.register_handler(key,[&e,&hold,&arg,sh](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>& args,kge::progressive::ExecContext&){
+          MTensor* a=arg(args,0); MTensor* b=arg(args,1); MTensor o=alloc_t(e,{sh[0],sh[1],sh[2]}); e.mul(a->t,b->t,o.t); kge::progressive::ExecValue v; v.data=hold(std::move(o)); return v;});
+      };
+      reg_mul("Mul:mul_a",{N,N,Ch}); reg_mul("Mul:mul_b",{N,N,Ch}); reg_mul("Mul:final_mul",{N,N,Cz});
+      auto reg_perm=[&](const std::string& key,const std::vector<int64_t>& dims,const std::vector<int64_t>& sh){
+        interp.register_handler(key,[&e,&hold,&arg,dims,sh](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>& args,kge::progressive::ExecContext&){
+          MTensor* in=arg(args,0); MTensor o=alloc_t(e,{sh[0],sh[1],sh[2]}); e.permute(in->t,dims,o.t); kge::progressive::ExecValue v; v.data=hold(std::move(o)); return v;});
+      };
+      reg_perm("Elementwise:perm_a",{2,0,1},{Ch,N,N});
+      reg_perm("Elementwise:perm_b",{2,1,0},{Ch,N,N});
+      reg_perm("Elementwise:perm_p",{1,2,0},{N,N,Ch});
+      interp.register_handler("MatMul:combine_matmul",[&](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>& args,kge::progressive::ExecContext&){
+        MTensor* a=arg(args,0); MTensor* b=arg(args,1); MTensor o=alloc_t(e,{Ch,N,N});
+        aclTensor* at=Eng::mk(a->d,{Ch,N,N}); aclTensor* bt=Eng::mk(b->d,{Ch,N,N}); e.matmul(at,bt,o.t);
+        kge::progressive::ExecValue v; v.data=hold(std::move(o)); return v;});
+      interp.register_handler("LayerNorm:ln_out",[&](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>& args,kge::progressive::ExecContext&){
+        MTensor* in=arg(args,0); MTensor o=alloc_t(e,{N,N,Ch}); e.layernorm(in->t,lwo.t,lbo.t,Ch,o.t); kge::progressive::ExecValue v; v.data=hold(std::move(o)); return v;});
+      auto ires=interp.execute(tp);
+      if(!ires.ok) throw std::runtime_error("Triangle interpreter failed: "+ires.error);
+      auto it=ires.outputs.find(18); if(it==ires.outputs.end()) throw std::runtime_error("missing Triangle output");
+      zout=*static_cast<MTensor*>(it->second.data);
+      e.last_interpreter_ok=1; e.last_interpreter_primitives=tp.primitives.size();
     }
     chk(aclrtSynchronizeStream(e.st),"sync"); i64 t1=ns(); last_ms=double(t1-t0)/1e6; }
     std::vector<float> h(size_t(N)*N*Cz); chk(aclrtMemcpy(h.data(),h.size()*4,zout.d,h.size()*4,ACL_MEMCPY_DEVICE_TO_HOST),"d2h");
@@ -167,7 +222,7 @@ int main(int argc,char** argv){
     auto pv=kge::progressive::verify_scenario_plan(psp);
     std::ofstream fo(out,std::ios::binary); fo.write((char*)h.data(),h.size()*4);
     e.collect();
-    std::cout<<"{\"backend\":\"aclnn\",\"precision\":\"fp32\",\"module\":\""<<(type==0?"PairTransition":"TriangleMultiplicationOutgoing")<<"\",\"e2e_ms\":"<<last_ms<<",\"progressive_plan_verified\":"<<(pv.ok?1:0)<<",\"validation_total\":1}\n";
+    std::cout<<"{\"backend\":\"aclnn\",\"precision\":\"fp32\",\"module\":\""<<(type==0?"PairTransition":"TriangleMultiplicationOutgoing")<<"\",\"e2e_ms\":"<<last_ms<<",\"interpreter_ok\":"<<e.last_interpreter_ok<<",\"interpreter_primitives\":"<<e.last_interpreter_primitives<<",\"progressive_plan_verified\":"<<(pv.ok?1:0)<<",\"validation_total\":1}\n";
   }catch(std::exception& ex){std::cerr<<"ERROR: "<<ex.what()<<"\n";return 1;}
   return 0;
 }
