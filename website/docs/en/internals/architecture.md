@@ -522,3 +522,7 @@ OpenFold PairTransition/Triangle already run through `PrimitiveInterpreter` + AC
 Real-NPU recheck:
 - PairTransition: `interpreter_ok=1`, `interpreter_primitives=4`, E2E~0.952ms, max_err=0.0, validation ok;
 - TriangleMultiplicationOutgoing: `interpreter_ok=1`, `interpreter_primitives=18`, E2E~2.047ms, max_err=0.0, validation ok.
+
+### Shared HandlerRegistry abstraction
+
+Added `cpp/kge/core/progressive_handler_registry.hpp` and `test_handler_registry.cpp`: backends register handler groups once by `op+role` / `op` / `op:*`, `install()` into `PrimitiveInterpreter`, and `missing_for(ScenarioPlan)` performs capability checks before execution; unit test verifies 7 GNO primitives install/execute and missing handlers are reported. ACLNN/GE/OpenFold/GNO/MoE should share this registry instead of duplicating hand-written key strings.
