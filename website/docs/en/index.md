@@ -5,98 +5,187 @@ description: "Relation-centric Host orchestration for dynamic heterogeneous infe
 
 # KGE-LANG
 
-**Relation-centric Host orchestration for dynamic heterogeneous inference on Ascend NPU.**
+**In one sentence: KGE-LANG is a relation-centric Host orchestration layer in front of the NPU. It turns the many dynamic, scattered operations of an inference step into relations, performs merging/planning/scheduling on CPU, then hands the result to ACLNN or GE for real execution.**
 
-KGE-LANG is a Host-side planning and aggregate execution framework for workloads whose runtime structure is a dynamic graph of independent relations: MoE experts, multi-tower components, constrained beam search, and sparse KV reads. It plans relations on CPU in parallel, groups them by op/weight/shape, and submits one aggregate ACLNN launch per group instead of building an executor per relation.
+It does not replace ACLNN/GE and does not tune NPU kernels. Its core value is reducing Host-side planning, packing, allocation, dispatch, and repeated computation overhead.
 
-::: callout info "Optimization scope"
-KGE-LANG optimizes **Host-side orchestration overhead** — planning, packing, workspace reuse, dispatch, and validation. It does not claim to compress NPU kernel execution time. Homogeneous dense decode is explicitly routed back to batching or static graphs by the cost model.
-:::
+## What problem it solves (start from an MoE example)
+
+Suppose one inference step has 1024 tokens and the router assigns them to 4 experts:
+
+```text
+tokens:  0 1 2 3 4 5 6 7 ... 1023
+route:   0 1 0 2 1 3 0 2 ...
+```
+
+A naive Host implementation typically does this:
+
+- scan tokens and build per-expert index lists;
+- repeat shape calculation, buffer allocation, H2D, launch, D2H per expert/chunk;
+- prepare shared weights repeatedly for multiple chunks;
+- replan for every request; ACLNN and GE each duplicate similar decisions;
+- many small operations inflate Host dispatch, padding, and launch count.
+
+KGE-LANG abstracts these dynamic operations into relations first, then orchestrates them uniformly:
+
+```text
+             dynamic workload (MoE / multi-tower / KV / Beam)
+                              │
+                              ▼
+                    build a batch of Relations
+                              │
+                              ▼
+          Host relation planning & decisions (CPU)
+   merge same-weight/same-expert relations · KV union/tile · cost model
+                              │
+                              ▼
+                   ExecutionPlan + Schedule
+       groups / reads / writes / slots / streams / workspace / events
+                              │
+                 ┌────────────┴────────────┐
+                 ▼                         ▼
+          ACLNN backend execution       GE lowered execution
+          (C++ runner)                 (GELoweringPlan -> GE Graph/Session)
+                 │                         │
+                 └────────────┬────────────┘
+                              ▼
+                  output scatter + full validation
+```
+
+## What exactly is "a relation"?
+
+**A relation is one dynamic operation instance: which input rows, which weight/KV view, which operation, and which output rows to write back.**
+
+It is not an edge between two graph nodes and not a weight by itself. More precisely, it is a task edge:
+
+```text
+input row set  ──[operation + weight/KV view]──▶  output row set
+```
+
+### Example 1: one MoE expert relation
+
+```text
+Relation {
+  kind      = Dense MLP
+  expert    = 0
+  op        = gate -> up -> SiLU-mul -> down
+  weight    = expert0 gate/up/down (WeightKey.storage=1)
+  rows      = [0, 3, 6, 7, ...]   // tokens routed to expert0
+  reads     = [0, 3, 6, 7, ...]   // read these rows from input
+  writes    = [0, 3, 6, 7, ...]   // write result back to these rows
+  shape     = {K=1536, NE=2240}
+}
+```
+
+In plain words: **"take the input token rows routed to expert0, run them through expert0's MLP weights, and write results back in place."**
+
+### Example 2: one KV relation
+
+```text
+Relation {
+  kind      = SparseKV
+  op        = sum / max
+  kv_view   = KV[0..131071, 0..63]
+  indices   = [0, 8, 16, ...]     // KV rows read by this relation
+  rows      = 256
+  writes    = output_id=0
+}
+```
+
+Meaning: **"read these 256 rows from the shared KV, reduce by sum/max, write to output row 0."**
+
+When multiple relations share the same expert weight or the same KV index set, Host decisions merge them into one group and execute once; that is the origin of relation-centric orchestration.
+
+### Code logic (simplified)
+
+```cpp
+// Conceptual core data flow (source headers linked at the bottom)
+struct Relation {
+  Kind kind;              // Dense / SparseKV / Beam...
+  int expert;             // MoE expert / tower
+  WeightKey weight;       // shared weight key (storage + shape + view)
+  std::vector<size_t> reads;   // input rows (token or KV rows)
+  std::vector<size_t> writes;  // output scatter rows
+  // KV: indices / reducer; Beam: branch/trie commands
+};
+
+// 1) relations -> decision plan (Host CPU)
+DecisionPlan dp = decide(relations, options);
+
+// 2) decision plan -> execution plan/schedule
+ExecutionPlan ep = to_execution_plan(dp, workload); // includes rewrite/fusion/verify
+PlanSchedule sched = build_schedule(ep, width, elem_bytes, double_buffer, streams);
+
+// 3) backend execution
+// ACLNN: prepared binding + aggregate launch + scatter
+// GE:    GELoweringPlan -> GE Graph/Session -> execute
+```
+
+## What does "executable capability" mean?
+
+"Executable capability" here does not mean "we can draw a plan". It means:
+
+> **Starting from Relation input, the system can plan/decide/lower/bind on Host, execute on a real NPU, and pass full output validation end to end.**
+
+A capability counts as executable only when all four hold:
+
+1. **Host can plan**: produces valid DecisionPlan / ExecutionPlan / Schedule;
+2. **Backend can lower/bind**: ACLNN can submit directly, GE can build an execution graph;
+3. **Real device can execute**: runs on actual Ascend NPU;
+4. **Result can be validated**: output matches reference, mapping/budget/contracts are fail-closed.
+
+### Currently executable end to end
+
+| Capability | Host planning | Real NPU execution | Notes |
+|---|---|---|---|
+| Dense MoE `relation_exec` / `grouped_exec` | Supported | Supported | ACLNN `gate -> up -> SiLU-mul -> down`; serial/parallel/auto/decision |
+| Shared-weight expert merge | Supported | Supported | merge by `WeightKey.storage`; shared MoE 4 groups -> 1 group |
+| Relation rewrite / legality verifier | Supported | Supported | canonicalize / fuse_same_expert / verify, `rewrite_verified=1` |
+| KV `auto/shared/tiled/direct` | Supported | Supported | `kge_kv_runner`; ACLNN IndexSelect + ReduceSum/ReduceMax |
+| MoE/KV/Beam backend comparison | Supported | Supported (ACLNN/GE) | one ExecutionPlan lowers to ACLNN and GE |
+| Plan cache / prepared binding | Supported | Supported | PlanCache / ArtifactCache / BindingGuard |
+| Schedule/event/workspace plan | Supported | Supported (plan + verify) | slot/workspace/events/join, `schedule.verified=true` |
+| Incremental group reuse | Supported | Verified | IncrementalGroupCache reuses unchanged groups |
+| ResourcePlan / memory budget | Supported | Fail-closed | reject over-budget metadata |
+| Distributed halo / paged offload | Planned | Not supported | Host design direction only |
+| Autograd / VJP | Not supported | Not supported | bidirectional MappingContract reserved |
+
+## Why relation-centric orchestration? (logical chain)
+
+1. **Scenario problem**: in dynamic inference, which tokens go to which expert and which KV rows are repeatedly read change every request; fixed static shapes are unrealistic, while per-token/per-relation backend calls create heavy Host overhead.
+2. **Why backends alone are not enough**: ACLNN/GE only execute; they do not know which relations share weights, which KV reads can be unioned, or which groups can fuse. Leaving these decisions to each backend duplicates logic.
+3. **Abstract into relations**: expressing "input rows -> op/weight/KV -> output rows" as a Relation lets Host see sharing, merging, reuse, and scheduling opportunities in one place.
+4. **Plan and decide on Host**: relation merging, shared weights, KV union/tile, cost model, memory/schedule planning all happen on CPU; workers never call ACL or allocate device memory.
+5. **Aggregate execution and plan reuse**: contiguous pack per group, reused buffers/workspaces, fewer launches; prepared binding / plan cache / incremental group cache reuse prior results.
+6. **Backends only lower/execute**: ACLNN and GE consume the same fused plan; relation fusion, rewriting, and validation are backend-agnostic Host capabilities.
+7. **Verifiable gains**: measure Host submit, plan_ms, cache hit, group/launch count, workspace/event compliance; E2E is the final outcome, not the only metric.
+
+## Measured at a glance (FP32, dual protocol)
+
+| Scenario | baseline Host submit | KGE Host submit | Host speedup | baseline Steady E2E | KGE Steady E2E | E2E speedup |
+|---|---:|---:|---:|---:|---:|---:|
+| Short MoE 1024 | 0.491 ms | **0.135 ms** | **3.6x** | 2.563 ms | **1.804 ms** | 1.42x |
+| Shared-weight MoE | 0.518 ms | **0.040 ms** | **~13.0x** | 2.370 ms | **2.128 ms** | ~1.11x |
+| Shared-weight multi-tower | 0.499 ms | **0.039 ms** | **~12.8x** | 2.528 ms | **2.288 ms** | ~1.11x |
+| MoE 1M | — | — | — | 2224.009 ms | **2170.060 ms** | 1.02x |
+| Multi-tower 1M | — | — | — | 2349.386 ms | **2222.020 ms** | 1.06x |
+| KV identical sum | — | — | — | 33.397 ms | **1.043 ms** | ~32x |
+
+GE structural gains (same relation plan lowering): shared-weight MoE 7.619 -> **4.525 ms**, shared multi-tower 7.612 -> **4.554 ms**. See [Results](benchmarks/results.md) for full tables and boundaries.
 
 ## Choose a path
 
 ### Use KGE-LANG
 
-1. [Quick Start](getting-started.md) — build the C++ runners and execute a real MoE workload.
-2. [Core Concepts](concepts.md) — relations, Host planning, aggregate execution, decision plans, KV strategies, and correctness contracts.
-3. [Relation Exec](guides/relation-exec.md) — run `kge_moe_runner` with serial/parallel/auto/decision planners.
-4. [KV Runner](guides/kv-runner.md) — execute shared/tiled/direct KV plans with ACLNN kernels and prepared device bindings.
+1. [Quick Start](getting-started.md) — build C++ runners and execute a real MoE workload.
+2. [Core Concepts](concepts.md) — relations, Host planning, aggregate execution, decision plans, KV strategies, and contracts.
+3. [Relation Exec](guides/relation-exec.md) — serial/parallel/auto/decision planners.
+4. [KV Runner](guides/kv-runner.md) — shared/tiled/direct KV plans with ACLNN kernels and prepared bindings.
 
-### Understand the system
+### Understand the internals
 
-1. [Architecture Overview](internals/architecture.md) — the relation planning layer and aggregate execution layer.
-2. [Relation Planning](internals/relation-planning.md) — chunk sharding, stable expert selection, coverage checks.
-3. [Decision Layer](internals/decision-layer.md) — merging, weight sharing, KV unions, scheduling, and contracts.
-4. [Benchmarks](benchmarks/results.md) — measured Host pre-NPU and end-to-end results with methodology.
-
-## What a relation looks like
-
-A relation combines the shape and descriptor of one dynamic operation with its data mapping:
-
-```text
-Relation {
-  kind/stage/op, weight/view, shape,
-  reads/writes (token or KV rows),
-  TopK/KV descriptor, constraint trie, reducer
-}
-```
-
-The planner never calls ACL in worker threads and performs no device allocation. The execution layer consumes the resulting `ExecutionPlan`:
-
-```text
-relation batch
-   │
-   ├─ parallel Host planning / validation / grouping / offsets / coverage
-   │
-   ▼
-ExecutionPlan(groups, members, reads, writes, expert, reducer, mapping)
-   │
-   ├─ pack rows without padding into reused workspaces
-   ├─ one aggregate ACLNN submission per group (optionally async/double-buffered)
-   └─ scatter outputs back by write index
-```
-
-## What is executable today
-
-| Capability | Host planning | Real NPU execution | Notes |
-|---|---|---|---|
-| Dense MoE `relation_exec` / `grouped_exec` | Supported | Supported | Real ACLNN `gate → up → SiLU-mul → down`; serial/parallel/auto/decision planners |
-| Shared-weight expert merge | Supported | Supported | `relation_exec --planner decision`; `weight_groups.txt`; 4→1 groups |
-| KV `auto/shared/tiled/direct` | Supported | Supported | `kge_kv_runner`; `aclnnIndexSelect` + `aclnnReduceSum/aclnnAmax` |
-| KV union/tiled inverse mapping | Supported | Supported | Full forward and reverse mapping validation |
-| MoE plan cache + prepared workspace | Supported | Supported | `--plan-cache`, `--prepared`, LRU entries/bytes |
-| KV & MoE device prepared binding | Supported | Supported | `BindingGuard` plus explicit invalidation/rebuild |
-| Dense auto serial/parallel policy | Supported | Supported | `CostModel` and calibration flags |
-| ResourcePlan / memory budget | Supported | Fail-closed | `--memory-budget-bytes` rejects over-budget metadata |
-| Distributed halo / paged offload | Planned | Not supported | Host design direction only |
-| Autograd / VJP | Not supported | Not supported | Bidirectional `MappingContract` reserved |
-
-## Why relation-centric?
-
-Dynamic heterogeneous inference usually pays two hidden costs on the Host: repeating shape/tiling/bookkeeping work per request, and inflating the number of device submissions and padded buffers. KGE-LANG separates those concerns:
-
-- **Parallel planning instead of per-relation device submission.** Worker threads only touch Host metadata; CANN/ATen Host locks are not contended by per-relation executors.
-- **Aggregate, unpadded execution.** Relations sharing op/weight/shape are packed contiguously and executed as one group with reused buffers and workspace.
-- **Semantic decisions before execution.** The decision layer merges identical execution keys, detects weight sharing, unions sparse KV reads, checks reducer associativity/determinism, and validates mappings.
-- **Fail-closed optimization.** Plan caches, prepared bindings, runtime reference comparisons, and memory budgets explicitly invalidate or reject unsafe reuse.
-
-## Measured at a glance
-
-Direct before/after comparison on `Ascend910_9362` + CANN 9.2.0: a typical PyTorch/torch_npu user implementation (before) vs KGE-LANG (after), same workload/dtype/validation:
-
-| Scenario | Typical user (before) | KGE-LANG (after) | E2E speedup |
-|---|---|---|---:|
-| KV identical, sum (512 relations) | 33.581 ms | **1.018 ms** | **32.99×** |
-| KV disjoint, sum | 35.259 ms | **1.794 ms** | **19.66×** |
-| KV identical, max | 33.927 ms | **0.779 ms** | **43.54×** |
-| MoE 1024 tokens (111 relations) | 2.321 ms | **1.232 ms** | **1.88×** |
-| Shared-weight MoE 1024 tokens | 2.438 ms | **1.089 ms** | **2.24×** |
-| MoE 1M tokens (2048 relations) | 1892.127 ms | **1747.485 ms** | **1.08×** |
-| Multi-tower 1M tokens | 1888.426 ms | **1825.076 ms** | **1.03×** |
-| Constrained Beam (256 branches) | 2.598 ms | 2.665 ms | 0.97× |
-
-KV wins strongly (Host 28–56× faster too). After parallel Host pack/scatter, sparse Trie planning, and plan-level async submission, short MoE wins 1.88× E2E, large MoE/multi-tower win 1.08×/1.03×, Beam is basically tied (0.97×), and shared-weight MoE wins 2.24× E2E after CostModel physical grouping. See [Results](benchmarks/results.md) for details and remaining bottlenecks.
-
-## What is inside this site
-
-This site is compiled with [docmd](https://docmd.io) and includes offline search, `llms.txt` / `llms-full.txt`, an OKF knowledge bundle, and a local MCP-ready documentation cache alongside the static pages. The full design notes, validation reports, and code live in the [GitHub repository](https://github.com/xuefenghao5121/kge-lang).
+1. [Architecture Overview](internals/architecture.md) — complete technical architecture and guidance.
+2. [Relation Planning](internals/relation-planning.md) — sharding, grouping, coverage checks.
+3. [Decision Layer](internals/decision-layer.md) — merging, weight sharing, KV unions, scheduling, contracts.
+4. [NPU Backend](internals/npu-backend.md) — ACLNN/GE lowering, caches, performance protocol.
+5. [Roadmap](reference/roadmap.md) — next relation-centric Host development plan.
