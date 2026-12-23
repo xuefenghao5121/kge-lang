@@ -261,3 +261,19 @@ CPU-only forward 不是用户场景，仅用于同权重/同输入数值正确�
 | OpenFold TriangleMultiplicationOutgoing (NPU) | 0.645ms | **0.543ms** | **0.631ms** | 0.0，validation ok |
 
 说明：CPU reference 仅做数值 oracle；后续 KGE Host 编排性能必须对比真实 CPU+NPU 用户路径（Host submit + E2E），不能把 CPU-only 或 device-only step 当作端到端基线。
+
+
+## 30. NeuralOperator GNO 关系计划原型（真实 CPU+NPU 对比）
+
+新增 `scripts/bench_ai4s_gno_kge.py`：在真实 `GNOBlock` 上构建 KGE 关系计划原型：
+- Host 预计算邻居关系（neighbors_index/row_splits），按 query 分 group，绑定共享 channel_mlp 权重；
+- steady-state 复用关系计划（跳过每轮 neighbor_search），调用同一 neuralop integral kernel；
+- baseline 为真实 GNOBlock 完整 CPU+NPU 用户路径（每轮重新 neighbor search）。
+
+真机 NPU（256 points/128 queries/ch3/hidden32，FP32，CPU 输入→H2D→forward→sync→D2H）：
+- baseline host/e2e：**40.238 / 40.320ms**；
+- KGE plan host/e2e：**37.994 / 38.072ms**；
+- host/e2e 加速约 **1.06×**；`reference_max_abs_err=0.0`，validation ok；
+- CPU 同配置：10.305→7.862ms，约 1.31×。
+
+结论：静态几何/邻居拓扑下，关系计划缓存带来真实 Host 收益，但当前原型仍复用 Python neuralop integral kernel，且 neighbor search 只占部分开销；后续需接入 KGE C++/ACLNN 关系执行以放大 gather/MLP/reduce 的 Host 编排收益。

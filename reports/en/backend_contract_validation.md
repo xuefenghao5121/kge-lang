@@ -423,3 +423,19 @@ CPU-only forward is not a user scenario; it is only a same-weight/same-input num
 | OpenFold TriangleMultiplicationOutgoing (NPU) | 0.645ms | **0.543ms** | **0.631ms** | 0.0, validation ok |
 
 CPU reference is for numerical validation only; future KGE Host orchestration performance must be compared on the real CPU+NPU user path (Host submit + E2E), never CPU-only or device-only step as end-to-end baseline.
+
+
+## 30. NeuralOperator GNO relation-plan prototype (real CPU+NPU comparison)
+
+Added `scripts/bench_ai4s_gno_kge.py`: KGE relation-plan prototype on real `GNOBlock`:
+- Host precomputes neighbor relation (neighbors_index/row_splits), groups queries, binds shared channel_mlp weights;
+- steady-state reuses relation plan (skips per-iteration neighbor_search) and invokes the same neuralop integral kernel;
+- baseline is real GNOBlock full CPU+NPU user path (re-runs neighbor search each iteration).
+
+Real NPU (256 points/128 queries/ch3/hidden32, FP32, CPU input->H2D->forward->sync->D2H):
+- baseline host/e2e: **40.238 / 40.320 ms**;
+- KGE plan host/e2e: **37.994 / 38.072 ms**;
+- host/e2e speedup ~**1.06x**; `reference_max_abs_err=0.0`, validation ok;
+- CPU same config: 10.305->7.862 ms, ~1.31x.
+
+Conclusion: with static geometry/neighbor topology, relation-plan caching yields real Host gains, but the prototype still reuses Python neuralop integral kernels and neighbor search is only part of the cost; next step is a KGE C++/ACLNN relation execution path to amplify gather/MLP/reduce Host orchestration gains.
