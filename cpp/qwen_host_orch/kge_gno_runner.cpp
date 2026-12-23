@@ -119,7 +119,9 @@ int main(int argc, char** argv) {
     aclTensorList* l1 = aclCreateTensorList(l1_ts, 2);
     aclTensorList* l2 = aclCreateTensorList(l2_ts, 2);
     std::vector<float> y(size_t(w.B)*w.Q*w.C,0.0f);
+    double last_dev_ms=0, last_d2h_ms=0, last_reduce_ms=0;
     auto run=[&](){
+      i64 ts0=ns();
       std::vector<void*> wsb;
       matmul_async(st,tx0,tw0,t01,wsb); silu_async(st,t01,t1,wsb);
       cat_async(st,l1,tx1,wsb);
@@ -127,13 +129,17 @@ int main(int argc, char** argv) {
       cat_async(st,l2,tx2,wsb);
       matmul_async(st,tx2,tw2,tout,wsb);
       chk(aclrtSynchronizeStream(st),"sync");
+      i64 ts1=ns();
       chk(aclrtMemcpy(hc.data(),hc.size()*4,dout,hc.size()*4,ACL_MEMCPY_DEVICE_TO_HOST),"d2h3");
+      i64 ts2=ns();
       for (void* p : wsb) aclrtFree(p);
       std::fill(y.begin(),y.end(),0.0f);
       for(int b=0;b<w.B;++b) for(int e=0;e<w.E;++e){
         int r=b*w.E+e; int q=edge_q[e];
         for(int c=0;c<w.C;++c) y[(size_t(b)*w.Q+q)*w.C+c]+=hc[size_t(r)*w.C+c]*infe[size_t(r)*w.C+c];
       }
+      i64 ts3=ns();
+      last_dev_ms=double(ts1-ts0)/1e6; last_d2h_ms=double(ts2-ts1)/1e6; last_reduce_ms=double(ts3-ts2)/1e6;
     };
     auto cold_prep=[&](){
       for (int b=0;b<w.B;++b) for (int e=0;e<w.E;++e) {
@@ -155,6 +161,9 @@ int main(int argc, char** argv) {
               <<",\"cold_e2e_ms\":"<<double(cold)/1e6/iters
               <<",\"e2e_ms_per_iter\":"<<double(cold)/1e6/iters
               <<",\"host_ms_per_iter\":"<<double(cold)/1e6/iters
+              <<",\"device_ms\":"<<last_dev_ms
+              <<",\"d2h_ms\":"<<last_d2h_ms
+              <<",\"reduce_ms\":"<<last_reduce_ms
               <<",\"iters\":"<<iters<<"}\n";
   } catch (std::exception& e) { std::cerr << "ERROR: " << e.what() << "\n"; return 1; }
   return 0;

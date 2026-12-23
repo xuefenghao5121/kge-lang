@@ -538,3 +538,26 @@ CPU-only forward 不是用户场景，仅用于同权重/同输入数值正确�
 | 512/256 hidden32 | 1.408 / 1.296ms | **0.677 / 0.438ms** | **2.1×** | **3.0×** | max_err=0.0，ok |
 
 结论：在对齐 Cold（含输入 H2D/pack）与 Steady（输入常驻、仅输出 D2H）口径后，KGE C++/ACLNN relation path 仍显著快于强 vectorized PyTorch baseline，且数值严格一致；下一步继续下沉 Host segment sum 并扩大规模和动态 topology 验证。
+
+
+## 收尾补充：动态 topology、规模与组件分解（真机 NPU，FP32）
+
+### 动态 topology（每 snapshot 重新计算邻居关系计划）
+`scripts/bench_ai4s_gno_dynamic.py`，128/64 hidden16：
+- 2 snapshots：`avg_plan_ms=2.788ms`（snapshot1 0.866ms），KGE cold/steady ≈0.951/0.948ms，`avg_kge_total_cold=3.739ms`；baseline vectorized E2E≈1.015ms；
+- validation max_err=7.15e-7，ok；
+- 结论：动态拓扑下 Host 邻居关系计划重算成本占主导，KGE 总账慢于强 baseline；静态复用场景的收益不能外推到动态拓扑，后续需增量关系计划更新。
+
+### 规模扩展（1024/512 hidden32）
+| 路径 | cold | steady | validation |
+|---|---:|---:|---|
+| vectorized baseline | 6.127ms | 4.937ms | ok |
+| KGE C++ | 8.812ms | **4.814ms** | max_err=0.0，ok |
+
+- 稳态 KGE 略快（约1.03×），冷启动因 Host pack/H2D 更慢；规模增大后 Host 冷启动数据准备仍需优化。
+
+### 组件分解（128/64，单次 KGE run）
+- `device_ms≈0.90ms`（ACLNN MLP/Cat/Silu）；
+- `d2h_ms≈0.015ms`；
+- `reduce_ms≈0.010ms`（Host segment sum 仅约1%）；
+- 结论：Host segment sum 不是瓶颈，当前主要成本是设备算子执行；动态场景额外成本是 Host 关系计划重算。

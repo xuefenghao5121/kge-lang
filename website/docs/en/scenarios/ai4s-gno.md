@@ -58,3 +58,26 @@ python3 scripts/bench_ai4s_gno_cpp.py \
   --points 512 --queries 256 --channels 3 --hidden 32 \
   --warmup 1 --iters 3 --out-json /tmp/gno.json
 ```
+
+
+## Closure addendum: dynamic topology, scale and component breakdown (real NPU, FP32)
+
+### Dynamic topology (recompute neighbor relation plan per snapshot)
+`scripts/bench_ai4s_gno_dynamic.py`, 128/64 hidden16:
+- 2 snapshots: `avg_plan_ms=2.788ms` (snapshot1 0.866ms), KGE cold/steady ~0.951/0.948ms, `avg_kge_total_cold=3.739ms`; baseline vectorized E2E ~1.015ms;
+- validation max_err=7.15e-7, ok;
+- conclusion: with dynamic topology Host neighbor-plan recompute dominates; KGE total is slower than strong baseline here, so static-reuse gains cannot be extrapolated to dynamic topology; incremental relation-plan update is the next step.
+
+### Scale-up (1024/512 hidden32)
+| Path | cold | steady | validation |
+|---|---:|---:|---|
+| vectorized baseline | 6.127ms | 4.937ms | ok |
+| KGE C++ | 8.812ms | **4.814ms** | max_err=0.0, ok |
+
+- steady KGE is slightly faster (~1.03x), cold is slower due to Host pack/H2D; Host cold data preparation needs optimization at larger scale.
+
+### Component breakdown (128/64, single KGE run)
+- `device_ms~0.90ms` (ACLNN MLP/Cat/Silu);
+- `d2h_ms~0.015ms`;
+- `reduce_ms~0.010ms` (Host segment sum only ~1%);
+- conclusion: Host segment sum is not the bottleneck; device op execution dominates, and dynamic-scenario extra cost is Host relation-plan recomputation.
