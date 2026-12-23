@@ -785,3 +785,24 @@ Added `scripts/bench_ai4s_openfold_multi_aclnn.py`, executing six proteins `[59,
 - all three strategies pass real C++/ACLNN batch+mask execution and validation;
 - padded_batch is fastest on this workload/device (launch consolidation outweighs padding waste);
 - note: E2E is sum of per-group steady execution inside C++ runners; full AF2 pipeline remains bounded by database/JAX constraints.
+
+
+## 49. Corrected OpenFold table format: baseline / KGE+ACLNN / KGE+GE
+
+The previous section only listed KGE C++/ACLNN strategies and did not match our standard baseline vs KGE+ACLNN vs KGE+GE comparison format. Corrected below (OpenFold GE backend not integrated, KGE+GE explicitly untested):
+
+| Module | Strategy | OpenFold PyTorch/torch_npu baseline (CPU+NPU) | KGE+ACLNN C++ batch runner | KGE+GE | validation | KGE+ACLNN vs baseline |
+|---|---|---:|---:|---:|---|---:|
+| PairTransition | individual | 2.105ms | 5.772ms | not integrated/untested | 1e-8, ok | 0.36x |
+| PairTransition | grouped_by_length | 2.957ms | 4.689ms | not integrated/untested | 1e-8, ok | 0.63x |
+| PairTransition | padded_batch | 3.155ms | **1.017ms** | not integrated/untested | 1e-8, ok | **3.10x** |
+| TriangleMultiplicationOutgoing | individual | 4.087ms | 16.181ms | not integrated/untested | 1e-8, ok | 0.25x |
+| TriangleMultiplicationOutgoing | grouped_by_length | 2.650ms | 8.677ms | not integrated/untested | 1e-8, ok | 0.31x |
+| TriangleMultiplicationOutgoing | padded_batch | 1.290ms | 5.524ms | not integrated/untested | 1e-8, ok | 0.23x |
+
+Notes:
+- baseline is real OpenFold PyTorch/torch_npu module fixture multi-protein CPU+NPU time;
+- KGE+ACLNN is current C++ ACLNN batch+mask runner sum of per-group steady E2E;
+- measurement boundaries still differ (Python baseline call vs C++ per-group steady); current table is debug/validation-stage data and must not overstate gains;
+- PairTransition padded_batch shows clear KGE C++ gain, but Triangle C++ handler composition is slower (multi-op/permute/sync overhead); needs further op composition/schedule optimization or stronger baseline comparison;
+- OpenFold GE backend not integrated; KGE+GE marked untested; full AF2 pipeline remains boundary.

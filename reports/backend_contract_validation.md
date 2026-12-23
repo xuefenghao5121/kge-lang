@@ -770,3 +770,24 @@ CPU-only forward 不是用户场景，仅用于同权重/同输入数值正确�
 - 三种策略均通过真实 C++/ACLNN batch+mask 执行与 validation；
 - padded_batch 在当前负载/设备下最快（launch 合并收益大于 padding waste）；
 - 说明：E2E 是各 group 在 C++ runner 内 steady 执行时间之和；完整 AF2 pipeline 仍受数据库/JAX 边界限制。
+
+
+## 49. 纠正 OpenFold 场景表格式：baseline / KGE+ACLNN / KGE+GE
+
+上一节仅列了 KGE C++/ACLNN 三个策略，不符合我们统一的 **baseline vs KGE+ACLNN vs KGE+GE** 对比格式，已纠正如下（OpenFold GE backend 尚未接入，KGE+GE 明确标记未测）：
+
+| 模块 | 策略 | OpenFold PyTorch/torch_npu baseline（CPU+NPU） | KGE+ACLNN C++ batch runner | KGE+GE | validation | KGE+ACLNN vs baseline |
+|---|---|---:|---:|---:|---|---:|
+| PairTransition | individual | 2.105ms | 5.772ms | 未接入/未测 | 1e-8，ok | 0.36× |
+| PairTransition | grouped_by_length | 2.957ms | 4.689ms | 未接入/未测 | 1e-8，ok | 0.63× |
+| PairTransition | padded_batch | 3.155ms | **1.017ms** | 未接入/未测 | 1e-8，ok | **3.10×** |
+| TriangleMultiplicationOutgoing | individual | 4.087ms | 16.181ms | 未接入/未测 | 1e-8，ok | 0.25× |
+| TriangleMultiplicationOutgoing | grouped_by_length | 2.650ms | 8.677ms | 未接入/未测 | 1e-8，ok | 0.31× |
+| TriangleMultiplicationOutgoing | padded_batch | 1.290ms | 5.524ms | 未接入/未测 | 1e-8，ok | 0.23× |
+
+说明：
+- baseline 为真实 OpenFold PyTorch/torch_npu 模块在 fixture 多蛋白上的 CPU+NPU 执行时间；
+- KGE+ACLNN 为当前 C++ ACLNN batch+mask runner 的各 group steady E2E 之和；
+- 两者测量边界仍有差异（baseline Python 调用 vs C++ per-group steady），当前表为调试/验证阶段数据，不能夸大收益；
+- 结果说明：PairTransition padded_batch 下 KGE C++ 收益明显，但 Triangle 当前 C++ ACLNN handler 组合更慢（多算子/permute/同步开销），需要继续优化算子组合/schedule 或回退到更强 baseline 对比；
+- OpenFold GE 后端尚未接入，KGE+GE 明确标为未测；完整 AF2 pipeline 仍为边界。
