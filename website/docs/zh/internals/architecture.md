@@ -292,3 +292,12 @@ CPU-only forward 不是用户场景，仅用于同权重/同输入数值正确�
 - 关系计划冷启动 `plan_ms=3.700ms`（含 Host neighbor search/plan），冷启动总账约 **3.95ms**（仍约 5.1×）；
 - 输出校验：`reference_max_abs_err=7.15e-7`，`validation_ok=1`，双方 output finite；
 - 边界：当前 prototype 在 Host 做边特征 pack/segment sum，hidden 层有 Host roundtrip，尚未把全部 gather/reduce 下沉 ACLNN；小规模 edges=1276，relation groups=1，后续需扩大规模并做全 ACLNN gather/reduce 与多 group 调度。
+
+
+### 31.1 GNO KGE C++/ACLNN 规模扩展验证
+
+扩大到 512 points / 256 queries / ch3 / hidden32 / FP32，edges=21141：
+- 真实 GNOBlock NPU baseline：host **72.712ms**，e2e **72.797ms**；
+- KGE C++/ACLNN relation path：host/e2e **10.200ms**（约 **7.1×**）；
+- relation plan `plan_ms=5.764ms`，冷启动总账约 **15.96ms**（约 **4.6×**）；
+- validation ok，max_err 低于容差；规模扩大后 Host 边特征 pack/segment sum 成为新瓶颈，进一步说明后续需把 gather/reduce 下沉 ACLNN。

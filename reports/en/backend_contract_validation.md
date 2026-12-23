@@ -454,3 +454,12 @@ Real NPU (128 points/64 queries/ch3/hidden16, FP32, edges=1276):
 - relation plan cold start `plan_ms=3.700ms` (Host neighbor search/plan), cold total ~**3.95ms** (~5.1x);
 - validation: `reference_max_abs_err=7.15e-7`, `validation_ok=1`, both outputs finite;
 - boundary: prototype does edge-feature pack/segment-sum on Host and has hidden-layer Host roundtrips; not all gather/reduce are lowered to ACLNN yet; small edges=1276, relation groups=1; next scale up and implement full ACLNN gather/reduce and multi-group scheduling.
+
+
+### 31.1 GNO KGE C++/ACLNN scale-up validation
+
+Scaled to 512 points / 256 queries / ch3 / hidden32 / FP32, edges=21141:
+- real GNOBlock NPU baseline: host **72.712ms**, e2e **72.797ms**;
+- KGE C++/ACLNN relation path: host/e2e **10.200ms** (~**7.1x**);
+- relation plan `plan_ms=5.764ms`, cold total ~**15.96ms** (~**4.6x**);
+- validation ok, max_err within tolerance; at larger scale Host edge-feature pack/segment-sum becomes the new bottleneck, confirming gather/reduce should move to ACLNN next.
