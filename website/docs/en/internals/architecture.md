@@ -528,3 +528,12 @@ Real-NPU recheck:
 Added `cpp/kge/core/progressive_handler_registry.hpp` and `test_handler_registry.cpp`: backends register handler groups once by `op+role` / `op` / `op:*`, `install()` into `PrimitiveInterpreter`, and `missing_for(ScenarioPlan)` performs capability checks before execution; unit test verifies 7 GNO primitives install/execute and missing handlers are reported. ACLNN/GE/OpenFold/GNO/MoE should share this registry instead of duplicating hand-written key strings.
 
 OpenFold PairTransition/Triangle now use shared `HandlerRegistry` (`op:role` keys, `missing_for` capability check, `install()` into `PrimitiveInterpreter`). GNO/MoE/KV/Beam still have legacy hand-written ACLNN runners and are not yet migrated to the shared registry; migrate them next so runners only load ScenarioPlan/weights/IO.
+
+## Shared ACLNN backend directory established
+
+Added `cpp/kge/backends/aclnn/`:
+- `aclnn_primitive_backend.hpp`: shared tensor/workspace/stream and ACLNN primitives (MatMul/Cat/Relu/Sigmoid/Mul/Permute/LayerNorm/Linear);
+- `aclnn_handler_registry.hpp`: exports `HandlerRegistry` / `PrimitiveInterpreter` / `Handler`; backends register by `op:role`;
+- OpenFold PairTransition/Triangle runner now includes this shared backend and no longer duplicates ACLNN tensor/op plumbing.
+
+Next migrate GNO/MoE/KV/Beam ACLNN op logic into this shared registry so runners only load ScenarioPlan/weights/IO.

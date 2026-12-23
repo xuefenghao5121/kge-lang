@@ -537,3 +537,12 @@ KV/Beam runner 仍输出 progressive plan 校验字段，但 GE KV/Beam adapter 
 新增 `cpp/kge/core/progressive_handler_registry.hpp` 与 `test_handler_registry.cpp`：后端可按 `op+role` / `op` / `op:*` 一次性注册 handler 组，`install()` 到 `PrimitiveInterpreter`，`missing_for(ScenarioPlan)` 在执行前做 capability 检查；单测验证 7 个 GNO primitives 全部可安装执行、缺失 handler 全部可报告。后续 ACLNN/GE/OpenFold/GNO/MoE 共用同一 registry，而不是各自手写 key 字符串。
 
 OpenFold PairTransition/Triangle 已改为使用共享 `HandlerRegistry`（按 `op:role` 返回 key 注册、`missing_for` capability 检查、`install()` 到 `PrimitiveInterpreter`）。GNO/MoE/KV/Beam 仍存在 legacy 手写 ACLNN runner，尚未完成迁移到共享 registry；后续应逐个迁移，runner 只保留 ScenarioPlan/weights/输入输出加载。
+
+## 共享 ACLNN backend 目录建立
+
+新增 `cpp/kge/backends/aclnn/`：
+- `aclnn_primitive_backend.hpp`：共享 tensor/workspace/stream 与 ACLNN 原语（MatMul/Cat/Relu/Sigmoid/Mul/Permute/LayerNorm/Linear）；
+- `aclnn_handler_registry.hpp`：统一导出 `HandlerRegistry` / `PrimitiveInterpreter` / `Handler`，后端按 `op:role` 注册；
+- OpenFold PairTransition/Triangle runner 已改为包含该共享 backend，不再重复包含/定义 ACLNN tensor/op plumbing。
+
+后续 GNO/MoE/KV/Beam 迁移时将把其 ACLNN op logic 注册进该共享 registry，runner 仅保留 ScenarioPlan/weights/IO 加载。
