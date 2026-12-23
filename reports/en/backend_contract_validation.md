@@ -598,3 +598,22 @@ Conclusion: after aligning Cold (input H2D/pack included) and Steady (inputs res
 
 * 1M multi-tower 512-row tolerance boundary remains (FP32 output vs BF16 reference), also present in baseline.
 Note: this run's absolute baselines are higher than earlier records (short MoE baseline 5.0ms vs 2.56ms), indicating NPU/runtime variance; relative results, validation, and progressive-plan verification are valid. Earlier tables remain historical; formal report should be re-measured after stable cold start.
+
+
+## 39. Performance regression investigation: commit-level bisect
+
+Recompiled historical commits for FP32 short MoE and ran back-to-back A/B on the same NPU (same workload, prepared, iters=5):
+
+| commit | launch_ms | sync_wait_ms | d2h_ms | e2e_ms_per_iter |
+|---|---:|---:|---:|---:|
+| fac73f1 (FP32 prepared optimization) | 0.135 | 3.463 | 0.971 | 4.860 |
+| 45e4ed2 (dual-protocol baseline) | 0.145 | 3.591 | 0.972 | 5.029 |
+| 61fc8b0 (before rewrite/fusion) | 0.134 | 3.462 | 0.982 | 4.932 |
+| 1141d5d (cost model) | 0.142 | 3.533 | 0.920 | 4.886 |
+| eac2b26 (migration done / before progressive) | 0.129 | 3.535 | 0.958 | 4.917 |
+
+Conclusions:
+- **All historical commits reproduce ~3.5ms sync_wait and ~4.9ms e2e on the current runtime**; Host launch/d2h is unchanged; progressive refactor and rewrite/fusion are not the cause;
+- the unmodified PyTorch eager baseline also moved from historical 2.563ms to ~5.0ms, confirming the C++ refactor is not the root cause;
+- however `test/simple_add` custom vector kernel is 40.115us (matches documented 40.1us), so basic vector path is stable; the slowdown concentrates in **ACLNN/PyTorch FP32 MatMul (Cube/AICore) execution path**;
+- current full-suite numbers are provisional and not used as final "no regression" evidence; next inspect ACLNN/MatMul device clock/frequency or runtime state and re-measure a stable final table.

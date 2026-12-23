@@ -583,3 +583,22 @@ CPU-only forward 不是用户场景，仅用于同权重/同输入数值正确�
 
 * 多塔 1M 的 512 行仍为 FP32-vs-BF16 reference 容差边界；baseline 同样存在。
 说明：本轮基线整体耗时高于此前记录（如短 MoE baseline 5.0ms vs 2.56ms），属于 NPU/运行时状态波动；同轮相对结果、validation 和 progressive plan 校验均有效。此前性能表仍作为历史口径保留，正式报告需在稳定环境冷启动后复测。
+
+
+## 39. 性能回退疑点排查：commit 级 bisect 结果
+
+对 FP32 短 MoE 使用历史 commit 逐个重编译并在同一 NPU 连续 A/B（同 workload、prepared、iters=5）：
+
+| commit | launch_ms | sync_wait_ms | d2h_ms | e2e_ms_per_iter |
+|---|---:|---:|---:|---:|
+| fac73f1（FP32 prepared 优化版） | 0.135 | 3.463 | 0.971 | 4.860 |
+| 45e4ed2（双口径协议版） | 0.145 | 3.591 | 0.972 | 5.029 |
+| 61fc8b0（rewrite/fusion 接入前） | 0.134 | 3.462 | 0.982 | 4.932 |
+| 1141d5d（cost model 版） | 0.142 | 3.533 | 0.920 | 4.886 |
+| eac2b26（目录迁移完成/渐进式接入前） | 0.129 | 3.535 | 0.958 | 4.917 |
+
+结论：
+- **所有历史 commit 在当前运行时都复现 3.5ms 左右 sync_wait 和 4.9ms e2e**；Host launch/d2h 不变；渐进式重构和 rewrite/fusion 不是本次变慢的原因；
+- 同时，**未修改的 PyTorch eager baseline 也从历史 2.563ms 变为约 5.0ms**，进一步说明 C++ 重构不是根因；
+- 但 `test/simple_add` custom vector kernel 当前 40.115us（与历史文档 40.1us 一致），说明基础 NPU 频繁 vector 路径未变慢；变慢集中在 **ACLNN/PyTorch FP32 MatMul（Cube/AICore）相关执行路径**；
+- 当前全量性能表标记为 provisional，不用于最终“重构无回退”结论；下一步需要定位 ACLNN/MatMul device 侧时钟/频率或运行时状态并重新测稳定终表。
