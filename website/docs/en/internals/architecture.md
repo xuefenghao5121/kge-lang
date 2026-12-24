@@ -548,3 +548,11 @@ Added `cpp/adapters/ai4s/openfold_handlers.hpp`: `bind_openfold_pair_handlers` /
 - `OpenFoldModuleContext` / handlers support `[B,N,N,C]`, batch-aware Triangle permute dims, and batched combine MatMul `[B*Ch,N,N]`;
 - PairTransition/Triangle handlers apply mask (Pair output mask-mul; Triangle sigmoid gate mask-mul), enabling padded/multi-protein batch semantics;
 - real-NPU B=1 recheck: Pair E2E~0.969ms, max_err=1.49e-8; Triangle E2E~2.059ms, max_err=7.45e-9, validation ok, interpreter_ok=1.
+
+
+## Evaluation principle: same-backend proves gains, cross-backend proves coverage
+
+- **Same-backend comparison (gain validation)**: `PyTorch/torch_npu baseline vs KGE-LANG + PyTorch/torch_npu`, `ACLNN baseline vs KGE-LANG + ACLNN`, `GE baseline vs KGE-LANG + GE` (plus MoE/KV/Beam ACLNN baseline vs KGE+ACLNN and GE baseline vs KGE+GE). Only same-backend, same-precision, same-protocol deltas validate Host gains of the progressive relation-centric orchestration framework.
+- **Cross-backend comparison (scenario coverage)**: the same scenario can execute on ACLNN and GE with the same ScenarioPlan/validation, demonstrating scenario coverage and backend substitutability; cross-backend performance differences must not be attributed directly to relation orchestration gains and must note implementation/precision/boundary differences.
+
+All future scenario tables are split into two: same-backend gain table and cross-backend scenario coverage/backend matrix.

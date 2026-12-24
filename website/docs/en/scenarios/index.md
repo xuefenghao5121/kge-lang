@@ -120,3 +120,11 @@ Note: `grouped_by_length_prototype` remains an ablation, not a formal KGE plan; 
 - NeuralOperator FNO NPU: real `torch.fft.fftshift` operator boundary failure;
 - OpenFold full AF2 pipeline: database/JAX/weight dependency boundary; only real module/fixture benchmarks;
 - OpenFold formal KGE primitive ScenarioPlan execution: not integrated yet; no fabricated grouped KGE gains.
+
+
+## Evaluation principle: same-backend proves gains, cross-backend proves coverage
+
+- **Same-backend comparison (gain validation)**: `PyTorch/torch_npu baseline vs KGE-LANG + PyTorch/torch_npu`, `ACLNN baseline vs KGE-LANG + ACLNN`, `GE baseline vs KGE-LANG + GE` (plus MoE/KV/Beam ACLNN baseline vs KGE+ACLNN and GE baseline vs KGE+GE). Only same-backend, same-precision, same-protocol deltas validate Host gains of the progressive relation-centric orchestration framework.
+- **Cross-backend comparison (scenario coverage)**: the same scenario can execute on ACLNN and GE with the same ScenarioPlan/validation, demonstrating scenario coverage and backend substitutability; cross-backend performance differences must not be attributed directly to relation orchestration gains and must note implementation/precision/boundary differences.
+
+All future scenario tables are split into two: same-backend gain table and cross-backend scenario coverage/backend matrix.

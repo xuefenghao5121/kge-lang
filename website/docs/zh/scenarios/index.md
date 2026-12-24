@@ -120,3 +120,11 @@ description: "按真实场景归档 KGE-LANG 的严格实验结果、强基线�
 - NeuralOperator FNO NPU：真实记录 `torch.fft.fftshift` 算子边界失败；
 - OpenFold 完整 AF2 pipeline：数据库/JAX/权重依赖边界，当前只做真实模块/fixture；
 - OpenFold 正式 KGE primitive ScenarioPlan 执行接入：尚未完成，不伪造 grouped KGE 收益。
+
+
+## 评测原则：同后端验收益，跨后端验覆盖
+
+- **同后端对比（收益验证）**：`PyTorch/torch_npu baseline vs KGE-LANG + PyTorch/torch_npu`、`ACLNN baseline vs KGE-LANG + ACLNN`、`GE baseline vs KGE-LANG + GE`（以及 MoE/KV/Beam 的 ACLNN baseline vs KGE+ACLNN、GE baseline vs KGE+GE）。只有同一后端下、同精度/同口径的差值才用于验证渐进式关系中心编排框架的 Host 收益。
+- **跨后端对比（场景覆盖）**：同一场景能在 ACLNN 与 GE 上执行、对同一 ScenarioPlan/validation 通过，说明场景覆盖范围与后端可替换性；不同后端性能不直接归因于关系编排框架，需注明实现差异、精度和边界。
+
+后续所有场景表分成两张：同后端收益表和跨后端起场景覆盖/后端矩阵，避免把后端性能差异误读为 KGE 框架收益。

@@ -557,3 +557,11 @@ OpenFold PairTransition/Triangle 已改为使用共享 `HandlerRegistry`（按 `
 - `OpenFoldModuleContext` / handlers 支持 `[B,N,N,C]`、Triangle permute dims 带 batch、batched combine MatMul `[B*Ch,N,N]`；
 - PairTransition/Triangle handler 应用 mask（Pair 输出 mask-mul；Triangle sigmoid gate 后 mask-mul），支持 padded/多蛋白 batch 语义；
 - 真机 B=1 复测：Pair E2E≈0.969ms、max_err=1.49e-8；Triangle E2E≈2.059ms、max_err=7.45e-9，validation ok、interpreter_ok=1。
+
+
+## 评测原则：同后端验收益，跨后端验覆盖
+
+- **同后端对比（收益验证）**：`PyTorch/torch_npu baseline vs KGE-LANG + PyTorch/torch_npu`、`ACLNN baseline vs KGE-LANG + ACLNN`、`GE baseline vs KGE-LANG + GE`（以及 MoE/KV/Beam 的 ACLNN baseline vs KGE+ACLNN、GE baseline vs KGE+GE）。只有同一后端下、同精度/同口径的差值才用于验证渐进式关系中心编排框架的 Host 收益。
+- **跨后端对比（场景覆盖）**：同一场景能在 ACLNN 与 GE 上执行、对同一 ScenarioPlan/validation 通过，说明场景覆盖范围与后端可替换性；不同后端性能不直接归因于关系编排框架，需注明实现差异、精度和边界。
+
+后续所有场景表分成两张：同后端收益表和跨后端起场景覆盖/后端矩阵，避免把后端性能差异误读为 KGE 框架收益。
