@@ -833,3 +833,21 @@ Notes:
 - backend implementation differences remain (mature PyTorch/torch_npu stack vs C++/ACLNN prototype), so performance conclusions must compare within the same backend: KGE-LANG+PyTorch vs PyTorch baseline, and KGE-LANG+ACLNN vs ACLNN baseline; cross-backend is reference only;
 - currently KGE+PyTorch padded_batch is best for Triangle (1.290ms vs 4.087ms); KGE+ACLNN padded_batch is best for Pair (1.017ms vs 5.772ms);
 - KGE+GE not integrated, explicitly untested.
+
+
+## 51. Same-backend gains vs cross-backend coverage: OpenFold multi-protein current recheck
+
+Same-run results (FP32, CPU+NPU, all validations pass):
+| Module | Strategy | PyTorch/torch_npu baseline (no KGE) | KGE-LANG+PyTorch/torch_npu | same-backend PyTorch gain | ACLNN baseline (no KGE) | KGE-LANG+ACLNN | same-backend ACLNN gain |
+|---|---|---:|---:|---:|---:|---:|---:|
+| PairTransition | individual | 2.116ms | 2.116ms | 1.00x | 3.797ms | 3.797ms | 1.00x |
+| PairTransition | grouped_by_length | 2.116ms | 1.609ms | 1.32x | 3.797ms | 4.062ms | 0.93x |
+| PairTransition | padded_batch | 2.116ms | **0.873ms** | **2.42x** | 3.797ms | **0.711ms** | **5.34x** |
+| TriangleMultiplicationOutgoing | individual | 4.326ms | 4.326ms | 1.00x | 9.950ms | 9.950ms | 1.00x |
+| TriangleMultiplicationOutgoing | grouped_by_length | 4.326ms | 2.759ms | 1.57x | 9.950ms | 7.016ms | 1.42x |
+| TriangleMultiplicationOutgoing | padded_batch | 4.326ms | **1.326ms** | **3.26x** | 9.950ms | **4.815ms** | **2.07x** |
+
+Cross-backend coverage:
+- ACLNN covered for PairTransition/Triangle (formal template/ScenarioPlan/interpreter/ACLNN handlers, validation max_err<=1e-8);
+- GE not integrated for OpenFold pair/triangle, coverage matrix marked uncovered;
+- PyTorch vs ACLNN differences are execution-implementation/cross-backend coverage reference, not framework gain claims.

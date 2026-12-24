@@ -199,3 +199,21 @@ description: "真实 OpenFold Evoformer 模块在 Ascend NPU 上的 forward 实�
 - 后端实现差异仍然存在（PyTorch/torch_npu 成熟栈 vs C++/ACLNN prototype），所以性能结论必须按同后端列比较：KGE-LANG+PyTorch vs PyTorch baseline，以及 KGE-LANG+ACLNN vs ACLNN baseline；跨后端只作为参考；
 - 当前 KGE+PyTorch padded_batch 对 Triangle 最优（1.290ms vs 4.087ms）；KGE+ACLNN padded_batch 对 Pair 最优（1.017ms vs 5.772ms）；
 - KGE+GE 尚未接入，明确未测。
+
+
+## 51. 同后端收益 vs 跨后端覆盖：OpenFold 多蛋白当前运行复测
+
+同轮运行（FP32，CPU+NPU，validation 全部通过）：
+| 模块 | 策略 | PyTorch/torch_npu baseline（无 KGE） | KGE-LANG+PyTorch/torch_npu | 同后端 PyTorch 收益 | ACLNN baseline（无 KGE） | KGE-LANG+ACLNN | 同后端 ACLNN 收益 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| PairTransition | individual | 2.116ms | 2.116ms | 1.00× | 3.797ms | 3.797ms | 1.00× |
+| PairTransition | grouped_by_length | 2.116ms | 1.609ms | 1.32× | 3.797ms | 4.062ms | 0.93× |
+| PairTransition | padded_batch | 2.116ms | **0.873ms** | **2.42×** | 3.797ms | **0.711ms** | **5.34×** |
+| TriangleMultiplicationOutgoing | individual | 4.326ms | 4.326ms | 1.00× | 9.950ms | 9.950ms | 1.00× |
+| TriangleMultiplicationOutgoing | grouped_by_length | 4.326ms | 2.759ms | 1.57× | 9.950ms | 7.016ms | 1.42× |
+| TriangleMultiplicationOutgoing | padded_batch | 4.326ms | **1.326ms** | **3.26×** | 9.950ms | **4.815ms** | **2.07×** |
+
+跨后端覆盖：
+- ACLNN 已覆盖 PairTransition/Triangle（formal template/ScenarioPlan/interpreter/ACLNN handlers，validation max_err≤1e-8）；
+- GE 尚未接入 OpenFold pair/triangle，覆盖矩阵标记未覆盖；
+- PyTorch 与 ACLNN 之间性能差异不作框架收益结论，仅作后端执行实现差异/场景覆盖参考。
