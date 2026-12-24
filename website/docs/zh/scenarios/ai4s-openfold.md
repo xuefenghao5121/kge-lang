@@ -227,3 +227,10 @@ description: "真实 OpenFold Evoformer 模块在 Ascend NPU 上的 forward 实�
   - KGE+GE grouped_by_length：2.319ms；
   - KGE+GE padded_batch：**0.944ms**。
 - TriangleMultiplicationOutgoing GE：当前 GE 图执行失败（RunGraphWithStreamAsync error 1343225857，疑似 batched MatMul/3D reshape/permute GE 边界），未产出可信数据，不伪造；需继续定位 GE 算子/图边界后再补 KGE+GE vs GE baseline。
+
+## OpenFold GE Triangle 修复与结果
+
+TriangleMultiplicationOutgoing GE 图失败原因定位为 batched MatMul 使用 `MatMulV2` 处理 3D `[B*Ch,N,N]` 图；改为 `es_nn.BatchMatMulV2` 后 GE 真机执行通过。多蛋白 `[59,59,48,48,32,32]`（FP32，validation max_err≈1e-6 ok）：
+- GE baseline（individual，无 KGE 分组）：2.562ms；
+- KGE+GE grouped_by_length：1.860ms；
+- KGE+GE padded_batch：**1.099ms**。

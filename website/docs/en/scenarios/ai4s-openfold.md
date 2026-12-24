@@ -234,3 +234,10 @@ Cross-backend coverage:
   - KGE+GE grouped_by_length: 2.319ms;
   - KGE+GE padded_batch: **0.944ms**.
 - TriangleMultiplicationOutgoing GE: current GE graph execution fails (RunGraphWithStreamAsync error 1343225857, likely batched MatMul/3D reshape/permute GE boundary); no trustworthy data reported, not fabricated; need locate GE op/graph boundary before completing KGE+GE vs GE baseline.
+
+## OpenFold GE Triangle fix and results
+
+TriangleMultiplicationOutgoing GE failure was located to using `MatMulV2` for 3D `[B*Ch,N,N]` batched combine; switching to `es_nn.BatchMatMulV2` makes GE execution pass. Multi-protein `[59,59,48,48,32,32]` (FP32, validation max_err~1e-6 ok):
+- GE baseline (individual, no KGE grouping): 2.562ms;
+- KGE+GE grouped_by_length: 1.860ms;
+- KGE+GE padded_batch: **1.099ms**.

@@ -44,7 +44,7 @@ def build_graph(typ,B,N,Cz,Ch):
         # weight input order must match helper params; we'll append weights manually inside lin above; biases below
         a=proj(None,None,None,None,'a',[0,3,1,2]); b2=proj(None,None,None,None,'b',[0,3,2,1])
         # combine batched matmul over B,Ch
-        af=es_math.Reshape(a,[B*Ch,N,N]); bf=es_math.Reshape(b2,[B*Ch,N,N]); pmm=es_nn.MatMulV2(af,bf)
+        af=es_math.Reshape(a,[B*Ch,N,N]); bf=es_math.Reshape(b2,[B*Ch,N,N]); pmm=es_nn.BatchMatMulV2(af,bf)
         pp=es_math.Reshape(pmm,[B,Ch,N,N]); pp=es_math.Permute(pp,order=[0,2,3,1])
         ln_o=es_nn.LayerNorm(pp,go,bo,begin_norm_axis=3,begin_params_axis=3,epsilon=1e-5).y
         x=lin(ln_o,Ch,Cz,'lz'); glin=lin(zn,Cz,Cz,'lg'); gs=es_nn.Sigmoid(glin); y=es_math.Mul(x,gs)
