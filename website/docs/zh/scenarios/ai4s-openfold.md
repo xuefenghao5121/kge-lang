@@ -234,3 +234,9 @@ TriangleMultiplicationOutgoing GE 图失败原因定位为 batched MatMul 使用
 - GE baseline（individual，无 KGE 分组）：2.562ms；
 - KGE+GE grouped_by_length：1.860ms；
 - KGE+GE padded_batch：**1.099ms**。
+
+## OpenFold TriangleAttention 真实模块 fixture 结果
+
+新增 `scripts/bench_ai4s_openfold_attention.py`：真实 OpenFold `TriangleAttention`（c_in=16,c_hidden=4,no_heads=4）在 features.pkl fixture（N=59）上真机 NPU 执行：
+- E2E≈0.886ms；CPU-vs-NPU max_err=1.49e-8；validation ok。
+尚未接入 C++/ACLNN/GE handlers 与 formal TriangleAttentionTemplate。
