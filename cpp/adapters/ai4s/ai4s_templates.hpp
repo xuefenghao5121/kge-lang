@@ -77,5 +77,7 @@ inline void register_ai4s_templates(kge::progressive::ModuleTemplateRegistry& re
   reg.register_template(ai4s_template("PairModule"));
   reg.register_template(ai4s_template("PairTransition"));
   reg.register_template(ai4s_template("TriangleMultiplicativeUpdate"));
+  reg.register_template(ai4s_template("TriangleAttention"));
+  reg.register_template(ai4s_template("EvoformerSmallStack"));
 }
 }  // namespace kge::ai4s
