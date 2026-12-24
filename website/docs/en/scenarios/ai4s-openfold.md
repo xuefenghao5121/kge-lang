@@ -224,3 +224,13 @@ Cross-backend coverage:
 - ACLNN covered for PairTransition/Triangle (formal template/ScenarioPlan/interpreter/ACLNN handlers, validation max_err<=1e-8);
 - GE not integrated for OpenFold pair/triangle, coverage matrix marked uncovered;
 - PyTorch vs ACLNN differences are execution-implementation/cross-backend coverage reference, not framework gain claims.
+
+
+## OpenFold GE integration attempt (status)
+
+- Added `scripts/ge_openfold_adapter.py` building PairTransition/Triangle graphs with GE ES GraphBuilder.
+- PairTransition GE multi-protein real-NPU result (FP32, validation max_err≈0.002759 ok):
+  - GE baseline (individual, no KGE grouping): 2.502ms;
+  - KGE+GE grouped_by_length: 2.319ms;
+  - KGE+GE padded_batch: **0.944ms**.
+- TriangleMultiplicationOutgoing GE: current GE graph execution fails (RunGraphWithStreamAsync error 1343225857, likely batched MatMul/3D reshape/permute GE boundary); no trustworthy data reported, not fabricated; need locate GE op/graph boundary before completing KGE+GE vs GE baseline.

@@ -217,3 +217,13 @@ description: "真实 OpenFold Evoformer 模块在 Ascend NPU 上的 forward 实�
 - ACLNN 已覆盖 PairTransition/Triangle（formal template/ScenarioPlan/interpreter/ACLNN handlers，validation max_err≤1e-8）；
 - GE 尚未接入 OpenFold pair/triangle，覆盖矩阵标记未覆盖；
 - PyTorch 与 ACLNN 之间性能差异不作框架收益结论，仅作后端执行实现差异/场景覆盖参考。
+
+
+## OpenFold GE 接入尝试（状态）
+
+- 新增 `scripts/ge_openfold_adapter.py` 基于 GE ES GraphBuilder 构建 PairTransition/Triangle 图并执行。
+- PairTransition GE 多蛋白真机结果（FP32，validation max_err≈0.002759 ok）：
+  - GE baseline（individual，无 KGE 分组）：2.502ms；
+  - KGE+GE grouped_by_length：2.319ms；
+  - KGE+GE padded_batch：**0.944ms**。
+- TriangleMultiplicationOutgoing GE：当前 GE 图执行失败（RunGraphWithStreamAsync error 1343225857，疑似 batched MatMul/3D reshape/permute GE 边界），未产出可信数据，不伪造；需继续定位 GE 算子/图边界后再补 KGE+GE vs GE baseline。
