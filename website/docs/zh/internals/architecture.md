@@ -579,3 +579,11 @@ OpenFold PairTransition/Triangle 已改为使用共享 `HandlerRegistry`（按 `
 ## 场景 adapter 模板注册入口
 
 新增 `cpp/adapters/ai4s/ai4s_templates.hpp` 与 `cpp/adapters/qwen/qwen_templates.hpp`，各 adapter 通过 `register_ai4s_templates` / `register_qwen_templates` 将模板登记到核心 `ModuleTemplateRegistry`；实际模板定义暂由 `builtin_template` 兼容桥接，后续再彻底移除 core 内场景分支。
+
+## 模板定义迁移完成
+
+`builtin_template` 已从 `cpp/kge/core/progressive_relation.hpp` 移除：
+- AI4S 模板定义迁入 `cpp/adapters/ai4s/ai4s_templates.hpp`（`GNOBlock`/`PairModule`/`PairTransition`/`TriangleMultiplicativeUpdate`）；
+- Qwen/MoE 模板定义迁入 `cpp/adapters/qwen/qwen_templates.hpp`（`MoEExpertMLP`/`KVUnionReduce`/`BeamLMHead`）；
+- 各 runner/adapter/测试改为从对应 adapter 模板函数获取，并可通过 `ModuleTemplateRegistry` 注册；
+- core 只保留通用 schema/validator/registry。

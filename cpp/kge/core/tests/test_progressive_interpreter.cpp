@@ -1,9 +1,10 @@
 #include "progressive_executor.hpp"
+#include "ai4s_templates.hpp"
 #include <iostream>
 int main() {
   using namespace kge::progressive;
   // GNO template ScenarioPlan with 7 primitives and dependency DAG.
-  auto tmpl = builtin_template("GNOBlock");
+  auto tmpl = kge::ai4s::ai4s_template("GNOBlock");
   RelationModuleInstance in;
   in.id = 1; in.template_type = "GNOBlock"; in.weight_storage = 1;
   in.shape = {16, 8}; in.write_ids = {1}; in.reducer = "sum";

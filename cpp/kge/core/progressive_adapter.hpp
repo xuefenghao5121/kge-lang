@@ -5,6 +5,7 @@
 // progressively verified and migrated.
 #include "progressive_relation.hpp"
 #include "relation_plan.hpp"
+#include "../../adapters/qwen/qwen_templates.hpp"
 #include <string>
 #include <vector>
 
@@ -15,7 +16,7 @@ inline std::string json_escape_simple(const std::string& s) { return s; }
 inline ScenarioPlan moe_scenario_from_execution(const kge::moe::ExecutionPlan& ep,
                                                 int64_t K, int64_t N) {
   ScenarioPlan sp;
-  auto tmpl = builtin_template("MoEExpertMLP");
+  auto tmpl = kge::qwen::qwen_template("MoEExpertMLP");
   for (size_t gi = 0; gi < ep.groups.size(); ++gi) {
     const auto& g = ep.groups[gi];
     RelationModuleInstance in;
@@ -46,7 +47,7 @@ inline ScenarioPlan moe_scenario_from_execution(const kge::moe::ExecutionPlan& e
 inline ScenarioPlan kv_scenario_from_groups(size_t num_groups, size_t relations,
                                             int64_t rows, int64_t width) {
   ScenarioPlan sp;
-  auto tmpl = builtin_template("KVUnionReduce");
+  auto tmpl = kge::qwen::qwen_template("KVUnionReduce");
   for (size_t gi = 0; gi < num_groups; ++gi) {
     RelationModuleInstance in;
     in.id = gi + 1; in.template_type = tmpl.type; in.weight_storage = 0;
@@ -70,7 +71,7 @@ inline ScenarioPlan kv_scenario_from_groups(size_t num_groups, size_t relations,
 
 inline ScenarioPlan beam_scenario_from_branches(size_t branches, int64_t H, int64_t V) {
   ScenarioPlan sp;
-  auto tmpl = builtin_template("BeamLMHead");
+  auto tmpl = kge::qwen::qwen_template("BeamLMHead");
   RelationModuleInstance in;
   in.id = 1; in.template_type = tmpl.type; in.weight_storage = 1;
   in.shape = {static_cast<int64_t>(branches), H, V};

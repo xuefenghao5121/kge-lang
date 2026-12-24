@@ -1,9 +1,10 @@
 #include "progressive_relation.hpp"
+#include "ai4s_templates.hpp"
 #include <iostream>
 int main() {
   using namespace kge::progressive;
   RelationModuleInstance mi{1, "GNOBlock", 7, 1, 0, {42282, 32}, {1, 2}, "sum", false};
-  auto t = builtin_template("GNOBlock");
+  auto t = kge::ai4s::ai4s_template("GNOBlock");
   auto prims = expand_module_instance(t, mi);
   if (prims.size() != 7) return 1;
   ScenarioPlan plan;
@@ -16,7 +17,7 @@ int main() {
   auto res = verify_scenario_plan(plan);
   if (!res.ok) { std::cerr << res.reason << "\n"; return 2; }
   RelationModuleInstance p1{2, "PairModule", 9, 1, 0, {1, 59, 59, 16}, {10}, "sum", false};
-  auto pt = builtin_template("PairModule");
+  auto pt = kge::ai4s::ai4s_template("PairModule");
   auto pp = expand_module_instance(pt, p1);
   if (pp.size() != 5) return 3;
   // same op/shape pair primitives with different writes can group; different writes same weight legal

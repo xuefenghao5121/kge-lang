@@ -1,9 +1,10 @@
 #include "aclnn_primitive_backend.hpp"
 #include "openfold_handlers.hpp"
+#include "ai4s_templates.hpp"
 #include <iostream>
 using namespace kge::aclnn;
 static kge::progressive::ScenarioPlan template_plan(const std::string& name, int B, int N, int Cz) {
-  auto tmpl = kge::progressive::builtin_template(name);
+  auto tmpl = kge::ai4s::ai4s_template(name);
   kge::progressive::ScenarioPlan sp;
   kge::progressive::RelationModuleInstance in;
   in.id = 1; in.template_type = name; in.weight_storage = 1;
@@ -86,7 +87,7 @@ int main(int argc,char** argv){
     std::vector<float> h(size_t(B)*N*N*Cz); chk(aclrtMemcpy(h.data(),h.size()*4,zout.d,h.size()*4,ACL_MEMCPY_DEVICE_TO_HOST),"d2h");
     kge::progressive::ScenarioPlan psp;
     {
-      auto tmpl=kge::progressive::builtin_template("PairModule");
+      auto tmpl=kge::ai4s::ai4s_template("PairModule");
       kge::progressive::RelationModuleInstance in;
       in.id=1; in.template_type="PairModule"; in.weight_storage=1;
       in.shape={1,N,N,Cz}; in.write_ids={1};

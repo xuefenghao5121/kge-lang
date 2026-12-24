@@ -3,6 +3,7 @@
 // explicit padding contract. This is an adapter-level policy, NOT part of the
 // model-agnostic progressive relation core.
 #include "progressive_adapter.hpp"
+#include "ai4s_templates.hpp"
 #include <algorithm>
 #include <stdexcept>
 #include <string>
@@ -25,7 +26,7 @@ inline PairPlanBuildResult build_pair_scenario_from_lengths(
   PairPlanBuildResult out;
   out.strategy = strategy;
   if (lengths.empty()) throw std::invalid_argument("empty lengths");
-  auto tmpl = builtin_template("PairModule");
+  auto tmpl = kge::ai4s::ai4s_template("PairModule");
   int64_t max_len = *std::max_element(lengths.begin(), lengths.end());
   std::vector<RelationModuleInstance> insts;
   for (size_t i = 0; i < lengths.size(); ++i) {

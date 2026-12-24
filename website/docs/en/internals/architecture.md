@@ -570,3 +570,11 @@ Added `cpp/kge/core/module_template_registry.hpp` and `test_module_template_regi
 ## Scenario adapter template registration entry points
 
 Added `cpp/adapters/ai4s/ai4s_templates.hpp` and `cpp/adapters/qwen/qwen_templates.hpp`: adapters register templates into core `ModuleTemplateRegistry` via `register_ai4s_templates` / `register_qwen_templates`; actual definitions are temporarily bridged from `builtin_template` until core scenario branches are removed.
+
+## Template definition migration completed
+
+`builtin_template` removed from `cpp/kge/core/progressive_relation.hpp`:
+- AI4S templates moved to `cpp/adapters/ai4s/ai4s_templates.hpp` (`GNOBlock`/`PairModule`/`PairTransition`/`TriangleMultiplicativeUpdate`);
+- Qwen/MoE templates moved to `cpp/adapters/qwen/qwen_templates.hpp` (`MoEExpertMLP`/`KVUnionReduce`/`BeamLMHead`);
+- runners/adapters/tests now obtain templates from their adapter and can register them via `ModuleTemplateRegistry`;
+- core keeps only generic schema/validator/registry.
