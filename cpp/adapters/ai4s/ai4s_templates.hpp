@@ -61,6 +61,44 @@ inline kge::progressive::RelationModuleTemplate ai4s_template(const std::string&
       {OpKind::MatMul, "linear_g", "triangle_weights", "", {0}, {"z_norm"}, "g_linear"},
       {OpKind::Elementwise, "sigmoid_g", "", "", {15}, {"g_linear"}, "g_sig"},
       {OpKind::Mul, "final_mul", "", "", {14, 16}, {"x_linear", "g_sig"}, "pair_tensor_out"}};
+  } else if (type == "TriangleAttention") {
+    t.weight_bindings = {"attention_weights"};
+    t.inputs = {"pair_tensor", "mask"}; t.outputs = {"pair_tensor_out"};
+    t.primitives = {
+      {OpKind::LayerNorm, "ln", "", "", {}, {"pair_tensor"}, "x_norm", {{"normalized_shape","C"}}},
+      {OpKind::MatMul, "q", "attention_weights", "", {0}, {"x_norm"}, "q", {}},
+      {OpKind::MatMul, "k", "attention_weights", "", {0}, {"x_norm"}, "k", {}},
+      {OpKind::MatMul, "v", "attention_weights", "", {0}, {"x_norm"}, "v", {}},
+      {OpKind::Reshape, "q_heads", "", "", {1}, {"q"}, "q_h", {{"shape","B,N,H,D"}}},
+      {OpKind::Reshape, "k_heads", "", "", {2}, {"k"}, "k_h", {{"shape","B,I,H,D"}}},
+      {OpKind::Reshape, "v_heads", "", "", {3}, {"v"}, "v_h", {{"shape","B,I,H,D"}}},
+      {OpKind::Transpose, "q_t", "", "", {4}, {"q_h"}, "q_t", {{"dims","0,2,1,3"}}},
+      {OpKind::Transpose, "k_t", "", "", {5}, {"k_h"}, "k_t", {{"dims","0,2,3,1"}}},
+      {OpKind::BatchMatMul, "qk", "", "", {7,8}, {"q_t","k_t"}, "scores", {}},
+      {OpKind::MaskedSoftmax, "softmax", "", "", {9}, {"scores"}, "attn", {{"axis","-1"},{"mask_fill","-1e30"}}},
+      {OpKind::Transpose, "v_t", "", "", {6}, {"v_h"}, "v_t", {{"dims","0,2,1,3"}}},
+      {OpKind::BatchMatMul, "av", "", "", {10,11}, {"attn","v_t"}, "ctx_h", {}},
+      {OpKind::Reshape, "merge", "", "", {12}, {"ctx_h"}, "ctx", {{"shape","B,N,I,C"}}},
+      {OpKind::MatMul, "out", "attention_weights", "", {13}, {"ctx"}, "out", {}},
+      {OpKind::Add, "residual", "", "", {14,0}, {"out","pair_tensor"}, "pair_tensor_out", {}}};
+  } else if (type == "EvoformerSmallStack") {
+    t.weight_bindings = {"evoformer_weights"};
+    t.inputs = {"pair_tensor", "mask"}; t.outputs = {"pair_tensor_out"};
+    t.primitives = {
+      {OpKind::LayerNorm, "ln0", "", "", {}, {"pair_tensor"}, "p0", {{"normalized_shape","C"}}},
+      {OpKind::MatMul, "q", "evoformer_weights", "", {0}, {"p0"}, "q", {}},
+      {OpKind::MatMul, "k", "evoformer_weights", "", {0}, {"p0"}, "k", {}},
+      {OpKind::MatMul, "v", "evoformer_weights", "", {0}, {"p0"}, "v", {}},
+      {OpKind::BatchMatMul, "qk", "", "", {1,2}, {"q","k"}, "score", {}},
+      {OpKind::MaskedSoftmax, "softmax", "", "", {4}, {"score"}, "prob", {{"axis","-1"},{"mask_fill","-1e30"}}},
+      {OpKind::BatchMatMul, "pv", "", "", {5,3}, {"prob","v"}, "ctx", {}},
+      {OpKind::MatMul, "attn_out", "evoformer_weights", "", {6}, {"ctx"}, "a_out", {}},
+      {OpKind::Add, "res1", "", "", {7,0}, {"a_out","pair_tensor"}, "p1", {}},
+      {OpKind::LayerNorm, "ln1", "", "", {8}, {"p1"}, "p2", {{"normalized_shape","C"}}},
+      {OpKind::MatMul, "fc1", "evoformer_weights", "", {9}, {"p2"}, "p3", {}},
+      {OpKind::Elementwise, "relu", "", "", {10}, {"p3"}, "p4", {}},
+      {OpKind::MatMul, "fc2", "evoformer_weights", "", {11}, {"p4"}, "p5", {}},
+      {OpKind::Add, "res2", "", "", {12,8}, {"p5","p1"}, "pair_tensor_out", {}}};
   }
   else {
     throw std::invalid_argument("unknown module template: " + type);
@@ -77,5 +115,7 @@ inline void register_ai4s_templates(kge::progressive::ModuleTemplateRegistry& re
   reg.register_template(ai4s_template("PairModule"));
   reg.register_template(ai4s_template("PairTransition"));
   reg.register_template(ai4s_template("TriangleMultiplicativeUpdate"));
+  reg.register_template(ai4s_template("TriangleAttention"));
+  reg.register_template(ai4s_template("EvoformerSmallStack"));
 }
 }  // namespace kge::ai4s
