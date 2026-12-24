@@ -575,3 +575,7 @@ OpenFold PairTransition/Triangle 已改为使用共享 `HandlerRegistry`（按 `
 ## 模块模板注册表抽象
 
 新增 `cpp/kge/core/module_template_registry.hpp` 与 `test_module_template_registry.cpp`：核心提供模型无关 `ModuleTemplateRegistry`（register/contains/get/types）；场景 adapter 负责注册自己的模板，planner/interpreter 按 template type 获取，核心不再通过硬编码分支认识具体场景模型。单测通过：PairTransition 模板登记/查询/未知模板 fail-closed。下一步将 `builtin_template` 中 AI4S/MoE/KV/Beam 模板迁入各自 adapter 并注册到该 registry。
+
+## 场景 adapter 模板注册入口
+
+新增 `cpp/adapters/ai4s/ai4s_templates.hpp` 与 `cpp/adapters/qwen/qwen_templates.hpp`，各 adapter 通过 `register_ai4s_templates` / `register_qwen_templates` 将模板登记到核心 `ModuleTemplateRegistry`；实际模板定义暂由 `builtin_template` 兼容桥接，后续再彻底移除 core 内场景分支。
