@@ -571,3 +571,7 @@ OpenFold PairTransition/Triangle 已改为使用共享 `HandlerRegistry`（按 `
 `grouped_by_length` / `padded_batch` 是 OpenFold 变长蛋白模块的**场景策略**，不是 KGE 核心通用概念。已将 `build_pair_scenario_from_lengths` / `PairPlanBuildResult` 从 `cpp/kge/core/progressive_adapter.hpp` 迁到 `cpp/adapters/ai4s/openfold_planner.hpp`，CLI 也迁到 `cpp/adapters/ai4s/ai4s_pair_plan_cli.cpp`。
 
 核心只保留通用机制：PrimitiveRelation/ModuleTemplate/Instance/ScenarioPlan、通用 rewrite/group legality（shape/padding contract）、PrimitiveInterpreter、HandlerRegistry；具体场景策略（OpenFold 按长度分组/padding、MoE expert/shared、KV union/tile 等）由各自 adapter 定义并通过通用 contract 表达。
+
+## 模块模板注册表抽象
+
+新增 `cpp/kge/core/module_template_registry.hpp` 与 `test_module_template_registry.cpp`：核心提供模型无关 `ModuleTemplateRegistry`（register/contains/get/types）；场景 adapter 负责注册自己的模板，planner/interpreter 按 template type 获取，核心不再通过硬编码分支认识具体场景模型。单测通过：PairTransition 模板登记/查询/未知模板 fail-closed。下一步将 `builtin_template` 中 AI4S/MoE/KV/Beam 模板迁入各自 adapter 并注册到该 registry。

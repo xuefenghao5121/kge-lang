@@ -562,3 +562,7 @@ All future scenario tables are split into two: same-backend gain table and cross
 `grouped_by_length` / `padded_batch` are OpenFold variable-length-protein scenario policies, not generic KGE core concepts. Moved `build_pair_scenario_from_lengths` / `PairPlanBuildResult` from `cpp/kge/core/progressive_adapter.hpp` to `cpp/adapters/ai4s/openfold_planner.hpp`, and moved CLI to `cpp/adapters/ai4s/ai4s_pair_plan_cli.cpp`.
 
 Core retains only generic mechanisms: PrimitiveRelation/ModuleTemplate/Instance/ScenarioPlan, generic rewrite/group legality (shape/padding contract), PrimitiveInterpreter, HandlerRegistry; scenario policies (OpenFold length grouping/padding, MoE expert/shared, KV union/tile, etc.) are defined by each adapter via generic contracts.
+
+## Module template registry abstraction
+
+Added `cpp/kge/core/module_template_registry.hpp` and `test_module_template_registry.cpp`: core provides model-agnostic `ModuleTemplateRegistry` (register/contains/get/types); scenario adapters register their own templates and planner/interpreter looks up by template type instead of hardcoded core branches. Unit test passes: PairTransition registration/lookup/unknown fail-closed. Next move AI4S/MoE/KV/Beam templates out of `builtin_template` into their adapters and register here.
