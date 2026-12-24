@@ -582,3 +582,7 @@ Added `cpp/adapters/ai4s/ai4s_templates.hpp` and `cpp/adapters/qwen/qwen_templat
 ## Primitive schema extension: attention ops / attrs validation
 
 `OpKind` adds `Softmax`, `MaskedSoftmax`, `Add`, `Reshape`, `Transpose`, `BatchMatMul`; `validate_primitive_relation` enforces attrs contracts (softmax axis, masked-softmax mask_fill, reshape shape, transpose dims, layernorm normalized_shape); `can_group_primitives` requires matching attrs/input_roles. Test `test_primitive_schema_attention` passes.
+
+## ACLNN attention primitives start: Softmax / MaskedSoftmax
+
+Shared ACLNN backend now wraps real `aclnnSoftmax` (plus `aclnnAdd` for mask/residual); next implement `MaskedSoftmax` in attention handlers (apply mask with `-1e30`/mask_fill then softmax) and wire TriangleAttention template execution.

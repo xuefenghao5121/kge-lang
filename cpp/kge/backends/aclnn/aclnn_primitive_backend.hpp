@@ -11,6 +11,8 @@
 #include "aclnn_sigmoid.h"
 #include "aclnn_permute.h"
 #include "aclnn_layer_norm.h"
+#include "aclnn_softmax.h"
+#include "aclnn_add.h"
 #include "progressive_adapter.hpp"
 #include "progressive_executor.hpp"
 #include "progressive_handler_registry.hpp"
@@ -44,6 +46,18 @@ struct Eng {
     int64_t sh[1]={C}; aclIntArray* ns=aclCreateIntArray(sh,1); uint64_t ws=0; aclOpExecutor* ex=nullptr;
     chk(aclnnLayerNormGetWorkspaceSize(x,ns,w,b,1e-5,o,nullptr,nullptr,&ws,&ex),"ln ws");
     void* d=nullptr; ws_alloc(ws,&d); chk(aclnnLayerNorm(d,ws,ex,st),"ln"); aclDestroyIntArray(ns);
+  }
+  void softmax(aclTensor* x,int64_t dim,aclTensor* o){
+    uint64_t ws=0; aclOpExecutor* ex=nullptr;
+    chk(aclnnSoftmaxGetWorkspaceSize(x,dim,o,&ws,&ex),"softmax ws");
+    void* d=nullptr; ws_alloc(ws,&d); chk(aclnnSoftmax(d,ws,ex,st),"softmax");
+  }
+  void add(aclTensor* a,aclTensor* b,aclTensor* o){
+    uint64_t ws=0; aclOpExecutor* ex=nullptr; float alpha_v=1.0f;
+    aclScalar* alpha=aclCreateScalar(&alpha_v,ACL_FLOAT);
+    chk(aclnnAddGetWorkspaceSize(a,b,alpha,o,&ws,&ex),"add ws");
+    void* d=nullptr; ws_alloc(ws,&d); chk(aclnnAdd(d,ws,ex,st),"add");
+    aclrtSynchronizeStream(st); aclDestroyScalar(alpha);
   }
   void permute(aclTensor* x,const std::vector<int64_t>& dims,aclTensor* o){
     aclIntArray* da=aclCreateIntArray(dims.data(),dims.size()); uint64_t ws=0; aclOpExecutor* ex=nullptr;

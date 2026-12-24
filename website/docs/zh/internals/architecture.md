@@ -591,3 +591,7 @@ OpenFold PairTransition/Triangle 已改为使用共享 `HandlerRegistry`（按 `
 ## Primitive schema 扩展：Attention ops / attrs 校验
 
 `OpKind` 新增 `Softmax`、`MaskedSoftmax`、`Add`、`Reshape`、`Transpose`、`BatchMatMul`；`validate_primitive_relation` 增加 attrs 契约（softmax axis、masked softmax mask_fill、reshape shape、transpose dims、layernorm normalized_shape）；`can_group_primitives` 要求 attrs/input_roles 一致。单测 `test_primitive_schema_attention` 通过。
+
+## ACLNN attention 原语开始接入：Softmax / MaskedSoftmax
+
+共享 ACLNN backend 已加入真实 `aclnnSoftmax` 封装（及 `aclnnAdd` 供 mask/残差使用）；下一步在 attention handler 中实现 `MaskedSoftmax`（mask 与 `-1e30`/mask_fill 结合后 softmax）并接入 TriangleAttention 模板执行。
