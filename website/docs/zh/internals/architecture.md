@@ -587,3 +587,7 @@ OpenFold PairTransition/Triangle 已改为使用共享 `HandlerRegistry`（按 `
 - Qwen/MoE 模板定义迁入 `cpp/adapters/qwen/qwen_templates.hpp`（`MoEExpertMLP`/`KVUnionReduce`/`BeamLMHead`）；
 - 各 runner/adapter/测试改为从对应 adapter 模板函数获取，并可通过 `ModuleTemplateRegistry` 注册；
 - core 只保留通用 schema/validator/registry。
+
+## Primitive schema 扩展：Attention ops / attrs 校验
+
+`OpKind` 新增 `Softmax`、`MaskedSoftmax`、`Add`、`Reshape`、`Transpose`、`BatchMatMul`；`validate_primitive_relation` 增加 attrs 契约（softmax axis、masked softmax mask_fill、reshape shape、transpose dims、layernorm normalized_shape）；`can_group_primitives` 要求 attrs/input_roles 一致。单测 `test_primitive_schema_attention` 通过。

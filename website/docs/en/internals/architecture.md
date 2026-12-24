@@ -578,3 +578,7 @@ Added `cpp/adapters/ai4s/ai4s_templates.hpp` and `cpp/adapters/qwen/qwen_templat
 - Qwen/MoE templates moved to `cpp/adapters/qwen/qwen_templates.hpp` (`MoEExpertMLP`/`KVUnionReduce`/`BeamLMHead`);
 - runners/adapters/tests now obtain templates from their adapter and can register them via `ModuleTemplateRegistry`;
 - core keeps only generic schema/validator/registry.
+
+## Primitive schema extension: attention ops / attrs validation
+
+`OpKind` adds `Softmax`, `MaskedSoftmax`, `Add`, `Reshape`, `Transpose`, `BatchMatMul`; `validate_primitive_relation` enforces attrs contracts (softmax axis, masked-softmax mask_fill, reshape shape, transpose dims, layernorm normalized_shape); `can_group_primitives` requires matching attrs/input_roles. Test `test_primitive_schema_attention` passes.

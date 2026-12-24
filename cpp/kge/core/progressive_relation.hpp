@@ -32,7 +32,9 @@ struct ContractResult {
 
 enum class OpKind {
   MatMul = 0, Silu = 1, Mul = 2, Cat = 3, Gather = 4,
-  SegmentReduce = 5, ScatterAdd = 6, LayerNorm = 7, Elementwise = 8
+  SegmentReduce = 5, ScatterAdd = 6, LayerNorm = 7, Elementwise = 8,
+  Softmax = 9, MaskedSoftmax = 10, Add = 11, Reshape = 12, Transpose = 13,
+  BatchMatMul = 14
 };
 
 inline const char* op_name(OpKind k) {
@@ -46,6 +48,12 @@ inline const char* op_name(OpKind k) {
     case OpKind::ScatterAdd: return "ScatterAdd";
     case OpKind::LayerNorm: return "LayerNorm";
     case OpKind::Elementwise: return "Elementwise";
+    case OpKind::Softmax: return "Softmax";
+    case OpKind::MaskedSoftmax: return "MaskedSoftmax";
+    case OpKind::Add: return "Add";
+    case OpKind::Reshape: return "Reshape";
+    case OpKind::Transpose: return "Transpose";
+    case OpKind::BatchMatMul: return "BatchMatMul";
   }
   return "Unknown";
 }
@@ -180,6 +188,16 @@ inline ContractResult validate_primitive_relation(const PrimitiveRelation& r) {
   if (r.op == OpKind::SegmentReduce && r.reducer != "sum" && r.reducer != "mean" && r.reducer != "max")
     return {false, "bad reducer"};
   if (!r.weight_binding.empty() && r.weight_storage == 0) return {false, "missing weight storage"};
+  if ((r.op == OpKind::Softmax || r.op == OpKind::MaskedSoftmax) && !r.attrs.count("axis"))
+    return {false, "softmax requires axis attr"};
+  if (r.op == OpKind::MaskedSoftmax && !r.attrs.count("mask_fill"))
+    return {false, "masked softmax requires mask_fill attr"};
+  if (r.op == OpKind::Reshape && !r.attrs.count("shape"))
+    return {false, "reshape requires shape attr"};
+  if (r.op == OpKind::Transpose && !r.attrs.count("dims"))
+    return {false, "transpose requires dims attr"};
+  if (r.op == OpKind::LayerNorm && !r.attrs.count("normalized_shape"))
+    return {false, "layernorm requires normalized_shape attr"};
   {
     std::unordered_set<uint64_t> seen;
     seen.reserve(r.writes.size() * 2 + 1);
@@ -196,6 +214,8 @@ inline ContractResult can_group_primitives(const PrimitiveRelation& a, const Pri
     return {false, "weight binding mismatch"};
   if (a.dtype != b.dtype || a.layout != b.layout) return {false, "dtype/layout mismatch"};
   if (a.reducer != b.reducer) return {false, "reducer mismatch"};
+  if (a.attrs != b.attrs || a.input_roles != b.input_roles)
+    return {false, "attrs/input_roles mismatch"};
   if (a.padding_equivalent != b.padding_equivalent && a.op != OpKind::SegmentReduce)
     return {false, "padding contract mismatch"};
   if (a.template_type == "PairModule" || b.template_type == "PairModule") {
