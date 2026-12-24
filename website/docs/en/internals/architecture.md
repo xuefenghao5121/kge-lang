@@ -556,3 +556,9 @@ Added `cpp/adapters/ai4s/openfold_handlers.hpp`: `bind_openfold_pair_handlers` /
 - **Cross-backend comparison (scenario coverage)**: the same scenario can execute on ACLNN and GE with the same ScenarioPlan/validation, demonstrating scenario coverage and backend substitutability; cross-backend performance differences must not be attributed directly to relation orchestration gains and must note implementation/precision/boundary differences.
 
 All future scenario tables are split into two: same-backend gain table and cross-backend scenario coverage/backend matrix.
+
+## Boundary correction: variable-length grouping strategies belong to OpenFold adapter
+
+`grouped_by_length` / `padded_batch` are OpenFold variable-length-protein scenario policies, not generic KGE core concepts. Moved `build_pair_scenario_from_lengths` / `PairPlanBuildResult` from `cpp/kge/core/progressive_adapter.hpp` to `cpp/adapters/ai4s/openfold_planner.hpp`, and moved CLI to `cpp/adapters/ai4s/ai4s_pair_plan_cli.cpp`.
+
+Core retains only generic mechanisms: PrimitiveRelation/ModuleTemplate/Instance/ScenarioPlan, generic rewrite/group legality (shape/padding contract), PrimitiveInterpreter, HandlerRegistry; scenario policies (OpenFold length grouping/padding, MoE expert/shared, KV union/tile, etc.) are defined by each adapter via generic contracts.

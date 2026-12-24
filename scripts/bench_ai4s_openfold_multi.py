@@ -31,7 +31,7 @@ def main():
     ap.add_argument('--device',default='npu',choices=['cpu','npu']); ap.add_argument('--module',default='triangle',choices=['triangle','pair'])
     ap.add_argument('--lengths',default='59,59,48,48,32,32'); ap.add_argument('--c_hidden',type=int,default=8)
     ap.add_argument('--warmup',type=int,default=1); ap.add_argument('--iters',type=int,default=2)
-    ap.add_argument('--plan-checker',default='./cpp/kge/core/ai4s_pair_plan_cli')
+    ap.add_argument('--plan-checker',default='./cpp/adapters/ai4s/ai4s_pair_plan_cli')
     ap.add_argument('--out-json',default='')
     a=ap.parse_args()
     if a.openfold_source: sys.path.insert(0,a.openfold_source)

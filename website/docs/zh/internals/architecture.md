@@ -565,3 +565,9 @@ OpenFold PairTransition/Triangle 已改为使用共享 `HandlerRegistry`（按 `
 - **跨后端对比（场景覆盖）**：同一场景能在 ACLNN 与 GE 上执行、对同一 ScenarioPlan/validation 通过，说明场景覆盖范围与后端可替换性；不同后端性能不直接归因于关系编排框架，需注明实现差异、精度和边界。
 
 后续所有场景表分成两张：同后端收益表和跨后端起场景覆盖/后端矩阵，避免把后端性能差异误读为 KGE 框架收益。
+
+## 边界纠正：变长蛋白分组/策略属于 OpenFold adapter，不属于核心
+
+`grouped_by_length` / `padded_batch` 是 OpenFold 变长蛋白模块的**场景策略**，不是 KGE 核心通用概念。已将 `build_pair_scenario_from_lengths` / `PairPlanBuildResult` 从 `cpp/kge/core/progressive_adapter.hpp` 迁到 `cpp/adapters/ai4s/openfold_planner.hpp`，CLI 也迁到 `cpp/adapters/ai4s/ai4s_pair_plan_cli.cpp`。
+
+核心只保留通用机制：PrimitiveRelation/ModuleTemplate/Instance/ScenarioPlan、通用 rewrite/group legality（shape/padding contract）、PrimitiveInterpreter、HandlerRegistry；具体场景策略（OpenFold 按长度分组/padding、MoE expert/shared、KV union/tile 等）由各自 adapter 定义并通过通用 contract 表达。

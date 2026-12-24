@@ -1,4 +1,4 @@
-#include "progressive_adapter.hpp"
+#include "openfold_planner.hpp"
 #include <iostream>
 #include <sstream>
 int main(int argc, char** argv) {
