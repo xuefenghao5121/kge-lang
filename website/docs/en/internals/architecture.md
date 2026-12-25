@@ -586,3 +586,37 @@ Added `cpp/adapters/ai4s/ai4s_templates.hpp` and `cpp/adapters/qwen/qwen_templat
 ## ACLNN attention primitives start: Softmax / MaskedSoftmax
 
 Shared ACLNN backend now wraps real `aclnnSoftmax` (plus `aclnnAdd` for mask/residual); next implement `MaskedSoftmax` in attention handlers (apply mask with `-1e30`/mask_fill then softmax) and wire TriangleAttention template execution.
+
+
+## 52. Current progress and roadmap (2026-12-25)
+
+### Completed
+- Progressive relation hierarchy: PrimitiveRelation / RelationGroup / RelationModuleTemplate / ModuleInstance / ScenarioPlan;
+- Generic PrimitiveInterpreter + HandlerRegistry + ModuleTemplateRegistry;
+- Core/adapter layering: `cpp/kge/core/`, `cpp/kge/backends/aclnn/`, `cpp/adapters/{qwen,ai4s}/`;
+- Template definitions moved out of core: `ai4s_templates.hpp` (GNO/Pair/PairTransition/Triangle/TriangleAttention/EvoformerSmallStack), `qwen_templates.hpp` (MoE/KV/Beam);
+- OpenFold:
+  - PairTransition (4 primitives) / Triangle (18 primitives) formal templates;
+  - C++/ACLNN batch+mask execution;
+  - GE adapter (Pair/Triangle) fixed and validated;
+  - multi-protein individual / grouped_by_length / padded_batch same-backend and cross-backend coverage;
+  - TriangleAttention real-module baseline (NPU E2E~0.886ms, max_err=1.49e-8);
+  - TriangleAttention 16-primitive / EvoformerSmallStack 14-primitive templates + DAG interpreter tests;
+- ACLNN attention primitives started: shared backend wraps real aclnnSoftmax / aclnnAdd;
+- MoE/KV/Beam/GNO ACLNN/GE scenarios, strong/weak baseline separation, same-backend gain vs cross-backend coverage tables archived.
+
+### Remaining
+- OpenFold TriangleAttention real ACLNN/GE handlers (MaskedSoftmax/BatchMatMul/Reshape/Transpose/Add/LayerNorm/Linear) and validation;
+- EvoformerSmallStack real execution and comparison;
+- GNO/MoE/KV/Beam migration to shared HandlerRegistry + PrimitiveInterpreter;
+- GNO GE coverage and dynamic incremental relation plan;
+- SchNetPack/PaiNN + QM9, MeshGraphNets/GraphCast, MACE/NequIP, real PDE data, TFNO/DeepONet negative controls;
+- current-runtime FP32 `sync_wait` anomaly root cause / stable final re-measurement.
+
+### Next roadmap (priority)
+1. Complete minimal real attention handlers for OpenFold TriangleAttention/Evoformer validation;
+2. Migrate GNO/KV/Beam/MoE to ScenarioPlan + interpreter + shared registry (runners only load plan/weights/IO);
+3. Complete GNO GE coverage and dynamic incremental plan;
+4. Add real AI4S scenarios (SchNet/PaiNN+QM9, MeshGraph/GraphCast, MACE/NequIP);
+5. Continue CostModel/cache/schedule and same-backend performance validation;
+6. Update docmd scenarios and bilingual reports; never fabricate unmeasured/operator boundaries.

@@ -125,3 +125,37 @@ description: "KGE-LANG 当前状态、产品化方向与明确的非目标。"
 - GE 1M 大 MatMul 吞吐调优；
 - 每个 relation 独立 worker/stream；
 - 在 adapter 层复制关系规划或关系决策。
+
+
+## 52. 当前进展与后续规划（2026-12-25）
+
+### 已完成
+- Progressive 关系层级：PrimitiveRelation / RelationGroup / RelationModuleTemplate / ModuleInstance / ScenarioPlan；
+- 通用 PrimitiveInterpreter + HandlerRegistry + ModuleTemplateRegistry；
+- core/adapter 分层：`cpp/kge/core/`、`cpp/kge/backends/aclnn/`、`cpp/adapters/{qwen,ai4s}/`；
+- 模板定义迁出 core：`ai4s_templates.hpp`（GNO/Pair/PairTransition/Triangle/TriangleAttention/EvoformerSmallStack）、`qwen_templates.hpp`（MoE/KV/Beam）；
+- OpenFold：
+  - PairTransition（4 primitives）/ Triangle（18 primitives）正式模板；
+  - C++/ACLNN batch+mask 执行；
+  - GE adapter（Pair/Triangle）修复与验证；
+  - 多蛋白 individual / grouped_by_length / padded_batch 同后端与跨后端覆盖；
+  - TriangleAttention 真实模块 baseline（NPU E2E≈0.886ms，max_err=1.49e-8）；
+  - TriangleAttention 16 primitives / EvoformerSmallStack 14 primitives 模板 + DAG interpreter 测试；
+- ACLNN attention 原语已开始：共享 backend 封装真实 aclnnSoftmax / aclnnAdd；
+- MoE/KV/Beam/GNO 既有 ACLNN/GE 场景与性能表、强/弱 baseline 区分、同后端收益/跨后端覆盖原则已归档。
+
+### 当前未完成
+- OpenFold TriangleAttention 真实 ACLNN/GE handlers（MaskedSoftmax/BatchMatMul/Reshape/Transpose/Add/LayerNorm/Linear）与 validation；
+- EvoformerSmallStack 真实执行与对比；
+- GNO/MoE/KV/Beam runner 迁移到共享 HandlerRegistry + PrimitiveInterpreter；
+- GNO GE 覆盖、动态 topology 增量 relation plan；
+- SchNetPack/PaiNN + QM9、MeshGraphNets/GraphCast、MACE/NequIP、真实 PDE 数据、TFNO/DeepONet 负对照；
+- 当前运行时 FP32 `sync_wait` 异常定位/稳定终表重测。
+
+### 未来规划（按优先级）
+1. 用最小真实 attention handlers 打通 OpenFold TriangleAttention/Evoformer 验证；
+2. 迁移 GNO/KV/Beam/MoE 到 ScenarioPlan + interpreter + shared handler registry（runner 只保留 plan/weights/IO）；
+3. 完成 GNO GE 覆盖与动态增量 plan；
+4. 新增真实 AI4S 场景（SchNet/PaiNN+QM9、MeshGraph/GraphCast、MACE/NequIP）；
+5. 持续完善 CostModel/缓存/调度与同后端性能验证；
+6. 所有场景更新 docmd scenarios 章节与中英文报告，未测/算子边界不伪造。
