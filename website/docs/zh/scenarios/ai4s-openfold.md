@@ -342,3 +342,24 @@ TriangleAttention 与 EvoformerSmallStack 的 C++/ACLNN runner 现已支持 `--w
 - 但它几乎全部来自 **host 侧第一次 ACLNN 算子加载/初始化（约 500–515ms）**，不是模型计算本身；direct 与 interpreter 都有相同固定开销，多次 fresh process 仍稳定在约 500ms，说明没有跨进程预缓存；
 - 因此不能把 cold 当作“纯模型冷启动计算时间”；多蛋白表里的 `cold_ms_sum` 是各组子进程首次初始化开销之和，grouped/padded 的 cold 下降主要来自分组数/进程数减少，而不是单次模型计算变快；
 - 正式模型性能判断使用 steady median/min（同进程 warmup 后计时，cleanup/validation/IO 均在计时外）；cold 仅作为“fresh-process 首次执行（含 ACLNN 初始化）”口径记录，并明确标注。
+
+
+## GE 多蛋白同后端 Cold/Steady 表（TriangleAttention / EvoformerSmallStack）
+
+在 GE ES GraphBuilder adapter 中补充拆分计时：`graph_build_ms`（Session/add_graph 图构建）、`cold_ms`（首次图执行+sync，位于图构建之后）、`steady_median_ms`/`steady_min_ms`（warmup 后同进程多迭代）。多蛋白 `[59,59,48,48,32,32]`，features.pkl，FP32，`iters=5`，validation 全部通过（TriangleAttention max_err=5.07e-7，EvoformerSmallStack max_err=3.81e-6）。
+
+### TriangleAttention GE
+| 策略 | groups | steady median 合计 | steady min 合计 | cold 合计 | graph build 合计 | validation |
+|---|---:|---:|---:|---:|---:|---:|
+| GE individual baseline | 6 | 5.562ms | 4.678ms | 1897.96ms | 98.15ms | ok |
+| KGE+GE grouped_by_length | 3 | 2.784ms | 2.399ms | 611.78ms | 9.17ms | ok |
+| KGE+GE padded_batch | 1 | **0.932ms** | **0.926ms** | **222.76ms** | **2.73ms** | ok |
+
+### EvoformerSmallStack GE
+| 策略 | groups | steady median 合计 | steady min 合计 | cold 合计 | graph build 合计 | validation |
+|---|---:|---:|---:|---:|---:|---:|
+| GE individual baseline | 6 | 5.553ms | 4.841ms | 2284.11ms | 234.03ms | ok |
+| KGE+GE grouped_by_length | 3 | 2.785ms | 2.409ms | 528.80ms | 9.61ms | ok |
+| KGE+GE padded_batch | 1 | **0.930ms** | **0.782ms** | **179.22ms** | **2.73ms** | ok |
+
+结论：GE 同后端下 grouped/padded 稳态收益明显（相对 GE individual：约 2× 与约 6×），但 cold 合计与 graph build 合计同样主要受分组/Session 数量影响，必须与稳态计算口径分开报告。

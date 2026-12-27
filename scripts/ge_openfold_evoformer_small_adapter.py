@@ -82,7 +82,7 @@ def main():
             'fc2_w':T('fc2.weight'),'fc2_b':f32(sd['fc2.bias'])}
     acl.init();acl.rt.set_device(0);GeApi.ge_initialize({'ge.exec.deviceId':'0'})
     def run_group(L,ids,strat):
-        B=len(ids);graph,specs=build_graph(B,L,C,Ch);sess=Session({'ge.exec.deviceId':'0'});assert sess.add_graph(0,graph)==0
+        B=len(ids);graph,specs=build_graph(B,L,C,Ch);tg0=time.perf_counter();sess=Session({'ge.exec.deviceId':'0'});assert sess.add_graph(0,graph)==0;graph_build_ms=(time.perf_counter()-tg0)*1e3
         N=L
         if strat=='padded_batch':
             zb=np.zeros((B,N,N,C),dtype=np.float32);m=np.zeros((B,N,N),dtype=np.float32)
@@ -95,7 +95,7 @@ def main():
         for name,sh in specs:
             arr=zb if name=='z' else (mb if name=='mask_bias' else params[name])
             dev.append(host_tensor_fast(arr))
-        st=torch.npu.Stream();out=sess.run_graph_with_stream_async(0,st.npu_stream,dev);st.synchronize()
+        st=torch.npu.Stream();tc0=time.perf_counter();out=sess.run_graph_with_stream_async(0,st.npu_stream,dev);st.synchronize();cold_ms=(time.perf_counter()-tc0)*1e3
         ts=[]
         for _ in range(a.iters):
             t0=time.perf_counter();out=sess.run_graph_with_stream_async(0,st.npu_stream,dev);st.synchronize();ts.append((time.perf_counter()-t0)*1e3)
@@ -104,7 +104,8 @@ def main():
             try: ov=ov.to_host()
             except Exception: pass
         arr=np.asarray(ov.data if hasattr(ov,'data') else ov,dtype=np.float32).reshape(B,N,N,C)
-        return arr,float(sorted(ts)[len(ts)//2])
+        ts.sort();med=ts[len(ts)//2] if len(ts)%2 else 0.5*(ts[len(ts)//2-1]+ts[len(ts)//2])
+        return arr,float(med),float(ts[0]),float(cold_ms),float(graph_build_ms)
     results={}
     for strat in ['individual','grouped_by_length','padded_batch']:
         if strat=='individual': groups=[(L,[i]) for i,L in enumerate(lengths)]
@@ -113,13 +114,13 @@ def main():
             for i,L in enumerate(lengths): d.setdefault(L,[]).append(i)
             groups=[(L,ids) for L,ids in sorted(d.items())]
         else: groups=[(maxlen,list(range(len(lengths))))]
-        total=0.0;maxerr=0.0
+        total=0.0;mint=0.0;coldt=0.0;grapht=0.0;maxerr=0.0
         for L,ids in groups:
-            arr,ms=run_group(L,ids,strat);total+=ms
+            arr,ms,mn,cd,gb=run_group(L,ids,strat);total+=ms;mint+=mn;coldt+=cd;grapht+=gb
             for j,i in enumerate(ids):
                 Li=lengths[i];maxerr=max(maxerr,float(np.abs(arr[j,:Li,:Li,:]-refs[i]).max()))
-        results[strat]={'groups':len(groups),'e2e_ms_sum':round(total,4),'max_abs_err':maxerr,'validation_ok':int(maxerr<=0.05)}
-    res={'library':'openfold/alphafold fixture','backend':'ge','path':'OpenFold EvoformerSmallStack GE adapter','module':'EvoformerSmallStack','precision':'fp32','residue_lengths':lengths,'C':C,'Ch':Ch,'results':results,'validation_ok':int(all(v['validation_ok'] for v in results.values()))}
+        results[strat]={'groups':len(groups),'e2e_ms_sum':round(total,4),'steady_median_ms_sum':round(total,4),'steady_min_ms_sum':round(mint,4),'cold_ms_sum':round(coldt,4),'graph_build_ms_sum':round(grapht,4),'max_abs_err':maxerr,'validation_ok':int(maxerr<=0.05)}
+    res={'library':'openfold/alphafold fixture','backend':'ge','path':'OpenFold EvoformerSmallStack GE adapter','module':'EvoformerSmallStack','precision':'fp32','timing_scope':'graph_build separate; cold=first graph run+sync; steady=post-first-run iters','residue_lengths':lengths,'C':C,'Ch':Ch,'results':results,'validation_ok':int(all(v['validation_ok'] for v in results.values()))}
     if a.out_json: json.dump(res,open(a.out_json,'w'),indent=2)
     print(json.dumps(res,ensure_ascii=False,indent=2));GeApi.ge_finalize();sys.exit(0 if res['validation_ok'] else 1)
 if __name__=='__main__': main()

@@ -100,7 +100,8 @@ def main():
     def run_group(L,ids,strategy):
         B=len(ids)
         graph,specs=build_graph(B,L,C,H,D)
-        sess=Session({'ge.exec.deviceId':'0'}); assert sess.add_graph(0,graph)==0
+        tg0=time.perf_counter(); sess=Session({'ge.exec.deviceId':'0'}); assert sess.add_graph(0,graph)==0
+        graph_build_ms=(time.perf_counter()-tg0)*1e3
         if strategy=='padded_batch':
             N=L; zb=np.zeros((B,L,L,C),dtype=np.float32); m=np.zeros((B,L,L),dtype=np.float32)
             for j,i in enumerate(ids):
@@ -116,7 +117,8 @@ def main():
             else: arr=params[name]
             dev.append(host_tensor_fast(arr))
         st=torch.npu.Stream()
-        out=sess.run_graph_with_stream_async(0,st.npu_stream,dev); st.synchronize()
+        tc0=time.perf_counter(); out=sess.run_graph_with_stream_async(0,st.npu_stream,dev); st.synchronize()
+        cold_ms=(time.perf_counter()-tc0)*1e3
         ts=[]
         for _ in range(a.iters):
             t0=time.perf_counter(); out=sess.run_graph_with_stream_async(0,st.npu_stream,dev); st.synchronize(); ts.append((time.perf_counter()-t0)*1e3)
@@ -125,7 +127,9 @@ def main():
             try: ov=ov.to_host()
             except Exception: pass
         arr=np.asarray(ov.data if hasattr(ov,'data') else ov,dtype=np.float32).reshape(B,L,L,C)
-        return arr,float(sorted(ts)[len(ts)//2])
+        ts.sort()
+        med=ts[len(ts)//2] if len(ts)%2 else 0.5*(ts[len(ts)//2-1]+ts[len(ts)//2])
+        return arr,float(med),float(ts[0]),float(cold_ms),float(graph_build_ms)
     results={}
     for strat in ['individual','grouped_by_length','padded_batch']:
         if strat=='individual': groups=[(L,[i]) for i,L in enumerate(lengths)]
@@ -134,14 +138,14 @@ def main():
             for i,L in enumerate(lengths): d.setdefault(L,[]).append(i)
             groups=[(L,ids) for L,ids in sorted(d.items())]
         else: groups=[(max(lengths),list(range(len(lengths))))]
-        total=0.0; maxerr=0.0; outputs=[None]*len(lengths)
+        total=0.0; mint=0.0; coldt=0.0; grapht=0.0; maxerr=0.0; outputs=[None]*len(lengths)
         for L,ids in groups:
-            arr,ms=run_group(L,ids,strat); total+=ms
+            arr,ms,mn,cd,gb=run_group(L,ids,strat); total+=ms; mint+=mn; coldt+=cd; grapht+=gb
             for j,i in enumerate(ids):
                 Li=lengths[i]; outv=arr[j,:Li,:Li,:]; outputs[i]=outv
                 maxerr=max(maxerr,float(np.abs(outv-refs[i]).max()))
-        results[strat]={'groups':len(groups),'e2e_ms_sum':round(total,4),'max_abs_err':maxerr,'validation_ok':int(maxerr<=0.05)}
-    res={'library':'openfold/alphafold fixture','backend':'ge','path':'OpenFold TriangleAttention GE adapter','module':'OpenFoldTriangleAttention','slice':4,'precision':'fp32','residue_lengths':lengths,'results':results,'validation_ok':int(all(v['validation_ok'] for v in results.values()))}
+        results[strat]={'groups':len(groups),'e2e_ms_sum':round(total,4),'steady_median_ms_sum':round(total,4),'steady_min_ms_sum':round(mint,4),'cold_ms_sum':round(coldt,4),'graph_build_ms_sum':round(grapht,4),'max_abs_err':maxerr,'validation_ok':int(maxerr<=0.05)}
+    res={'library':'openfold/alphafold fixture','backend':'ge','path':'OpenFold TriangleAttention GE adapter','module':'OpenFoldTriangleAttention','slice':4,'precision':'fp32','timing_scope':'graph_build separate; cold=first graph run+sync; steady=post-first-run iters','residue_lengths':lengths,'results':results,'validation_ok':int(all(v['validation_ok'] for v in results.values()))}
     if a.out_json: json.dump(res,open(a.out_json,'w'),indent=2)
     print(json.dumps(res,ensure_ascii=False,indent=2))
     GeApi.ge_finalize()

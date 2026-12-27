@@ -349,3 +349,24 @@ Conclusion:
 - however it is almost entirely **host-side first ACLNN operator loading/initialization (~500–515ms)**, not model computation. Direct and interpreter show the same fixed overhead, and repeated fresh processes stay around ~500ms, so there is no cross-process pre-warming/cache;
 - therefore cold must not be presented as pure model cold compute time. The multi-protein `cold_ms_sum` is the sum of per-group subprocess first-init overhead; grouped/padded cold reduction mainly comes from fewer groups/processes, not faster single-model compute;
 - formal model performance uses steady median/min (post-warmup in the same process; cleanup/validation/IO excluded). Cold is reported only as "fresh-process first execute including ACLNN initialization".
+
+
+## GE multi-protein same-backend Cold/Steady table (TriangleAttention / EvoformerSmallStack)
+
+Added split timing to GE ES GraphBuilder adapters: `graph_build_ms` (Session/add_graph graph construction), `cold_ms` (first graph execution + sync, after graph build), `steady_median_ms`/`steady_min_ms` (post-warmup same-process iterations). Multi-protein `[59,59,48,48,32,32]`, features.pkl, FP32, `iters=5`; all validations pass (TriangleAttention max_err=5.07e-7, EvoformerSmallStack max_err=3.81e-6).
+
+### TriangleAttention GE
+| Strategy | groups | steady median sum | steady min sum | cold sum | graph build sum | validation |
+|---|---:|---:|---:|---:|---:|---:|
+| GE individual baseline | 6 | 5.562ms | 4.678ms | 1897.96ms | 98.15ms | ok |
+| KGE+GE grouped_by_length | 3 | 2.784ms | 2.399ms | 611.78ms | 9.17ms | ok |
+| KGE+GE padded_batch | 1 | **0.932ms** | **0.926ms** | **222.76ms** | **2.73ms** | ok |
+
+### EvoformerSmallStack GE
+| Strategy | groups | steady median sum | steady min sum | cold sum | graph build sum | validation |
+|---|---:|---:|---:|---:|---:|---:|
+| GE individual baseline | 6 | 5.553ms | 4.841ms | 2284.11ms | 234.03ms | ok |
+| KGE+GE grouped_by_length | 3 | 2.785ms | 2.409ms | 528.80ms | 9.61ms | ok |
+| KGE+GE padded_batch | 1 | **0.930ms** | **0.782ms** | **179.22ms** | **2.73ms** | ok |
+
+Conclusion: under the GE backend, grouped/padded show clear steady-state gains (~2× and ~6× vs GE individual), but cold sum and graph-build sum are also dominated by the number of groups/sessions and must be reported separately from steady compute.
