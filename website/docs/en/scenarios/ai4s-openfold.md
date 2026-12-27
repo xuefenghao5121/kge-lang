@@ -262,3 +262,17 @@ Added `scripts/ge_openfold_attention_adapter.py` to build the real OpenFold `Tri
   - all `validation_ok=1`.
 
 This completes GE backend coverage for TriangleAttention, consistent with the ACLNN-side 28-primitive ScenarioPlan validation; same-backend comparison remains GE baseline vs KGE+GE strategies.
+
+
+## EvoformerSmallStack real execution validation (ACLNN)
+
+Updated `EvoformerSmallStack` to a real 19-primitive executable template and added:
+
+- `cpp/adapters/ai4s/openfold_evoformer_small_handlers.hpp`: LayerNorm / QKV-out Linear / Reshape / Transpose / BatchMatMul / Softmax / residual Add / MLP ReLU handlers;
+- `cpp/adapters/ai4s/kge_evoformer_small_runner.cpp`: real C++/ACLNN ScenarioPlan runner;
+- `scripts/bench_ai4s_openfold_evoformer_small_aclnn.py`: reference using OpenFold `LayerNorm`/`Linear` primitives.
+
+features.pkl fixture (N=59, B=1, C=16, Ch=8, FP32) real-device result:
+- `interpreter_ok=1`, `interpreter_primitives=19`, `registered_handlers=19`;
+- `reference_max_abs_err = 3.81e-6`, `validation_ok=1`;
+- Note: this validates the simplified EvoformerSmallStack, not the full OpenFold EvoformerBlock/Stack or full AF2 pipeline.

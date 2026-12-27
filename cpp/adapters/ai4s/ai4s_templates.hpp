@@ -116,22 +116,27 @@ inline kge::progressive::RelationModuleTemplate ai4s_template(const std::string&
       {OpKind::MatMul, "out", "attention_weights", "", {26}, {"gated_flat"}, "out", {}}};
   } else if (type == "EvoformerSmallStack") {
     t.weight_bindings = {"evoformer_weights"};
-    t.inputs = {"pair_tensor", "mask"}; t.outputs = {"pair_tensor_out"};
+    t.inputs = {"pair_tensor"}; t.outputs = {"pair_tensor_out"};
     t.primitives = {
-      {OpKind::LayerNorm, "ln0", "", "", {}, {"pair_tensor"}, "p0", {{"normalized_shape","C"}}},
-      {OpKind::MatMul, "q", "evoformer_weights", "", {0}, {"p0"}, "q", {}},
-      {OpKind::MatMul, "k", "evoformer_weights", "", {0}, {"p0"}, "k", {}},
-      {OpKind::MatMul, "v", "evoformer_weights", "", {0}, {"p0"}, "v", {}},
-      {OpKind::BatchMatMul, "qk", "", "", {1,2}, {"q","k"}, "score", {}},
-      {OpKind::MaskedSoftmax, "softmax", "", "", {4}, {"score"}, "prob", {{"axis","-1"},{"mask_fill","-1e30"}}},
-      {OpKind::BatchMatMul, "pv", "", "", {5,3}, {"prob","v"}, "ctx", {}},
-      {OpKind::MatMul, "attn_out", "evoformer_weights", "", {6}, {"ctx"}, "a_out", {}},
-      {OpKind::Add, "res1", "", "", {7,0}, {"a_out","pair_tensor"}, "p1", {}},
-      {OpKind::LayerNorm, "ln1", "", "", {8}, {"p1"}, "p2", {{"normalized_shape","C"}}},
-      {OpKind::MatMul, "fc1", "evoformer_weights", "", {9}, {"p2"}, "p3", {}},
-      {OpKind::Elementwise, "relu", "", "", {10}, {"p3"}, "p4", {}},
-      {OpKind::MatMul, "fc2", "evoformer_weights", "", {11}, {"p4"}, "p5", {}},
-      {OpKind::Add, "res2", "", "", {12,8}, {"p5","p1"}, "pair_tensor_out", {}}};
+      {OpKind::LayerNorm, "ln0", "", "", {}, {"pair_tensor"}, "x_norm", {{"normalized_shape","C"}}},
+      {OpKind::MatMul, "q", "evoformer_weights", "", {0}, {"x_norm"}, "q", {}},
+      {OpKind::MatMul, "k", "evoformer_weights", "", {0}, {"x_norm"}, "k", {}},
+      {OpKind::MatMul, "v", "evoformer_weights", "", {0}, {"x_norm"}, "v", {}},
+      {OpKind::Reshape, "q_seq", "", "", {1}, {"q"}, "q_seq", {{"shape","B*N,N,C"}}},
+      {OpKind::Reshape, "k_seq", "", "", {2}, {"k"}, "k_seq", {{"shape","B*N,N,C"}}},
+      {OpKind::Reshape, "v_seq", "", "", {3}, {"v"}, "v_seq", {{"shape","B*N,N,C"}}},
+      {OpKind::Transpose, "k_t", "", "", {5}, {"k_seq"}, "k_t", {{"dims","0,2,1"}}},
+      {OpKind::BatchMatMul, "qk", "", "", {4,7}, {"q_seq","k_t"}, "score", {}},
+      {OpKind::Softmax, "softmax", "", "", {8}, {"score"}, "prob", {{"axis","-1"}}},
+      {OpKind::BatchMatMul, "pv", "", "", {9,6}, {"prob","v_seq"}, "ctx_flat", {}},
+      {OpKind::Reshape, "ctx", "", "", {10}, {"ctx_flat"}, "ctx", {{"shape","B,N,N,C"}}},
+      {OpKind::MatMul, "attn_out", "evoformer_weights", "", {11}, {"ctx"}, "a_out", {}},
+      {OpKind::Add, "res1", "", "", {12}, {"a_out"}, "p1", {}},
+      {OpKind::LayerNorm, "ln1", "", "", {13}, {"p1"}, "p2", {{"normalized_shape","C"}}},
+      {OpKind::MatMul, "fc1", "evoformer_weights", "", {14}, {"p2"}, "p3", {}},
+      {OpKind::Elementwise, "relu", "", "", {15}, {"p3"}, "p4", {}},
+      {OpKind::MatMul, "fc2", "evoformer_weights", "", {16}, {"p4"}, "p5", {}},
+      {OpKind::Add, "res2", "", "", {17,13}, {"p5","p1"}, "pair_tensor_out", {}}};
   }
   else {
     throw std::invalid_argument("unknown module template: " + type);

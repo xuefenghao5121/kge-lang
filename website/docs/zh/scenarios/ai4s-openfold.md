@@ -239,7 +239,7 @@ TriangleMultiplicationOutgoing GE 图失败原因定位为 batched MatMul 使用
 
 新增 `scripts/bench_ai4s_openfold_attention.py`：真实 OpenFold `TriangleAttention`（c_in=16,c_hidden=4,no_heads=4）在 features.pkl fixture（N=59）上真机 NPU 执行：
 - E2E≈0.886ms；CPU-vs-NPU max_err=1.49e-8；validation ok。
-尚未接入 C++/ACLNN/GE handlers 与 formal TriangleAttentionTemplate。
+后续已由 Slice 2–4 完成真实 C++/ACLNN 28-primitive ScenarioPlan 与 GE GraphBuilder 验证。
 
 
 ## OpenFold TriangleAttention GE 验证（Slice 4）
@@ -255,3 +255,17 @@ TriangleMultiplicationOutgoing GE 图失败原因定位为 batched MatMul 使用
   - 全部 `validation_ok=1`。
 
 该结果完成 TriangleAttention 的 GE 后端覆盖，并与 ACLNN 侧 28-primitive ScenarioPlan/validation 结果一致；同后端对比仍按 GE baseline vs KGE+GE 策略口径记录。
+
+
+## EvoformerSmallStack 真实执行验证（ACLNN）
+
+已将 `EvoformerSmallStack` 模板修正为 19 个真实可执行 primitives，并新增：
+
+- `cpp/adapters/ai4s/openfold_evoformer_small_handlers.hpp`：LayerNorm / QKV-out Linear / Reshape / Transpose / BatchMatMul / Softmax / residual Add / MLP ReLU handlers；
+- `cpp/adapters/ai4s/kge_evoformer_small_runner.cpp`：真实 C++/ACLNN ScenarioPlan runner；
+- `scripts/bench_ai4s_openfold_evoformer_small_aclnn.py`：使用 OpenFold `LayerNorm`/`Linear` primitives 的真实 reference。
+
+features.pkl fixture（N=59, B=1, C=16, Ch=8, FP32）真机结果：
+- `interpreter_ok=1`，`interpreter_primitives=19`，`registered_handlers=19`；
+- `reference_max_abs_err = 3.81e-6`，`validation_ok=1`；
+- 说明：这是 EvoformerSmallStack 简化 stack 的真实执行验证，不等同于完整 OpenFold EvoformerBlock/Stack 或完整 AF2 pipeline。

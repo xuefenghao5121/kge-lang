@@ -95,4 +95,35 @@ inline kge::progressive::ScenarioPlan build_openfold_triangle_attention_scenario
   return sp;
 }
 
+
+inline kge::progressive::ScenarioPlan build_evoformer_small_stack_scenario(
+    int B, int N, int C, int Ch, uint64_t weight_storage = 1) {
+  using namespace kge::progressive;
+  auto tmpl = ai4s_template("EvoformerSmallStack");
+  RelationModuleInstance in;
+  in.id=1; in.template_type="EvoformerSmallStack"; in.weight_storage=weight_storage;
+  in.dtype=1; in.layout=0; in.shape={B,N,N,C}; in.write_ids={1};
+  auto prims=expand_module_instance(tmpl,in);
+  for(auto& p:prims){
+    const auto& r=p.role;
+    if(r=="q_seq"||r=="k_seq"||r=="v_seq") p.shape={B*N,N,C};
+    else if(r=="k_t") p.shape={B*N,C,N};
+    else if(r=="qk"||r=="softmax") p.shape={B*N,N,N};
+    else if(r=="pv") p.shape={B*N,N,C};
+    else if(r=="fc1"||r=="fc2"||r=="relu") p.shape={B,N,N,Ch};
+    else p.shape={B,N,N,C};
+  }
+  ScenarioPlan sp; sp.instances.push_back(in);
+  for(auto& p:prims) sp.primitives.push_back(std::move(p));
+  for(size_t i=0;i<sp.primitives.size();++i){
+    RelationGroup g;g.id=i+1;g.primitive_ids={sp.primitives[i].id};
+    g.group_key=sp.primitives[i].template_type+":"+sp.primitives[i].role;
+    g.contract={"evoformer primitive group","single","formed from EvoformerSmallStack template",true};
+    sp.groups.push_back(std::move(g));
+  }
+  sp.plan_contract={"EvoformerSmallStack concrete ScenarioPlan","B/N/C/Ch specialized shapes","ready for interpreter handler binding",true};
+  auto vr=verify_scenario_plan(sp); if(!vr.ok) throw std::invalid_argument("EvoformerSmallStack plan invalid: "+vr.reason);
+  return sp;
+}
+
 }  // namespace kge::ai4s

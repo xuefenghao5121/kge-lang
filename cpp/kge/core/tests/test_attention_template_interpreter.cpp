@@ -20,8 +20,8 @@ int main(){
   RelationModuleInstance ie;ie.id=1;ie.template_type="EvoformerSmallStack";ie.weight_storage=1;ie.shape={1,59,59,16};ie.write_ids={1};
   ScenarioPlan ep;ep.instances.push_back(ie);for(auto& p:expand_module_instance(evo,ie))ep.primitives.push_back(std::move(p));
   for(size_t i=0;i<ep.primitives.size();++i){RelationGroup g;g.id=i+1;g.primitive_ids={ep.primitives[i].id};g.contract={"t","1","ok",true};ep.groups.push_back(g);}
-  HandlerRegistry reg2; for(OpKind k:{OpKind::LayerNorm,OpKind::MatMul,OpKind::MaskedSoftmax,OpKind::BatchMatMul,OpKind::Add,OpKind::Elementwise}) reg2.register_op(k,mock);
+  HandlerRegistry reg2; for(OpKind k:{OpKind::LayerNorm,OpKind::MatMul,OpKind::Reshape,OpKind::Transpose,OpKind::Softmax,OpKind::BatchMatMul,OpKind::Add,OpKind::Elementwise}) reg2.register_op(k,mock);
   PrimitiveInterpreter interp2; reg2.install(interp2); auto r2=interp2.execute(ep);
-  if(!r2.ok||r2.stats.executed!=14) return 3;
-  std::cout<<"PASS attention template interpreter: TriangleAttention=17 EvoformerSmallStack=14\n";return 0;
+  if(!r2.ok||r2.stats.executed!=19) return 3;
+  std::cout<<"PASS attention template interpreter: TriangleAttention=17 EvoformerSmallStack=19\n";return 0;
 }
