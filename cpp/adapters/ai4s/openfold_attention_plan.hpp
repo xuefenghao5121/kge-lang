@@ -1,0 +1,55 @@
+#pragma once
+// Work package 1: concrete TriangleAttention instance -> ScenarioPlan.
+#include "ai4s_templates.hpp"
+#include <stdexcept>
+#include <string>
+#include <vector>
+namespace kge::ai4s {
+
+inline kge::progressive::ScenarioPlan build_triangle_attention_scenario(
+    int B, int H, int N, int D, int C, uint64_t weight_storage = 1) {
+  using namespace kge::progressive;
+  auto tmpl = ai4s_template("TriangleAttention");
+  RelationModuleInstance in;
+  in.id = 1;
+  in.template_type = "TriangleAttention";
+  in.weight_storage = weight_storage;
+  in.dtype = 1; in.layout = 0;
+  in.shape = {B, N, N, C};
+  in.write_ids = {1};
+  auto prims = expand_module_instance(tmpl, in);
+  // Specialize shapes per primitive role for concrete attention instance.
+  for (auto& p : prims) {
+    if (p.role == "q_heads" || p.role == "k_heads" || p.role == "v_heads")
+      p.shape = {B, H, N, D};
+    else if (p.role == "q_t" || p.role == "v_t")
+      p.shape = {B, H, N, D};
+    else if (p.role == "k_t")
+      p.shape = {B, H, D, N};
+    else if (p.role == "qk" || p.role == "softmax" || p.role == "attn" || p.role == "av")
+      p.shape = {B, H, N, N};
+    else if (p.role == "ctx_h")
+      p.shape = {B, H, N, D};
+    else if (p.role == "mask_input" || p.role == "mask_tensor")
+      p.shape = {B, N, N};
+    else
+      p.shape = {B, N, N, C};
+  }
+  ScenarioPlan sp;
+  sp.instances.push_back(in);
+  for (auto& p : prims) sp.primitives.push_back(std::move(p));
+  for (size_t i = 0; i < sp.primitives.size(); ++i) {
+    RelationGroup g; g.id = i + 1; g.primitive_ids = {sp.primitives[i].id};
+    g.group_key = sp.primitives[i].template_type + ":" + sp.primitives[i].role;
+    g.contract = {"attention primitive group", "single", "formed from TriangleAttentionTemplate", true};
+    sp.groups.push_back(std::move(g));
+  }
+  sp.plan_contract = {"TriangleAttention concrete ScenarioPlan",
+                      "B/H/N/D/C specialized primitive shapes",
+                      "ready for interpreter handler binding", true};
+  auto vr = verify_scenario_plan(sp);
+  if (!vr.ok) throw std::invalid_argument("TriangleAttention plan invalid: " + vr.reason);
+  return sp;
+}
+
+}  // namespace kge::ai4s
