@@ -82,6 +82,38 @@ inline kge::progressive::RelationModuleTemplate ai4s_template(const std::string&
       {OpKind::MatMul, "out", "attention_weights", "", {13}, {"ctx"}, "out", {}},
       {OpKind::Add, "residual", "", "", {14}, {"out"}, "pair_tensor_out", {}},
       {OpKind::Elementwise, "mask_input", "", "", {}, {"mask"}, "mask_tensor", {{"mask_rank","2"}}}};
+  } else if (type == "OpenFoldTriangleAttention") {
+    t.weight_bindings = {"attention_weights"};
+    t.inputs = {"pair_tensor", "mask"}; t.outputs = {"pair_tensor_out"};
+    t.primitives = {
+      {OpKind::LayerNorm, "ln", "", "", {}, {"pair_tensor"}, "x_norm", {{"normalized_shape","C"}}},
+      {OpKind::MatMul, "tri", "attention_weights", "", {0}, {"x_norm"}, "tri", {}},
+      {OpKind::MatMul, "q", "attention_weights", "", {0}, {"x_norm"}, "q", {}},
+      {OpKind::MatMul, "k", "attention_weights", "", {0}, {"x_norm"}, "k", {}},
+      {OpKind::MatMul, "v", "attention_weights", "", {0}, {"x_norm"}, "v", {}},
+      {OpKind::MatMul, "g", "attention_weights", "", {0}, {"x_norm"}, "g", {}},
+      {OpKind::Reshape, "q_heads", "", "", {2}, {"q"}, "q_h", {{"shape","B,N,N,H,D"}}},
+      {OpKind::Reshape, "k_heads", "", "", {3}, {"k"}, "k_h", {{"shape","B,N,N,H,D"}}},
+      {OpKind::Reshape, "v_heads", "", "", {4}, {"v"}, "v_h", {{"shape","B,N,N,H,D"}}},
+      {OpKind::Transpose, "q_t", "", "", {6}, {"q_h"}, "q_t", {{"dims","0,1,3,2,4"}}},
+      {OpKind::Transpose, "k_t", "", "", {7}, {"k_h"}, "k_t", {{"dims","0,1,3,2,4"}}},
+      {OpKind::Transpose, "k_tt", "", "", {10}, {"k_t"}, "k_tt", {{"dims","0,1,2,4,3"}}},
+      {OpKind::BatchMatMul, "qk", "", "", {9,11}, {"q_t","k_tt"}, "scores", {}},
+      {OpKind::Transpose, "tri_bias", "", "", {1}, {"tri"}, "tri_bias", {{"dims","0,3,1,2"}}},
+      {OpKind::Reshape, "tri_bias_view", "", "", {13}, {"tri_bias"}, "tri_bias_v", {{"shape","B,1,H,N,N"}}},
+      {OpKind::Elementwise, "mask_input", "", "", {}, {"mask"}, "mask_bias", {{"mask_fill","1e9"}}},
+      {OpKind::Add, "mask_add", "", "", {12,15}, {"scores","mask_bias"}, "scores_mask", {}},
+      {OpKind::Add, "tri_add", "", "", {16,14}, {"scores_mask","tri_bias_v"}, "scores_bias", {}},
+      {OpKind::Softmax, "softmax", "", "", {17}, {"scores_bias"}, "attn", {{"axis","-1"}}},
+      {OpKind::Transpose, "v_t", "", "", {8}, {"v_h"}, "v_t", {{"dims","0,1,3,2,4"}}},
+      {OpKind::BatchMatMul, "av", "", "", {18,19}, {"attn","v_t"}, "ctx", {}},
+      {OpKind::Transpose, "out_t", "", "", {20}, {"ctx"}, "ctx_t", {{"dims","0,1,3,2,4"}}},
+      {OpKind::Reshape, "out_flat", "", "", {21}, {"ctx_t"}, "ctx_flat", {{"shape","B,N,N,H*D"}}},
+      {OpKind::Reshape, "g_heads", "", "", {5}, {"g"}, "g_h", {{"shape","B,N,N,H,D"}}},
+      {OpKind::Elementwise, "sigmoid_g", "", "", {23}, {"g_h"}, "g_sig", {}},
+      {OpKind::Mul, "gate", "", "", {22,24}, {"ctx_flat","g_sig"}, "gated", {}},
+      {OpKind::Reshape, "gated_flat", "", "", {25}, {"gated"}, "gated_flat", {{"shape","B,N,N,H*D"}}},
+      {OpKind::MatMul, "out", "attention_weights", "", {26}, {"gated_flat"}, "out", {}}};
   } else if (type == "EvoformerSmallStack") {
     t.weight_bindings = {"evoformer_weights"};
     t.inputs = {"pair_tensor", "mask"}; t.outputs = {"pair_tensor_out"};

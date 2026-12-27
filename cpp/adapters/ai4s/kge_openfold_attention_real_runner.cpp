@@ -1,0 +1,61 @@
+#include "aclnn_primitive_backend.hpp"
+#include "openfold_triangle_attention_real_handlers.hpp"
+#include "openfold_attention_plan.hpp"
+#include <fstream>
+#include <iostream>
+using namespace kge::aclnn;
+
+int main(int argc, char** argv) {
+  std::string bin, out;
+  for (int i=1;i<argc;++i) {
+    std::string a=argv[i]; auto nx=[&]()->const char*{return (i+1<argc)?argv[++i]:"";};
+    if (a=="--bin") bin=nx(); else if (a=="--out") out=nx();
+  }
+  if (bin.empty()||out.empty()) { std::cerr<<"usage: --bin in --out out\n"; return 2; }
+  try {
+    std::ifstream f(bin,std::ios::binary); if(!f) throw std::runtime_error("open bin");
+    int hdr[5]; f.read((char*)hdr,sizeof(hdr));
+    int B=hdr[0],N=hdr[1],C=hdr[2],H=hdr[3],D=hdr[4];
+    auto z=rd(f,size_t(B)*N*N*C);
+    auto mask=rd(f,size_t(B)*N*N);
+    auto lng=rd(f,C); auto lnb=rd(f,C);
+    auto tw=rd(f,size_t(H)*C);
+    auto qw=rd(f,size_t(H*D)*C); auto kw=rd(f,size_t(H*D)*C); auto vw=rd(f,size_t(H*D)*C);
+    for (auto& v : qw) v *= 1.0f / std::sqrt(float(D));
+    auto gw=rd(f,size_t(H*D)*C); auto gb=rd(f,H*D);
+    auto ow=rd(f,size_t(C)*H*D); auto ob=rd(f,C);
+    aclInit(nullptr); aclrtSetDevice(0);
+    Eng e; e.model_rows=size_t(B)*N*N; chk(aclrtCreateStream(&e.st),"stream");
+    MTensor zin=alloc_t(e,{B,N,N,C}); upload(zin.d,z);
+    MTensor lg=alloc_t(e,{C}); upload(lg.d,lng);
+    MTensor lb=alloc_t(e,{C}); upload(lb.d,lnb);
+    std::vector<float> zero_h(size_t(H*D),0.0f), zero_t(size_t(H),0.0f);
+    Lin tri,q,k,v,g,o;
+    tri.init(e,C,H,tw,zero_t);
+    q.init(e,C,H*D,qw,zero_h); k.init(e,C,H*D,kw,zero_h); v.init(e,C,H*D,vw,zero_h);
+    g.init(e,C,H*D,gw,gb); o.init(e,H*D,C,ow,ob);
+    MTensor mask_bias=make_openfold_mask_bias(e,mask,B,N);
+    std::vector<std::unique_ptr<MTensor>> pool;
+    kge::progressive::HandlerRegistry reg;
+    RealTriangleAttentionContext ctx{e,zin,lg,lb,&mask_bias,tri,q,k,v,g,o,B,H,N,D,C,pool};
+    bind_real_triangle_attention_handlers(reg,ctx);
+    auto sp=kge::ai4s::build_openfold_triangle_attention_scenario(B,H,N,D,C);
+    auto miss=reg.missing_for(sp);
+    if(!miss.empty()) throw std::runtime_error("missing handler: "+miss[0]);
+    kge::progressive::PrimitiveInterpreter interp; reg.install(interp);
+    auto ir=interp.execute(sp);
+    if(!ir.ok) throw std::runtime_error("interpreter failed: "+ir.error);
+    uint64_t out_id=0;
+    for(size_t i=0;i<sp.primitives.size();++i) if(sp.primitives[i].role=="out") out_id=(1ULL<<16)|(i+1);
+    auto it=ir.outputs.find(out_id);
+    if(it==ir.outputs.end()) throw std::runtime_error("missing out output");
+    MTensor zout=*static_cast<MTensor*>(it->second.data);
+    chk(aclrtSynchronizeStream(e.st),"sync");
+    size_t n=size_t(B)*N*N*C; std::vector<float> h(n);
+    chk(aclrtMemcpy(h.data(),n*4,zout.d,n*4,ACL_MEMCPY_DEVICE_TO_HOST),"d2h");
+    std::ofstream fo(out,std::ios::binary); fo.write((char*)h.data(),h.size()*4);
+    std::cout<<"{\"backend\":\"aclnn\",\"module\":\"OpenFoldTriangleAttention\",\"slice\":2,\"B\":"<<B<<",\"H\":"<<H<<",\"N\":"<<N<<",\"D\":"<<D<<",\"C\":"<<C<<",\"interpreter_ok\":1,\"interpreter_primitives\":"<<sp.primitives.size()<<",\"registered_handlers\":"<<reg.size()<<"}\n";
+    e.collect();
+  } catch(std::exception& ex) { std::cerr<<"ERROR: "<<ex.what()<<"\n"; return 1; }
+  return 0;
+}
