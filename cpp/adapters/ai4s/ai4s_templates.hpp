@@ -75,12 +75,13 @@ inline kge::progressive::RelationModuleTemplate ai4s_template(const std::string&
       {OpKind::Transpose, "q_t", "", "", {4}, {"q_h"}, "q_t", {{"dims","0,2,1,3"}}},
       {OpKind::Transpose, "k_t", "", "", {5}, {"k_h"}, "k_t", {{"dims","0,2,3,1"}}},
       {OpKind::BatchMatMul, "qk", "", "", {7,8}, {"q_t","k_t"}, "scores", {}},
-      {OpKind::MaskedSoftmax, "softmax", "", "", {9}, {"scores"}, "attn", {{"axis","-1"},{"mask_fill","-1e30"}}},
+      {OpKind::MaskedSoftmax, "softmax", "", "", {9,16}, {"scores","mask_tensor"}, "attn", {{"axis","-1"},{"mask_fill","-1e30"}}},
       {OpKind::Transpose, "v_t", "", "", {6}, {"v_h"}, "v_t", {{"dims","0,2,1,3"}}},
       {OpKind::BatchMatMul, "av", "", "", {10,11}, {"attn","v_t"}, "ctx_h", {}},
       {OpKind::Reshape, "merge", "", "", {12}, {"ctx_h"}, "ctx", {{"shape","B,N,I,C"}}},
       {OpKind::MatMul, "out", "attention_weights", "", {13}, {"ctx"}, "out", {}},
-      {OpKind::Add, "residual", "", "", {14,0}, {"out","pair_tensor"}, "pair_tensor_out", {}}};
+      {OpKind::Add, "residual", "", "", {14,0}, {"out","pair_tensor"}, "pair_tensor_out", {}},
+      {OpKind::Elementwise, "mask_input", "", "", {}, {"mask"}, "mask_tensor", {{"mask_rank","2"}}}};
   } else if (type == "EvoformerSmallStack") {
     t.weight_bindings = {"evoformer_weights"};
     t.inputs = {"pair_tensor", "mask"}; t.outputs = {"pair_tensor_out"};
