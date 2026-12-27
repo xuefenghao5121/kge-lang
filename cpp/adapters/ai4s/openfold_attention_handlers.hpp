@@ -51,4 +51,27 @@ inline void bind_masked_softmax_handler(kge::progressive::HandlerRegistry& reg,
       });
 }
 
+
+inline void bind_masked_softmax_from_host_mask(
+    kge::progressive::HandlerRegistry& reg, Eng& e, int64_t axis,
+    int B, int H, int N, int N2, const std::vector<float>& host_mask,
+    float mask_fill, std::vector<std::unique_ptr<MTensor>>& pool) {
+  auto host_bias = build_mask_bias(host_mask, B, H, N, N2, mask_fill);
+  MTensor bias = alloc_t(e, {B, H, N, N2});
+  upload(bias.d, host_bias);
+  reg.register_key("MaskedSoftmax:softmax",
+      [&e, axis, B, H, N, N2, bias, &pool](
+          const kge::progressive::PrimitiveRelation&,
+          const std::vector<kge::progressive::ExecValue>& args,
+          kge::progressive::ExecContext&) {
+        if (args.empty()) throw std::runtime_error("MaskedSoftmax missing scores");
+        MTensor* scores = static_cast<MTensor*>(args[0].data);
+        MTensor tmp = alloc_t(e, {B,H,N,N2});
+        MTensor out = alloc_t(e, {B,H,N,N2});
+        aclTensor* bcast = Eng::mk(bias.d, {B,H,N,N2});
+        e.masked_softmax(scores->t, bcast, axis, tmp.t, out.t);
+        pool.push_back(std::make_unique<MTensor>(std::move(out)));
+        kge::progressive::ExecValue v; v.data = pool.back().get(); return v;
+      });
+}
 }  // namespace kge::aclnn
