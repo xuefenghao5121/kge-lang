@@ -240,3 +240,18 @@ TriangleMultiplicationOutgoing GE 图失败原因定位为 batched MatMul 使用
 新增 `scripts/bench_ai4s_openfold_attention.py`：真实 OpenFold `TriangleAttention`（c_in=16,c_hidden=4,no_heads=4）在 features.pkl fixture（N=59）上真机 NPU 执行：
 - E2E≈0.886ms；CPU-vs-NPU max_err=1.49e-8；validation ok。
 尚未接入 C++/ACLNN/GE handlers 与 formal TriangleAttentionTemplate。
+
+
+## OpenFold TriangleAttention GE 验证（Slice 4）
+
+新增 `scripts/ge_openfold_attention_adapter.py`，基于 GE ES GraphBuilder 构建真实 OpenFold `TriangleAttention`（c_in=16,c_hidden=4,no_heads=4）图并执行。features.pkl fixture，FP32，真机结果：
+
+- 单蛋白 N=59：
+  - GE individual/padded：E2E≈0.97–1.02ms，max_abs_err=5.07e-7，validation ok。
+- 多蛋白 `[59,59,48,48,32,32]`：
+  - individual（6 组）：6.2199ms，max_abs_err=5.07e-7；
+  - grouped_by_length（3 组）：3.1268ms，max_abs_err=5.07e-7；
+  - padded_batch（1 组）：4.9284ms，max_abs_err=5.07e-7；
+  - 全部 `validation_ok=1`。
+
+该结果完成 TriangleAttention 的 GE 后端覆盖，并与 ACLNN 侧 28-primitive ScenarioPlan/validation 结果一致；同后端对比仍按 GE baseline vs KGE+GE 策略口径记录。

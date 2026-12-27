@@ -247,3 +247,18 @@ TriangleMultiplicationOutgoing GE failure was located to using `MatMulV2` for 3D
 Added `scripts/bench_ai4s_openfold_attention.py`: real OpenFold `TriangleAttention` (c_in=16,c_hidden=4,no_heads=4) on features.pkl fixture (N=59), real NPU execution:
 - E2E~0.886ms; CPU-vs-NPU max_err=1.49e-8; validation ok.
 C++/ACLNN/GE handlers and formal TriangleAttentionTemplate are not yet integrated.
+
+
+## OpenFold TriangleAttention GE validation (Slice 4)
+
+Added `scripts/ge_openfold_attention_adapter.py` to build the real OpenFold `TriangleAttention` graph with GE ES GraphBuilder (c_in=16,c_hidden=4,no_heads=4) and execute on NPU. `features.pkl` fixture, FP32, real-device results:
+
+- Single protein N=59:
+  - GE individual/padded: E2E≈0.97–1.02ms, max_abs_err=5.07e-7, validation ok.
+- Multi-protein `[59,59,48,48,32,32]`:
+  - individual (6 groups): 6.2199ms, max_abs_err=5.07e-7;
+  - grouped_by_length (3 groups): 3.1268ms, max_abs_err=5.07e-7;
+  - padded_batch (1 group): 4.9284ms, max_abs_err=5.07e-7;
+  - all `validation_ok=1`.
+
+This completes GE backend coverage for TriangleAttention, consistent with the ACLNN-side 28-primitive ScenarioPlan validation; same-backend comparison remains GE baseline vs KGE+GE strategies.
