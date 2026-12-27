@@ -3,6 +3,7 @@
 #include "openfold_attention_plan.hpp"
 #include <fstream>
 #include <iostream>
+#include <chrono>
 using namespace kge::aclnn;
 
 int main(int argc, char** argv) {
@@ -39,6 +40,7 @@ int main(int argc, char** argv) {
     kge::progressive::HandlerRegistry reg;
     RealTriangleAttentionContext ctx{e,zin,lg,lb,&mask_bias,tri,q,k,v,g,o,B,H,N,D,C,pool};
     bind_real_triangle_attention_handlers(reg,ctx);
+    auto t0=std::chrono::high_resolution_clock::now();
     auto sp=kge::ai4s::build_openfold_triangle_attention_scenario(B,H,N,D,C);
     auto miss=reg.missing_for(sp);
     if(!miss.empty()) throw std::runtime_error("missing handler: "+miss[0]);
@@ -51,10 +53,12 @@ int main(int argc, char** argv) {
     if(it==ir.outputs.end()) throw std::runtime_error("missing out output");
     MTensor zout=*static_cast<MTensor*>(it->second.data);
     chk(aclrtSynchronizeStream(e.st),"sync");
+    auto t1=std::chrono::high_resolution_clock::now();
+    double ms=std::chrono::duration<double,std::milli>(t1-t0).count();
     size_t n=size_t(B)*N*N*C; std::vector<float> h(n);
     chk(aclrtMemcpy(h.data(),n*4,zout.d,n*4,ACL_MEMCPY_DEVICE_TO_HOST),"d2h");
     std::ofstream fo(out,std::ios::binary); fo.write((char*)h.data(),h.size()*4);
-    std::cout<<"{\"backend\":\"aclnn\",\"module\":\"OpenFoldTriangleAttention\",\"slice\":2,\"B\":"<<B<<",\"H\":"<<H<<",\"N\":"<<N<<",\"D\":"<<D<<",\"C\":"<<C<<",\"interpreter_ok\":1,\"interpreter_primitives\":"<<sp.primitives.size()<<",\"registered_handlers\":"<<reg.size()<<"}\n";
+    std::cout<<"{\"backend\":\"aclnn\",\"module\":\"OpenFoldTriangleAttention\",\"slice\":2,\"B\":"<<B<<",\"H\":"<<H<<",\"N\":"<<N<<",\"D\":"<<D<<",\"C\":"<<C<<",\"interpreter_ok\":1,\"interpreter_primitives\":"<<sp.primitives.size()<<",\"registered_handlers\":"<<reg.size()<<",\"e2e_ms\":"<<ms<<"}\n";
     e.collect();
   } catch(std::exception& ex) { std::cerr<<"ERROR: "<<ex.what()<<"\n"; return 1; }
   return 0;
