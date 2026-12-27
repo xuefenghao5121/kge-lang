@@ -80,7 +80,7 @@ inline kge::progressive::RelationModuleTemplate ai4s_template(const std::string&
       {OpKind::BatchMatMul, "av", "", "", {10,11}, {"attn","v_t"}, "ctx_h", {}},
       {OpKind::Reshape, "merge", "", "", {12}, {"ctx_h"}, "ctx", {{"shape","B,N,I,C"}}},
       {OpKind::MatMul, "out", "attention_weights", "", {13}, {"ctx"}, "out", {}},
-      {OpKind::Add, "residual", "", "", {14,0}, {"out","pair_tensor"}, "pair_tensor_out", {}},
+      {OpKind::Add, "residual", "", "", {14}, {"out"}, "pair_tensor_out", {}},
       {OpKind::Elementwise, "mask_input", "", "", {}, {"mask"}, "mask_tensor", {{"mask_rank","2"}}}};
   } else if (type == "EvoformerSmallStack") {
     t.weight_bindings = {"evoformer_weights"};
