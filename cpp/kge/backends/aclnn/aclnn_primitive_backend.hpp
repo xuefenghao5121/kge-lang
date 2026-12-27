@@ -52,6 +52,13 @@ struct Eng {
     chk(aclnnSoftmaxGetWorkspaceSize(x,dim,o,&ws,&ex),"softmax ws");
     void* d=nullptr; ws_alloc(ws,&d); chk(aclnnSoftmax(d,ws,ex,st),"softmax");
   }
+  // Masked softmax over last dim: mask_bias must have masked entries at
+  // mask_fill (e.g. -1e30) and 0 for valid entries, broadcastable to scores.
+  void masked_softmax(aclTensor* scores, aclTensor* mask_bias, int64_t dim,
+                      aclTensor* tmp, aclTensor* out) {
+    add(scores, mask_bias, tmp);
+    softmax(tmp, dim, out);
+  }
   void add(aclTensor* a,aclTensor* b,aclTensor* o){
     uint64_t ws=0; aclOpExecutor* ex=nullptr; float alpha_v=1.0f;
     aclScalar* alpha=aclCreateScalar(&alpha_v,ACL_FLOAT);
