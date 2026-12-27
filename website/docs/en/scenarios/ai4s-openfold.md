@@ -327,3 +327,25 @@ Same-backend steady gains vs ACLNN direct individual: grouped_by_length ≈1.21�
 | KGE+ACLNN padded_batch | 1 | **9.97ms** | **9.93ms** | **530.68ms** | ok |
 
 Same-backend steady gains vs ACLNN direct individual: grouped_by_length ≈1.28×, padded_batch ≈2.24×; single individual interpreter is flat vs direct.
+
+
+### Cold timing audit: real first execution, but dominated by first ACLNN initialization
+
+To verify whether cold_ms is genuine or affected by pre-caching/pre-warming:
+
+- Timing boundary: `aclInit`, `aclrtSetDevice`, stream creation, weight/input upload and ScenarioPlan/registry setup are outside timing. **cold is the first `PrimitiveInterpreter::execute` (or `--direct` ACLNN op sequence) in a fresh process plus `aclrtSynchronizeStream`**; no warmup or pre-caching happens before cold. The parent Python process only runs the CPU reference and dumps the binary; it executes no ACLNN ops.
+- Added split fields `cold_execute_ms` (host submission) and `cold_sync_ms`; also fixed the earlier issue where `e.collect()` was inside timing (cleanup is now outside timing).
+- Measured (warmup=3, iters=10, multiple fresh processes):
+
+| Module/path | cold_ms | cold_execute_ms | cold_sync_ms | steady_median_ms |
+|---|---:|---:|---:|---:|
+| TriangleAttention interpreter | 511.69 | 509.48 | 2.21 | 8.59 |
+| TriangleAttention direct baseline | 515.30 | 512.90 | 2.40 | 8.58 |
+| EvoformerSmallStack interpreter | 503.03 | 503.03 | 0.0009 | 4.47 |
+| EvoformerSmallStack direct baseline | 514.69 | 514.69 | 0.0011 | 4.48 |
+
+Conclusion:
+- cold is not fabricated by pre-caching or back-calculated after warmup; it is real fresh-process first-execution time;
+- however it is almost entirely **host-side first ACLNN operator loading/initialization (~500–515ms)**, not model computation. Direct and interpreter show the same fixed overhead, and repeated fresh processes stay around ~500ms, so there is no cross-process pre-warming/cache;
+- therefore cold must not be presented as pure model cold compute time. The multi-protein `cold_ms_sum` is the sum of per-group subprocess first-init overhead; grouped/padded cold reduction mainly comes from fewer groups/processes, not faster single-model compute;
+- formal model performance uses steady median/min (post-warmup in the same process; cleanup/validation/IO excluded). Cold is reported only as "fresh-process first execute including ACLNN initialization".

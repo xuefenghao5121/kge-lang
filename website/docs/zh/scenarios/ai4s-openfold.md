@@ -320,3 +320,25 @@ TriangleAttention 与 EvoformerSmallStack 的 C++/ACLNN runner 现已支持 `--w
 | KGE+ACLNN padded_batch | 1 | **9.97ms** | **9.93ms** | **530.68ms** | ok |
 
 同后端稳态收益（相对 ACLNN direct individual）：grouped_by_length ≈1.28×，padded_batch ≈2.24×；单条 individual interpreter 与 direct 持平。
+
+
+### Cold 口径核查：真实首次执行，但包含 ACLNN 首次初始化
+
+针对 cold_ms 是否存在提前预缓存/虚假口径，做了拆分计时核查：
+
+- 计时结构：`aclInit`、`aclrtSetDevice`、stream 创建、权重/输入上传、ScenarioPlan/registry 构建均在计时外；**cold 是 fresh process 中第一次 `PrimitiveInterpreter::execute`（或 `--direct` 直接 ACLNN op 序列）+ `aclrtSynchronizeStream`**，计时前没有任何 warmup 或预缓存；父 Python 进程只做 CPU reference/文件 dump，不执行 ACLNN 算子。
+- 新增拆分字段：`cold_execute_ms`（host 提交阶段）与 `cold_sync_ms`；同时修正先前 `e.collect()` 落在计时区间内的问题，现在 cleanup 在计时外。
+- 实测（warmup=3, iters=10，多次 fresh process）：
+
+| 模块/路径 | cold_ms | cold_execute_ms | cold_sync_ms | steady_median_ms |
+|---|---:|---:|---:|---:|
+| TriangleAttention interpreter | 511.69 | 509.48 | 2.21 | 8.59 |
+| TriangleAttention direct baseline | 515.30 | 512.90 | 2.40 | 8.58 |
+| EvoformerSmallStack interpreter | 503.03 | 503.03 | 0.0009 | 4.47 |
+| EvoformerSmallStack direct baseline | 514.69 | 514.69 | 0.0011 | 4.48 |
+
+结论：
+- cold 不是预缓存造成的假数据，也不是 warmup 后倒推；它是真实 fresh-process 首次执行时间；
+- 但它几乎全部来自 **host 侧第一次 ACLNN 算子加载/初始化（约 500–515ms）**，不是模型计算本身；direct 与 interpreter 都有相同固定开销，多次 fresh process 仍稳定在约 500ms，说明没有跨进程预缓存；
+- 因此不能把 cold 当作“纯模型冷启动计算时间”；多蛋白表里的 `cold_ms_sum` 是各组子进程首次初始化开销之和，grouped/padded 的 cold 下降主要来自分组数/进程数减少，而不是单次模型计算变快；
+- 正式模型性能判断使用 steady median/min（同进程 warmup 后计时，cleanup/validation/IO 均在计时外）；cold 仅作为“fresh-process 首次执行（含 ACLNN 初始化）”口径记录，并明确标注。

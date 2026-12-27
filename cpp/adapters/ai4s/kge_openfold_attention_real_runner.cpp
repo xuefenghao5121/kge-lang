@@ -52,7 +52,8 @@ int main(int argc, char** argv) {
     uint64_t out_id=0;
     for(size_t i=0;i<sp.primitives.size();++i) if(sp.primitives[i].role=="out") out_id=(1ULL<<16)|(i+1);
     kge::progressive::PrimitiveInterpreter interp; if(!direct) reg.install(interp);
-    auto run_once=[&]()->std::pair<double,MTensor*>{
+    struct RunStat{double exec=0,sync=0,total=0;MTensor* out=nullptr;};
+    auto run_once=[&]()->RunStat{
       auto t0=std::chrono::high_resolution_clock::now();
       MTensor* out_ptr=nullptr;
       if(direct) { out_ptr=run_direct_triangle_attention(ctx); }
@@ -63,23 +64,33 @@ int main(int argc, char** argv) {
         if(it==ir.outputs.end()) throw std::runtime_error("missing out output");
         out_ptr=static_cast<MTensor*>(it->second.data);
       }
-      chk(aclrtSynchronizeStream(e.st),"sync"); e.collect();
       auto t1=std::chrono::high_resolution_clock::now();
-      return {std::chrono::duration<double,std::milli>(t1-t0).count(),out_ptr};
+      chk(aclrtSynchronizeStream(e.st),"sync");
+      auto t2=std::chrono::high_resolution_clock::now();
+      e.collect();
+      RunStat rs; rs.exec=std::chrono::duration<double,std::milli>(t1-t0).count();
+      rs.sync=std::chrono::duration<double,std::milli>(t2-t1).count();
+      rs.total=rs.exec+rs.sync; rs.out=out_ptr; return rs;
     };
     auto cold=run_once();
-    MTensor* last_out=cold.second;
-    for(int w=0;w<warmup;++w) last_out=run_once().second;
-    std::vector<double> steady;
-    for(int it=0;it<iters;++it){auto r=run_once();last_out=r.second;steady.push_back(r.first);}
-    std::sort(steady.begin(),steady.end());
-    double min_ms=steady.front();
-    double med_ms=steady.size()%2?steady[steady.size()/2]:0.5*(steady[steady.size()/2-1]+steady[steady.size()/2]);
+    MTensor* last_out=cold.out;
+    for(int w=0;w<warmup;++w) last_out=run_once().out;
+    std::vector<double> steady,steady_exec,steady_sync;
+    for(int it=0;it<iters;++it){auto r=run_once();last_out=r.out;steady.push_back(r.total);steady_exec.push_back(r.exec);steady_sync.push_back(r.sync);}
+    std::sort(steady.begin(),steady.end()); std::sort(steady_exec.begin(),steady_exec.end()); std::sort(steady_sync.begin(),steady_sync.end());
+    auto medv=[](const std::vector<double>& v){return v.size()%2?v[v.size()/2]:0.5*(v[v.size()/2-1]+v[v.size()/2]);};
+    double min_ms=steady.front(); double med_ms=medv(steady);
+    double med_exec=medv(steady_exec), med_sync=medv(steady_sync);
     MTensor zout=*last_out;
     size_t n=size_t(B)*N*N*C; std::vector<float> h(n);
     chk(aclrtMemcpy(h.data(),n*4,zout.d,n*4,ACL_MEMCPY_DEVICE_TO_HOST),"d2h");
     std::ofstream fo(out,std::ios::binary); fo.write((char*)h.data(),h.size()*4);
-    std::cout<<"{\"backend\":\"aclnn\",\"module\":\"OpenFoldTriangleAttention\",\"slice\":2,\"B\":"<<B<<",\"H\":"<<H<<",\"N\":"<<N<<",\"D\":"<<D<<",\"C\":"<<C<<",\"interpreter_ok\":1,\"interpreter_primitives\":"<<sp.primitives.size()<<",\"registered_handlers\":"<<(direct?0:reg.size())<<",\"path\":\""<<(direct?"aclnn_direct_baseline":"kge_aclnn_interpreter")<<"\",\"cold_ms\":"<<cold.first<<",\"steady_median_ms\":"<<med_ms<<",\"steady_min_ms\":"<<min_ms<<",\"warmup_iters\":"<<warmup<<",\"steady_iters\":"<<iters<<",\"e2e_ms\":"<<med_ms<<"}\n";
+    std::cout<<"{\"backend\":\"aclnn\",\"module\":\"OpenFoldTriangleAttention\",\"slice\":2,\"B\":"<<B<<",\"H\":"<<H<<",\"N\":"<<N<<",\"D\":"<<D<<",\"C\":"<<C
+    <<",\"interpreter_ok\":1,\"interpreter_primitives\":"<<sp.primitives.size()<<",\"registered_handlers\":"<<(direct?0:reg.size())
+    <<",\"path\":\""<<(direct?"aclnn_direct_baseline":"kge_aclnn_interpreter")<<"\""
+    <<",\"cold_ms\":"<<cold.total<<",\"cold_execute_ms\":"<<cold.exec<<",\"cold_sync_ms\":"<<cold.sync
+    <<",\"steady_execute_median_ms\":"<<med_exec<<",\"steady_sync_median_ms\":"<<med_sync<<",\"steady_median_ms\":"<<med_ms<<",\"steady_min_ms\":"<<min_ms
+    <<",\"warmup_iters\":"<<warmup<<",\"steady_iters\":"<<iters<<",\"e2e_ms\":"<<med_ms<<"}\n";
     e.collect();
   } catch(std::exception& ex) { std::cerr<<"ERROR: "<<ex.what()<<"\n"; return 1; }
   return 0;
