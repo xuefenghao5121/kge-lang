@@ -6,6 +6,28 @@
 
 namespace kge::aclnn {
 
+// Convert a pair mask [B,N,N2] into attention mask bias [B,H,N,N2]:
+// valid entries -> 0, masked entries -> mask_fill (broadcast across heads).
+inline std::vector<float> build_mask_bias(const std::vector<float>& mask,
+                                          int B, int H, int N, int N2,
+                                          float mask_fill = -1e30f) {
+  if (mask.size() != static_cast<size_t>(B) * N * N2)
+    throw std::invalid_argument("mask_bias: mask size mismatch");
+  std::vector<float> out(static_cast<size_t>(B) * H * N * N2);
+  for (int b = 0; b < B; ++b) {
+    for (int h = 0; h < H; ++h) {
+      for (int i = 0; i < N; ++i) {
+        for (int j = 0; j < N2; ++j) {
+          float m = mask[(static_cast<size_t>(b) * N + i) * N2 + j];
+          out[((static_cast<size_t>(b) * H + h) * N + i) * N2 + j] =
+              (m > 0.5f) ? 0.0f : mask_fill;
+        }
+      }
+    }
+  }
+  return out;
+}
+
 inline void bind_masked_softmax_handler(kge::progressive::HandlerRegistry& reg,
                                         Eng& e, int64_t axis, int64_t B, int64_t H,
                                         int64_t N, int64_t N2,
