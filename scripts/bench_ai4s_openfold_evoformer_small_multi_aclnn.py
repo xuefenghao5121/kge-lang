@@ -14,7 +14,7 @@ def fixture_base(fx,N,cz):
     if emb.shape[1]<8: emb=np.pad(emb,((0,0),(0,8-emb.shape[1])))
     return np.concatenate([np.broadcast_to(emb[:,:8][:,None,:],(N,N,8)),np.broadcast_to(emb[:,-8:][None,:,:],(N,N,8))],axis=-1)[:,:,:cz].astype(np.float32)
 def main():
-    ap=argparse.ArgumentParser();ap.add_argument('--openfold-source',default='');ap.add_argument('--fixture',required=True);ap.add_argument('--lengths',default='59,59,48,48,32,32');a=ap.parse_args()
+    ap=argparse.ArgumentParser();ap.add_argument('--openfold-source',default='');ap.add_argument('--fixture',required=True);ap.add_argument('--warmup',type=int,default=2);ap.add_argument('--iters',type=int,default=5);ap.add_argument('--direct',action='store_true');ap.add_argument('--lengths',default='59,59,48,48,32,32');a=ap.parse_args()
     if a.openfold_source: sys.path.insert(0,a.openfold_source)
     stub()
     from openfold.model.primitives import LayerNorm, Linear
@@ -53,7 +53,7 @@ def main():
         for arr in [zb.reshape(-1),mb.reshape(-1)]+weights: blob.extend(np.ascontiguousarray(arr,dtype=np.float32).tobytes())
         with tempfile.TemporaryDirectory() as td:
             bp=pathlib.Path(td)/'in.bin';op=pathlib.Path(td)/'out.bin';bp.write_bytes(blob)
-            r=subprocess.run([str(RUNNER),'--bin',str(bp),'--out',str(op),'--warmup','0','--iters','1'],capture_output=True,text=True)
+            r=subprocess.run([str(RUNNER),'--bin',str(bp),'--out',str(op),'--warmup',str(a.warmup),'--iters',str(a.iters)] + (['--direct'] if a.direct else []) ,capture_output=True,text=True)
             if r.returncode!=0: raise RuntimeError(f"rc={r.returncode} {r.stdout[-300:]} {r.stderr[-500:]}")
             meta=json.loads(r.stdout.strip().splitlines()[-1]);got=np.frombuffer(op.read_bytes(),dtype=np.float32).reshape(B,N,N,C).copy()
         return meta,got
@@ -65,7 +65,7 @@ def main():
             for i,L in enumerate(lengths): d.setdefault(L,[]).append(i)
             groups=[(L,ids) for L,ids in sorted(d.items())]
         else: groups=[(maxlen,list(range(len(lengths))))]
-        maxerr=0.0;total=0.0;used=[]
+        maxerr=0.0;total=0.0;cold=0.0;mint=0.0;used=[]
         for N,ids in groups:
             if strat=='padded_batch':
                 zb=np.zeros((len(ids),N,N,C),dtype=np.float32);mb=np.zeros((len(ids),N,N),dtype=np.float32)
@@ -73,10 +73,10 @@ def main():
                     L=lengths[i];zb[j,:L,:L,:]=zs[i];mb[j,:L,:L]=1.0
             else:
                 zb=np.stack([zs[i] for i in ids],axis=0).astype(np.float32);mb=np.ones((len(ids),N,N),dtype=np.float32)
-            meta,got=run_group(zb,mb,N);total+=float(meta.get('e2e_ms',0.0));used.append({'N':N,'B':len(ids),'primitives':meta.get('interpreter_primitives')})
+            meta,got=run_group(zb,mb,N);total+=float(meta.get('e2e_ms',0.0));cold+=float(meta.get('cold_ms',0.0));mint+=float(meta.get('steady_min_ms',0.0));used.append({'N':N,'B':len(ids),'primitives':meta.get('interpreter_primitives'),'cold_ms':meta.get('cold_ms'),'steady_median_ms':meta.get('steady_median_ms')})
             for j,i in enumerate(ids):
                 L=lengths[i];maxerr=max(maxerr,float(np.abs(got[j,:L,:L,:]-refs[i]).max()))
-        results[strat]={'groups':len(groups),'proteins':len(lengths),'max_abs_err':maxerr,'validation_ok':int(maxerr<=0.05),'group_details':used,'e2e_ms_sum':round(total,4)}
-    out={'backend':'aclnn','module':'EvoformerSmallStack','precision':'fp32','fixture':'features.pkl','residue_lengths':lengths,'C':C,'Ch':Ch,'results':results,'validation_ok':int(all(v['validation_ok'] for v in results.values()))}
+        results[strat]={'groups':len(groups),'proteins':len(lengths),'max_abs_err':maxerr,'validation_ok':int(maxerr<=0.05),'group_details':used,'e2e_ms_sum':round(total,4),'steady_median_ms_sum':round(total,4),'steady_min_ms_sum':round(mint,4),'cold_ms_sum':round(cold,4)}
+    out={'backend':'aclnn','path':('aclnn_direct_baseline' if a.direct else 'kge_aclnn_interpreter'),'module':'EvoformerSmallStack','precision':'fp32','fixture':'features.pkl','residue_lengths':lengths,'C':C,'Ch':Ch,'results':results,'validation_ok':int(all(v['validation_ok'] for v in results.values()))}
     print(json.dumps(out,ensure_ascii=False,indent=2));sys.exit(0 if out['validation_ok'] else 1)
 if __name__=='__main__': main()

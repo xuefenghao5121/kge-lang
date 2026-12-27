@@ -302,3 +302,28 @@ Added `--direct` direct ACLNN baseline (same weights/input and same ACLNN op seq
 | EvoformerSmallStack (21 primitives) | 4.48 | 4.50 | +0.01ms (~0.3%) | both max_err=3.81e-6, ok |
 
 Conclusion: for single-protein dense modules the PrimitiveInterpreter/HandlerRegistry overhead is tiny (~0.3%), but there is no significant same-backend orchestration gain in this dense case. This matches the OpenFold dense pair/attention negative/boundary evidence; gains should be evaluated on multi-protein relation strategies/GE and not fabricated for single-protein dense runs.
+
+
+## Multi-protein same-backend ACLNN Cold/Steady table (OpenFold TriangleAttention / EvoformerSmallStack)
+
+Multi-protein `[59,59,48,48,32,32]`, features.pkl fixture, FP32, `warmup=2, iters=5`. Under the same ACLNN backend, compare `aclnn_direct_baseline` (direct ACLNN op sequence) with `KGE+ACLNN interpreter` strategies individual / grouped_by_length / padded_batch; all validations pass (TriangleAttention max_err=1.49e-8, EvoformerSmallStack max_err=3.81e-6).
+
+### TriangleAttention (28 primitives)
+| Path/strategy | groups | steady median sum | steady min sum | cold sum | validation |
+|---|---:|---:|---:|---:|---:|
+| ACLNN direct baseline (individual) | 6 | 43.72ms | 39.95ms | 3074.51ms | ok |
+| KGE+ACLNN individual | 6 | 45.39ms | 41.73ms | 3076.97ms | ok |
+| KGE+ACLNN grouped_by_length | 3 | 35.98ms | 35.90ms | 1549.22ms | ok |
+| KGE+ACLNN padded_batch | 1 | **33.20ms** | **33.11ms** | **537.94ms** | ok |
+
+Same-backend steady gains vs ACLNN direct individual: grouped_by_length ≈1.21×, padded_batch ≈1.32×; single individual interpreter is roughly flat vs direct (~+3.8%).
+
+### EvoformerSmallStack (21 primitives)
+| Path/strategy | groups | steady median sum | steady min sum | cold sum | validation |
+|---|---:|---:|---:|---:|---:|
+| ACLNN direct baseline (individual) | 6 | 22.36ms | 22.30ms | 3033.14ms | ok |
+| KGE+ACLNN individual | 6 | 22.41ms | 22.33ms | 3038.05ms | ok |
+| KGE+ACLNN grouped_by_length | 3 | 17.43ms | 16.48ms | 1514.39ms | ok |
+| KGE+ACLNN padded_batch | 1 | **9.97ms** | **9.93ms** | **530.68ms** | ok |
+
+Same-backend steady gains vs ACLNN direct individual: grouped_by_length ≈1.28×, padded_batch ≈2.24×; single individual interpreter is flat vs direct.

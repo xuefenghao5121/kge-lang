@@ -295,3 +295,28 @@ TriangleAttention 与 EvoformerSmallStack 的 C++/ACLNN runner 现已支持 `--w
 | EvoformerSmallStack（21 primitives） | 4.48 | 4.50 | +0.01ms（约 0.3%） | 双方 max_err=3.81e-6，ok |
 
 结论：单蛋白 dense 场景下 PrimitiveInterpreter/HandlerRegistry 编排开销很小（约 0.3%），但同后端未出现显著编排收益；这与“OpenFold dense pair/attention 以负结果/边界证据记录”的定位一致，收益应看多蛋白关系策略/GE等场景，不伪造单蛋白提速。
+
+
+## 多蛋白同后端 ACLNN Cold/Steady 表（OpenFold TriangleAttention / EvoformerSmallStack）
+
+多蛋白 `[59,59,48,48,32,32]`，features.pkl fixture，FP32，`warmup=2, iters=5`，同一底层 ACLNN 基线下比较 `aclnn_direct_baseline`（直接 ACLNN op 序列）与 `KGE+ACLNN interpreter` 的 individual / grouped_by_length / padded_batch 策略；validation 全部通过（TriangleAttention max_err=1.49e-8，EvoformerSmallStack max_err=3.81e-6）。
+
+### TriangleAttention（28 primitives）
+| 路径/策略 | groups | steady median 合计 | steady min 合计 | cold 合计 | validation |
+|---|---:|---:|---:|---:|---:|
+| ACLNN direct baseline（individual） | 6 | 43.72ms | 39.95ms | 3074.51ms | ok |
+| KGE+ACLNN individual | 6 | 45.39ms | 41.73ms | 3076.97ms | ok |
+| KGE+ACLNN grouped_by_length | 3 | 35.98ms | 35.90ms | 1549.22ms | ok |
+| KGE+ACLNN padded_batch | 1 | **33.20ms** | **33.11ms** | **537.94ms** | ok |
+
+同后端稳态收益（相对 ACLNN direct individual）：grouped_by_length ≈1.21×，padded_batch ≈1.32×；单条 individual interpreter 与 direct 基本持平（约 +3.8%）。
+
+### EvoformerSmallStack（21 primitives）
+| 路径/策略 | groups | steady median 合计 | steady min 合计 | cold 合计 | validation |
+|---|---:|---:|---:|---:|---:|
+| ACLNN direct baseline（individual） | 6 | 22.36ms | 22.30ms | 3033.14ms | ok |
+| KGE+ACLNN individual | 6 | 22.41ms | 22.33ms | 3038.05ms | ok |
+| KGE+ACLNN grouped_by_length | 3 | 17.43ms | 16.48ms | 1514.39ms | ok |
+| KGE+ACLNN padded_batch | 1 | **9.97ms** | **9.93ms** | **530.68ms** | ok |
+
+同后端稳态收益（相对 ACLNN direct individual）：grouped_by_length ≈1.28×，padded_batch ≈2.24×；单条 individual interpreter 与 direct 持平。
