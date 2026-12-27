@@ -61,7 +61,7 @@ def main():
         with tempfile.TemporaryDirectory() as td:
             bp=pathlib.Path(td)/'in.bin'; op=pathlib.Path(td)/'out.bin'
             bp.write_bytes(blob)
-            r=subprocess.run([str(RUNNER),'--bin',str(bp),'--out',str(op)],capture_output=True,text=True)
+            r=subprocess.run([str(RUNNER),'--bin',str(bp),'--out',str(op),'--warmup','0','--iters','1'],capture_output=True,text=True)
             if r.returncode!=0:
                 raise RuntimeError(f"runner rc={r.returncode} out={r.stdout[-300:]} err={r.stderr[-500:]}")
             meta=json.loads(r.stdout.strip().splitlines()[-1])

@@ -53,7 +53,7 @@ def main():
         for arr in [zb.reshape(-1),mb.reshape(-1)]+weights: blob.extend(np.ascontiguousarray(arr,dtype=np.float32).tobytes())
         with tempfile.TemporaryDirectory() as td:
             bp=pathlib.Path(td)/'in.bin';op=pathlib.Path(td)/'out.bin';bp.write_bytes(blob)
-            r=subprocess.run([str(RUNNER),'--bin',str(bp),'--out',str(op)],capture_output=True,text=True)
+            r=subprocess.run([str(RUNNER),'--bin',str(bp),'--out',str(op),'--warmup','0','--iters','1'],capture_output=True,text=True)
             if r.returncode!=0: raise RuntimeError(f"rc={r.returncode} {r.stdout[-300:]} {r.stderr[-500:]}")
             meta=json.loads(r.stdout.strip().splitlines()[-1]);got=np.frombuffer(op.read_bytes(),dtype=np.float32).reshape(B,N,N,C).copy()
         return meta,got

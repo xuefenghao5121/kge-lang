@@ -4,13 +4,17 @@
 #include <fstream>
 #include <iostream>
 #include <chrono>
+#include <algorithm>
+#include <vector>
 using namespace kge::aclnn;
 
 int main(int argc, char** argv) {
-  std::string bin, out;
+  std::string bin, out; int warmup=2, iters=5;
   for (int i=1;i<argc;++i) {
     std::string a=argv[i]; auto nx=[&]()->const char*{return (i+1<argc)?argv[++i]:"";};
     if (a=="--bin") bin=nx(); else if (a=="--out") out=nx();
+    else if (a=="--warmup") warmup=std::stoi(nx());
+    else if (a=="--iters") iters=std::stoi(nx());
   }
   if (bin.empty()||out.empty()) { std::cerr<<"usage: --bin in --out out\n"; return 2; }
   try {
@@ -40,25 +44,35 @@ int main(int argc, char** argv) {
     kge::progressive::HandlerRegistry reg;
     RealTriangleAttentionContext ctx{e,zin,lg,lb,&mask_bias,tri,q,k,v,g,o,B,H,N,D,C,pool};
     bind_real_triangle_attention_handlers(reg,ctx);
-    auto t0=std::chrono::high_resolution_clock::now();
     auto sp=kge::ai4s::build_openfold_triangle_attention_scenario(B,H,N,D,C);
     auto miss=reg.missing_for(sp);
     if(!miss.empty()) throw std::runtime_error("missing handler: "+miss[0]);
-    kge::progressive::PrimitiveInterpreter interp; reg.install(interp);
-    auto ir=interp.execute(sp);
-    if(!ir.ok) throw std::runtime_error("interpreter failed: "+ir.error);
     uint64_t out_id=0;
     for(size_t i=0;i<sp.primitives.size();++i) if(sp.primitives[i].role=="out") out_id=(1ULL<<16)|(i+1);
-    auto it=ir.outputs.find(out_id);
-    if(it==ir.outputs.end()) throw std::runtime_error("missing out output");
-    MTensor zout=*static_cast<MTensor*>(it->second.data);
-    chk(aclrtSynchronizeStream(e.st),"sync");
-    auto t1=std::chrono::high_resolution_clock::now();
-    double ms=std::chrono::duration<double,std::milli>(t1-t0).count();
+    kge::progressive::PrimitiveInterpreter interp; reg.install(interp);
+    auto run_once=[&]()->std::pair<double,MTensor*>{
+      auto t0=std::chrono::high_resolution_clock::now();
+      auto ir=interp.execute(sp);
+      if(!ir.ok) throw std::runtime_error("interpreter failed: "+ir.error);
+      chk(aclrtSynchronizeStream(e.st),"sync"); e.collect();
+      auto t1=std::chrono::high_resolution_clock::now();
+      auto it=ir.outputs.find(out_id);
+      if(it==ir.outputs.end()) throw std::runtime_error("missing out output");
+      return {std::chrono::duration<double,std::milli>(t1-t0).count(),static_cast<MTensor*>(it->second.data)};
+    };
+    auto cold=run_once();
+    MTensor* last_out=cold.second;
+    for(int w=0;w<warmup;++w) last_out=run_once().second;
+    std::vector<double> steady;
+    for(int it=0;it<iters;++it){auto r=run_once();last_out=r.second;steady.push_back(r.first);}
+    std::sort(steady.begin(),steady.end());
+    double min_ms=steady.front();
+    double med_ms=steady.size()%2?steady[steady.size()/2]:0.5*(steady[steady.size()/2-1]+steady[steady.size()/2]);
+    MTensor zout=*last_out;
     size_t n=size_t(B)*N*N*C; std::vector<float> h(n);
     chk(aclrtMemcpy(h.data(),n*4,zout.d,n*4,ACL_MEMCPY_DEVICE_TO_HOST),"d2h");
     std::ofstream fo(out,std::ios::binary); fo.write((char*)h.data(),h.size()*4);
-    std::cout<<"{\"backend\":\"aclnn\",\"module\":\"OpenFoldTriangleAttention\",\"slice\":2,\"B\":"<<B<<",\"H\":"<<H<<",\"N\":"<<N<<",\"D\":"<<D<<",\"C\":"<<C<<",\"interpreter_ok\":1,\"interpreter_primitives\":"<<sp.primitives.size()<<",\"registered_handlers\":"<<reg.size()<<",\"e2e_ms\":"<<ms<<"}\n";
+    std::cout<<"{\"backend\":\"aclnn\",\"module\":\"OpenFoldTriangleAttention\",\"slice\":2,\"B\":"<<B<<",\"H\":"<<H<<",\"N\":"<<N<<",\"D\":"<<D<<",\"C\":"<<C<<",\"interpreter_ok\":1,\"interpreter_primitives\":"<<sp.primitives.size()<<",\"registered_handlers\":"<<reg.size()<<",\"cold_ms\":"<<cold.first<<",\"steady_median_ms\":"<<med_ms<<",\"steady_min_ms\":"<<min_ms<<",\"warmup_iters\":"<<warmup<<",\"steady_iters\":"<<iters<<",\"e2e_ms\":"<<med_ms<<"}\n";
     e.collect();
   } catch(std::exception& ex) { std::cerr<<"ERROR: "<<ex.what()<<"\n"; return 1; }
   return 0;

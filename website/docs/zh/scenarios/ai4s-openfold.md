@@ -269,3 +269,17 @@ features.pkl fixture（N=59, B=1, C=16, Ch=8, FP32）真机结果：
 - `interpreter_ok=1`，`interpreter_primitives=19`，`registered_handlers=19`；
 - `reference_max_abs_err = 3.81e-6`，`validation_ok=1`；
 - 说明：这是 EvoformerSmallStack 简化 stack 的真实执行验证，不等同于完整 OpenFold EvoformerBlock/Stack 或完整 AF2 pipeline。
+
+
+## OpenFold ACLNN warmup/iters 性能模式（Cold + Steady）
+
+TriangleAttention 与 EvoformerSmallStack 的 C++/ACLNN runner 现已支持 `--warmup N --iters M`，计时仅覆盖 `PrimitiveInterpreter::execute + stream sync`，输入/权重准备、首次 ACLNN 初始化、输出拷贝和 validation 均在计时外；同时修复了重复执行时 ACLNN executor/workspace 生命周期及 tensor list 复用问题。
+
+真机结果（features.pkl, N=59, B=1, FP32, `warmup=3, iters=10`）：
+
+| 模块 | 冷启动 cold_ms | 稳态 median_ms | 稳态 min_ms | validation |
+|---|---:|---:|---:|---:|
+| TriangleAttention（28 primitives） | 512.65 | 9.43 | 8.53 | max_err=1.49e-8, ok |
+| EvoformerSmallStack（21 primitives） | 512.87 | 4.48 | 4.47 | max_err=3.81e-6, ok |
+
+说明：这是 ACLNN 后端的稳态执行时间；尚未建立同底层 ACLNN baseline，因此暂不能据此宣称同后端 KGE 编排收益。

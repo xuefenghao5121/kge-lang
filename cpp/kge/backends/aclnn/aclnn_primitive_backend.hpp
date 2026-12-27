@@ -28,29 +28,34 @@ using i64=int64_t;
 static void chk(int r,const char* w){if(r)throw std::runtime_error(std::string(w)+" ret="+std::to_string(r));}
 static i64 ns(){timespec t{};clock_gettime(CLOCK_MONOTONIC,&t);return i64(t.tv_sec)*1000000000LL+t.tv_nsec;}
 struct Eng {
-  aclrtStream st=nullptr; std::vector<void*> ws_keep; int64_t model_rows=0; int last_interpreter_ok=0; size_t last_interpreter_primitives=0;
+  aclrtStream st=nullptr; std::vector<void*> ws_keep; std::vector<aclOpExecutor*> ex_keep; int64_t model_rows=0; int last_interpreter_ok=0; size_t last_interpreter_primitives=0;
   static std::vector<int64_t> strides(const std::vector<int64_t>& sh){std::vector<int64_t> s(sh.size(),1); for(int i=(int)sh.size()-2;i>=0;--i)s[i]=s[i+1]*sh[i+1]; return s;}
-  static aclTensor* mk(void* p,const std::vector<int64_t>& sh){auto s=strides(sh); return aclCreateTensor(sh.data(),sh.size(),ACL_FLOAT,s.data(),0,ACL_FORMAT_ND,sh.data(),sh.size(),p);}
+  static aclTensor* mk(void* p,const std::vector<int64_t>& sh){
+    // Keep shape/stride metadata alive for the descriptor lifetime (repeated execute safety).
+    auto* meta = new std::pair<std::vector<int64_t>,std::vector<int64_t>>(sh, strides(sh));
+    return aclCreateTensor(meta->first.data(), sh.size(), ACL_FLOAT, meta->second.data(), 0, ACL_FORMAT_ND,
+                           meta->first.data(), sh.size(), p);
+  }
   void ws_alloc(uint64_t w, void** out){ if(!w){*out=nullptr;return;} chk(aclrtMalloc(out,w,ACL_MEM_MALLOC_HUGE_FIRST),"ws"); ws_keep.push_back(*out); }
-  void collect(){ for(void* p:ws_keep) aclrtFree(p); ws_keep.clear(); }
-  void matmul(aclTensor* a,aclTensor* b,aclTensor* c){uint64_t w=0;aclOpExecutor* ex=nullptr;chk(aclnnMatmulGetWorkspaceSize(a,b,c,0,&w,&ex),"mm ws");void* d=nullptr;ws_alloc(w,&d);chk(aclnnMatmul(d,w,ex,st),"mm");}
-  void cat(aclTensor* a,aclTensor* b,aclTensor* o){const aclTensor* ts[2]={a,b};auto* l=aclCreateTensorList(ts,2);uint64_t w=0;aclOpExecutor* ex=nullptr;chk(aclnnCatGetWorkspaceSize(l,1,o,&w,&ex),"cat ws");void* d=nullptr;ws_alloc(w,&d);chk(aclnnCat(d,w,ex,st),"cat");aclDestroyTensorList(l);}
+  void collect(){ for(auto* e:ex_keep) aclDestroyAclOpExecutor(e); ex_keep.clear(); for(void* p:ws_keep) aclrtFree(p); ws_keep.clear(); }
+  void matmul(aclTensor* a,aclTensor* b,aclTensor* c){uint64_t w=0;aclOpExecutor* ex=nullptr;chk(aclnnMatmulGetWorkspaceSize(a,b,c,0,&w,&ex),"mm ws");void* d=nullptr;ws_alloc(w,&d);chk(aclnnMatmul(d,w,ex,st),"mm"); ex_keep.push_back(ex);}
+  void cat(aclTensor* a,aclTensor* b,aclTensor* o){const aclTensor* ts[2]={a,b};auto* l=aclCreateTensorList(ts,2);uint64_t w=0;aclOpExecutor* ex=nullptr;chk(aclnnCatGetWorkspaceSize(l,1,o,&w,&ex),"cat ws");void* d=nullptr;ws_alloc(w,&d);chk(aclnnCat(d,w,ex,st),"cat"); ex_keep.push_back(ex); (void)l;}
   void unary(int kind,aclTensor* a,aclTensor* o){uint64_t w=0;aclOpExecutor* ex=nullptr;void* d=nullptr;
-    if(kind==0){chk(aclnnReluGetWorkspaceSize(a,o,&w,&ex),"relu ws");ws_alloc(w,&d);chk(aclnnRelu(d,w,ex,st),"relu");}
-    else if(kind==1){chk(aclnnSigmoidGetWorkspaceSize(a,o,&w,&ex),"sig ws");ws_alloc(w,&d);chk(aclnnSigmoid(d,w,ex,st),"sig");}
-    else {chk(aclnnMulGetWorkspaceSize(a,o,o,&w,&ex),"mul ws"); /*not used*/ chk(aclnnMul(d,w,ex,st),"mul");}}
-  void mul(aclTensor* a,aclTensor*b,aclTensor* o){uint64_t w=0;aclOpExecutor* ex=nullptr;chk(aclnnMulGetWorkspaceSize(a,b,o,&w,&ex),"mul ws");void* d=nullptr;ws_alloc(w,&d);chk(aclnnMul(d,w,ex,st),"mul");}
-  void sig(aclTensor* a,aclTensor*o){uint64_t w=0;aclOpExecutor* ex=nullptr;chk(aclnnSigmoidGetWorkspaceSize(a,o,&w,&ex),"sig ws");void* d=nullptr;ws_alloc(w,&d);chk(aclnnSigmoid(d,w,ex,st),"sig");}
-  void relu(aclTensor* a,aclTensor*o){uint64_t w=0;aclOpExecutor* ex=nullptr;chk(aclnnReluGetWorkspaceSize(a,o,&w,&ex),"relu ws");void* d=nullptr;ws_alloc(w,&d);chk(aclnnRelu(d,w,ex,st),"relu");}
+    if(kind==0){chk(aclnnReluGetWorkspaceSize(a,o,&w,&ex),"relu ws");ws_alloc(w,&d);chk(aclnnRelu(d,w,ex,st),"relu");ex_keep.push_back(ex);}
+    else if(kind==1){chk(aclnnSigmoidGetWorkspaceSize(a,o,&w,&ex),"sig ws");ws_alloc(w,&d);chk(aclnnSigmoid(d,w,ex,st),"sig");ex_keep.push_back(ex);}
+    else {chk(aclnnMulGetWorkspaceSize(a,o,o,&w,&ex),"mul ws"); /*not used*/ chk(aclnnMul(d,w,ex,st),"mul");ex_keep.push_back(ex);}}
+  void mul(aclTensor* a,aclTensor*b,aclTensor* o){uint64_t w=0;aclOpExecutor* ex=nullptr;chk(aclnnMulGetWorkspaceSize(a,b,o,&w,&ex),"mul ws");void* d=nullptr;ws_alloc(w,&d);chk(aclnnMul(d,w,ex,st),"mul");ex_keep.push_back(ex);}
+  void sig(aclTensor* a,aclTensor*o){uint64_t w=0;aclOpExecutor* ex=nullptr;chk(aclnnSigmoidGetWorkspaceSize(a,o,&w,&ex),"sig ws");void* d=nullptr;ws_alloc(w,&d);chk(aclnnSigmoid(d,w,ex,st),"sig");ex_keep.push_back(ex);}
+  void relu(aclTensor* a,aclTensor*o){uint64_t w=0;aclOpExecutor* ex=nullptr;chk(aclnnReluGetWorkspaceSize(a,o,&w,&ex),"relu ws");void* d=nullptr;ws_alloc(w,&d);chk(aclnnRelu(d,w,ex,st),"relu");ex_keep.push_back(ex);}
   void layernorm(aclTensor* x,aclTensor* w,aclTensor* b,int64_t C,aclTensor* o){
     int64_t sh[1]={C}; aclIntArray* ns=aclCreateIntArray(sh,1); uint64_t ws=0; aclOpExecutor* ex=nullptr;
     chk(aclnnLayerNormGetWorkspaceSize(x,ns,w,b,1e-5,o,nullptr,nullptr,&ws,&ex),"ln ws");
-    void* d=nullptr; ws_alloc(ws,&d); chk(aclnnLayerNorm(d,ws,ex,st),"ln"); aclDestroyIntArray(ns);
+    void* d=nullptr; ws_alloc(ws,&d); chk(aclnnLayerNorm(d,ws,ex,st),"ln"); ex_keep.push_back(ex); aclDestroyIntArray(ns);
   }
   void softmax(aclTensor* x,int64_t dim,aclTensor* o){
     uint64_t ws=0; aclOpExecutor* ex=nullptr;
     chk(aclnnSoftmaxGetWorkspaceSize(x,dim,o,&ws,&ex),"softmax ws");
-    void* d=nullptr; ws_alloc(ws,&d); chk(aclnnSoftmax(d,ws,ex,st),"softmax");
+    void* d=nullptr; ws_alloc(ws,&d); chk(aclnnSoftmax(d,ws,ex,st),"softmax"); ex_keep.push_back(ex);
   }
   // Masked softmax over last dim: mask_bias must have masked entries at
   // mask_fill (e.g. -1e30) and 0 for valid entries, broadcastable to scores.
@@ -63,13 +68,13 @@ struct Eng {
     uint64_t ws=0; aclOpExecutor* ex=nullptr; float alpha_v=1.0f;
     aclScalar* alpha=aclCreateScalar(&alpha_v,ACL_FLOAT);
     chk(aclnnAddGetWorkspaceSize(a,b,alpha,o,&ws,&ex),"add ws");
-    void* d=nullptr; ws_alloc(ws,&d); chk(aclnnAdd(d,ws,ex,st),"add");
+    void* d=nullptr; ws_alloc(ws,&d); chk(aclnnAdd(d,ws,ex,st),"add"); ex_keep.push_back(ex);
     aclrtSynchronizeStream(st); aclDestroyScalar(alpha);
   }
   void permute(aclTensor* x,const std::vector<int64_t>& dims,aclTensor* o){
     aclIntArray* da=aclCreateIntArray(dims.data(),dims.size()); uint64_t ws=0; aclOpExecutor* ex=nullptr;
     chk(aclnnPermuteGetWorkspaceSize(x,da,o,&ws,&ex),"perm ws"); void* d=nullptr; ws_alloc(ws,&d);
-    chk(aclnnPermute(d,ws,ex,st),"perm"); aclDestroyIntArray(da);
+    chk(aclnnPermute(d,ws,ex,st),"perm"); ex_keep.push_back(ex); aclDestroyIntArray(da);
   }
 };
 struct MTensor { void* d=nullptr; std::vector<int64_t> sh; aclTensor* t=nullptr; };

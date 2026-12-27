@@ -276,3 +276,17 @@ features.pkl fixture (N=59, B=1, C=16, Ch=8, FP32) real-device result:
 - `interpreter_ok=1`, `interpreter_primitives=19`, `registered_handlers=19`;
 - `reference_max_abs_err = 3.81e-6`, `validation_ok=1`;
 - Note: this validates the simplified EvoformerSmallStack, not the full OpenFold EvoformerBlock/Stack or full AF2 pipeline.
+
+
+## OpenFold ACLNN warmup/iters performance mode (Cold + Steady)
+
+The TriangleAttention and EvoformerSmallStack C++/ACLNN runners now support `--warmup N --iters M`. Timing covers only `PrimitiveInterpreter::execute + stream sync`; input/weight preparation, first ACLNN initialization, output copy and validation are outside timing. Repeated-execution ACLNN executor/workspace lifetime and tensor-list reuse issues were also fixed.
+
+Real-device results (features.pkl, N=59, B=1, FP32, `warmup=3, iters=10`):
+
+| Module | cold_ms | steady median_ms | steady min_ms | validation |
+|---|---:|---:|---:|---:|
+| TriangleAttention (28 primitives) | 512.65 | 9.43 | 8.53 | max_err=1.49e-8, ok |
+| EvoformerSmallStack (21 primitives) | 512.87 | 4.48 | 4.47 | max_err=3.81e-6, ok |
+
+Note: these are ACLNN steady execution times; a same-backend ACLNN baseline has not yet been established, so this is not yet a same-backend KGE orchestration gain claim.
