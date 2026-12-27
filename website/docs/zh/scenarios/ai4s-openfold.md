@@ -100,7 +100,7 @@ description: "真实 OpenFold Evoformer 模块在 Ascend NPU 上的 forward 实�
 - MoE 1M / 多塔 1M GE：按既定边界未测（不作为验收项，非遗漏）；
 - NeuralOperator FNO NPU：真实记录 `torch.fft.fftshift` 算子边界失败；
 - OpenFold 完整 AF2 pipeline：数据库/JAX/权重依赖边界，当前只做真实模块/fixture；
-- OpenFold 正式 KGE primitive ScenarioPlan 执行接入：尚未完成，不伪造 grouped KGE 收益。
+- OpenFold 正式 KGE primitive ScenarioPlan 执行接入后续已完成（见 Pair/Triangle 与 TriangleAttention 章节）。
 
 
 ## 45. OpenFold 正式 PairModuleTemplate ScenarioPlan 验证
@@ -155,23 +155,23 @@ description: "真实 OpenFold Evoformer 模块在 Ascend NPU 上的 forward 实�
 
 ## 49. 纠正 OpenFold 场景表格式：baseline / KGE+ACLNN / KGE+GE
 
-上一节仅列了 KGE C++/ACLNN 三个策略，不符合我们统一的 **baseline vs KGE+ACLNN vs KGE+GE** 对比格式，已纠正如下（OpenFold GE backend 尚未接入，KGE+GE 明确标记未测）：
+上一节仅列了 KGE C++/ACLNN 三个策略，不符合我们统一的 **baseline vs KGE+ACLNN vs KGE+GE** 对比格式，已纠正如下（当时 GE backend 尚未接入；后续已接入，见下文 GE 结果）：
 
 | 模块 | 策略 | OpenFold PyTorch/torch_npu baseline（CPU+NPU） | KGE+ACLNN C++ batch runner | KGE+GE | validation | KGE+ACLNN vs baseline |
 |---|---|---:|---:|---:|---|---:|
-| PairTransition | individual | 2.105ms | 5.772ms | 未接入/未测 | 1e-8，ok | 0.36× |
-| PairTransition | grouped_by_length | 2.957ms | 4.689ms | 未接入/未测 | 1e-8，ok | 0.63× |
-| PairTransition | padded_batch | 3.155ms | **1.017ms** | 未接入/未测 | 1e-8，ok | **3.10×** |
-| TriangleMultiplicationOutgoing | individual | 4.087ms | 16.181ms | 未接入/未测 | 1e-8，ok | 0.25× |
-| TriangleMultiplicationOutgoing | grouped_by_length | 2.650ms | 8.677ms | 未接入/未测 | 1e-8，ok | 0.31× |
-| TriangleMultiplicationOutgoing | padded_batch | 1.290ms | 5.524ms | 未接入/未测 | 1e-8，ok | 0.23× |
+| PairTransition | individual | 2.105ms | 5.772ms | 接入前历史未测 | 1e-8，ok | 0.36× |
+| PairTransition | grouped_by_length | 2.957ms | 4.689ms | 接入前历史未测 | 1e-8，ok | 0.63× |
+| PairTransition | padded_batch | 3.155ms | **1.017ms** | 接入前历史未测 | 1e-8，ok | **3.10×** |
+| TriangleMultiplicationOutgoing | individual | 4.087ms | 16.181ms | 接入前历史未测 | 1e-8，ok | 0.25× |
+| TriangleMultiplicationOutgoing | grouped_by_length | 2.650ms | 8.677ms | 接入前历史未测 | 1e-8，ok | 0.31× |
+| TriangleMultiplicationOutgoing | padded_batch | 1.290ms | 5.524ms | 接入前历史未测 | 1e-8，ok | 0.23× |
 
 说明：
 - baseline 为真实 OpenFold PyTorch/torch_npu 模块在 fixture 多蛋白上的 CPU+NPU 执行时间；
 - KGE+ACLNN 为当前 C++ ACLNN batch+mask runner 的各 group steady E2E 之和；
 - 两者测量边界仍有差异（baseline Python 调用 vs C++ per-group steady），当前表为调试/验证阶段数据，不能夸大收益；
 - 结果说明：PairTransition padded_batch 下 KGE C++ 收益明显，但 Triangle 当前 C++ ACLNN handler 组合更慢（多算子/permute/同步开销），不能把该 C++/ACLNN prototype 与 PyTorch/torch_npu 成熟执行栈的差异当作 Host 编排收益结论；core 评测应使用同一后端比较 individual/grouped/padded 关系策略，或等 OpenFold GE backend 接入后用同口径 2×2 对比；
-- OpenFold GE 后端尚未接入，KGE+GE 明确标为未测；完整 AF2 pipeline 仍为边界。
+- OpenFold GE 后端当时未接入；后续已接入，见下文 GE 结果；完整 AF2 pipeline 仍为边界。
 
 
 ## 50. OpenFold 多蛋白对比格式补齐：KGE-LANG + PyTorch / ACLNN baseline / KGE-LANG + ACLNN
@@ -182,23 +182,23 @@ description: "真实 OpenFold Evoformer 模块在 Ascend NPU 上的 forward 实�
 - **KGE-LANG + PyTorch/torch_npu**：同一真实 OpenFold PyTorch/torch_npu 后端上执行 KGE 关系策略（individual / grouped_by_length / padded_batch）；
 - **ACLNN baseline（无 KGE）**：C++/ACLNN 逐蛋白直接执行（individual 策略，未经 KGE 关系分组/批处理）；
 - **KGE-LANG + ACLNN**：C++/ACLNN batch+mask runner + formal ScenarioPlan/strategy；
-- **KGE-LANG + GE**：OpenFold GE backend 尚未接入，明确标注未测。
+- **KGE-LANG + GE**：后续已接入 OpenFold GE backend，见下文 GE 结果。
 
 | 模块 | KGE 策略 | PyTorch/torch_npu baseline（无 KGE） | KGE-LANG + PyTorch/torch_npu | ACLNN baseline（无 KGE） | KGE-LANG + ACLNN | KGE-LANG + GE | validation |
 |---|---|---:|---:|---:|---:|---|---:|
-| PairTransition | individual | 2.105ms | 2.105ms | 5.772ms | 5.772ms | 未接入/未测 | ok |
-| PairTransition | grouped_by_length | 2.105ms | 2.957ms | 5.772ms | 4.689ms | 未接入/未测 | ok |
-| PairTransition | padded_batch | 2.105ms | 3.155ms | 5.772ms | **1.017ms** | 未接入/未测 | ok |
-| TriangleMultiplicationOutgoing | individual | 4.087ms | 4.087ms | 16.181ms | 16.181ms | 未接入/未测 | ok |
-| TriangleMultiplicationOutgoing | grouped_by_length | 4.087ms | 2.650ms | 16.181ms | 8.677ms | 未接入/未测 | ok |
-| TriangleMultiplicationOutgoing | padded_batch | 4.087ms | **1.290ms** | 16.181ms | 5.524ms | 未接入/未测 | ok |
+| PairTransition | individual | 2.105ms | 2.105ms | 5.772ms | 5.772ms | 接入前历史未测 | ok |
+| PairTransition | grouped_by_length | 2.105ms | 2.957ms | 5.772ms | 4.689ms | 接入前历史未测 | ok |
+| PairTransition | padded_batch | 2.105ms | 3.155ms | 5.772ms | **1.017ms** | 接入前历史未测 | ok |
+| TriangleMultiplicationOutgoing | individual | 4.087ms | 4.087ms | 16.181ms | 16.181ms | 接入前历史未测 | ok |
+| TriangleMultiplicationOutgoing | grouped_by_length | 4.087ms | 2.650ms | 16.181ms | 8.677ms | 接入前历史未测 | ok |
+| TriangleMultiplicationOutgoing | padded_batch | 4.087ms | **1.290ms** | 16.181ms | 5.524ms | 接入前历史未测 | ok |
 
 说明：
 - 同一组 module+strategy 下，KGE-LANG + PyTorch 与 KGE-LANG + ACLNN 各自使用对应后端；ACLNN baseline 是逐蛋白 individual 的 ACLNN 直接执行；
 - 所有 validation 通过（max_err≤1e-8）；
 - 后端实现差异仍然存在（PyTorch/torch_npu 成熟栈 vs C++/ACLNN prototype），所以性能结论必须按同后端列比较：KGE-LANG+PyTorch vs PyTorch baseline，以及 KGE-LANG+ACLNN vs ACLNN baseline；跨后端只作为参考；
 - 当前 KGE+PyTorch padded_batch 对 Triangle 最优（1.290ms vs 4.087ms）；KGE+ACLNN padded_batch 对 Pair 最优（1.017ms vs 5.772ms）；
-- KGE+GE 尚未接入，明确未测。
+- KGE+GE 后续已接入，见下文 GE 结果。
 
 
 ## 51. 同后端收益 vs 跨后端覆盖：OpenFold 多蛋白当前运行复测
@@ -215,7 +215,7 @@ description: "真实 OpenFold Evoformer 模块在 Ascend NPU 上的 forward 实�
 
 跨后端覆盖：
 - ACLNN 已覆盖 PairTransition/Triangle（formal template/ScenarioPlan/interpreter/ACLNN handlers，validation max_err≤1e-8）；
-- GE 尚未接入 OpenFold pair/triangle，覆盖矩阵标记未覆盖；
+- 后续 GE 已接入 OpenFold pair/triangle/attention/small-stack，见下文 GE 结果；
 - PyTorch 与 ACLNN 之间性能差异不作框架收益结论，仅作后端执行实现差异/场景覆盖参考。
 
 

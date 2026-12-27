@@ -55,7 +55,7 @@ def main():
         ref=model(torch.from_numpy(z).unsqueeze(0)).float().numpy().reshape(-1)
     def f32(t): return np.ascontiguousarray(t.detach().float().cpu().numpy(),dtype=np.float32).reshape(-1)
     sd=model.state_dict()
-    arrays=[z.reshape(-1),f32(sd['ln0.weight']),f32(sd['ln0.bias']),f32(sd['ln1.weight']),f32(sd['ln1.bias']),
+    arrays=[z.reshape(-1),np.ones(B*N*N,dtype=np.float32),f32(sd['ln0.weight']),f32(sd['ln0.bias']),f32(sd['ln1.weight']),f32(sd['ln1.bias']),
             f32(sd['q.weight']),f32(sd['k.weight']),f32(sd['v.weight']),
             f32(sd['o.weight']),f32(sd['o.bias']),f32(sd['fc1.weight']),f32(sd['fc1.bias']),
             f32(sd['fc2.weight']),f32(sd['fc2.bias'])]

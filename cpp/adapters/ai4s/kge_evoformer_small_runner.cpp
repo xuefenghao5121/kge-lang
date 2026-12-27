@@ -13,6 +13,7 @@ int main(int argc,char**argv){
     std::ifstream f(bin,std::ios::binary); if(!f) throw std::runtime_error("open bin");
     int hdr[4]; f.read((char*)hdr,sizeof(hdr)); int B=hdr[0],N=hdr[1],C=hdr[2],Ch=hdr[3];
     auto z=rd(f,size_t(B)*N*N*C);
+    auto mask=rd(f,size_t(B)*N*N);
     auto l0g=rd(f,C); auto l0b=rd(f,C); auto l1g=rd(f,C); auto l1b=rd(f,C);
     auto qw=rd(f,size_t(C)*C); auto kw=rd(f,size_t(C)*C); auto vw=rd(f,size_t(C)*C);
     auto ow=rd(f,size_t(C)*C); auto ob=rd(f,C);
@@ -28,9 +29,15 @@ int main(int argc,char**argv){
     Lin q,k,v,o,fc1,fc2;
     q.init(e,C,C,qw,zero_h); k.init(e,C,C,kw,zero_h); v.init(e,C,C,vw,zero_h);
     o.init(e,C,C,ow,ob); fc1.init(e,C,Ch,f1w,f1b); fc2.init(e,Ch,C,f2w,f2b);
+    std::vector<float> mb_h(size_t(B)*N*N*N, 0.0f);
+    for(int b=0;b<B;++b) for(int i=0;i<N;++i) for(int j=0;j<N;++j) {
+      float bias=1e9f*(mask[(size_t(b)*N+i)*N+j]-1.0f);
+      for(int q=0;q<N;++q) mb_h[((size_t(b)*N+i)*N+q)*N+j]=bias;
+    }
+    MTensor mask_bias=alloc_t(e,{B*N,N,N}); upload(mask_bias.d,mb_h);
     std::vector<std::unique_ptr<MTensor>> pool;
     kge::progressive::HandlerRegistry reg;
-    EvoformerSmallContext ctx{e,zin,g0,b0,g1,b1,q,k,v,o,fc1,fc2,B,N,C,Ch,pool};
+    EvoformerSmallContext ctx{e,zin,&mask_bias,g0,b0,g1,b1,q,k,v,o,fc1,fc2,B,N,C,Ch,pool};
     bind_evoformer_small_handlers(reg,ctx);
     auto t0=std::chrono::high_resolution_clock::now();
     auto sp=kge::ai4s::build_evoformer_small_stack_scenario(B,N,C,Ch);

@@ -246,7 +246,7 @@ TriangleMultiplicationOutgoing GE failure was located to using `MatMulV2` for 3D
 
 Added `scripts/bench_ai4s_openfold_attention.py`: real OpenFold `TriangleAttention` (c_in=16,c_hidden=4,no_heads=4) on features.pkl fixture (N=59), real NPU execution:
 - E2E~0.886ms; CPU-vs-NPU max_err=1.49e-8; validation ok.
-C++/ACLNN/GE handlers and formal TriangleAttentionTemplate are not yet integrated.
+C++/ACLNN 28-primitive ScenarioPlan and GE GraphBuilder validation were subsequently completed (Slices 2–4).
 
 
 ## OpenFold TriangleAttention GE validation (Slice 4)

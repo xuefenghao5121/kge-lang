@@ -11,6 +11,7 @@ namespace kge::aclnn {
 struct EvoformerSmallContext {
   Eng& e;
   MTensor& pair_input;
+  MTensor* mask_bias = nullptr;
   MTensor& ln0_g, ln0_b, ln1_g, ln1_b;
   Lin& q_lin; Lin& k_lin; Lin& v_lin; Lin& o_lin; Lin& fc1; Lin& fc2;
   int B, N, C, Ch;
@@ -65,6 +66,20 @@ inline void bind_evoformer_small_handlers(kge::progressive::HandlerRegistry& reg
     });
   };
   bmm("BatchMatMul:qk"); bmm("BatchMatMul:pv");
+  reg.register_key("Elementwise:mask_input",[&c](
+      const kge::progressive::PrimitiveRelation&,
+      const std::vector<kge::progressive::ExecValue>&,
+      kge::progressive::ExecContext&){
+    if(!c.mask_bias) throw std::runtime_error("missing evoformer mask_bias");
+    kge::progressive::ExecValue v;v.data=c.mask_bias;v.shape=c.mask_bias->sh;return v;
+  });
+  reg.register_key("Add:mask_add",[&c,hold,arg](
+      const kge::progressive::PrimitiveRelation&,
+      const std::vector<kge::progressive::ExecValue>& args,
+      kge::progressive::ExecContext&){
+    MTensor* a=arg(args,0);MTensor* b=arg(args,1);MTensor o=alloc_t(c.e,a->sh);c.e.add(a->t,b->t,o.t);
+    kge::progressive::ExecValue v;v.data=hold(std::move(o));return v;
+  });
   reg.register_key("Softmax:softmax",[&c,hold,arg](const kge::progressive::PrimitiveRelation&,const std::vector<kge::progressive::ExecValue>& args,kge::progressive::ExecContext&){
     MTensor* x=arg(args,0);MTensor o=alloc_t(c.e,x->sh);c.e.softmax(x->t,-1,o.t);kge::progressive::ExecValue v;v.data=hold(std::move(o));return v;
   });

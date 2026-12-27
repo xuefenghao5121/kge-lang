@@ -22,6 +22,6 @@ int main(){
   for(size_t i=0;i<ep.primitives.size();++i){RelationGroup g;g.id=i+1;g.primitive_ids={ep.primitives[i].id};g.contract={"t","1","ok",true};ep.groups.push_back(g);}
   HandlerRegistry reg2; for(OpKind k:{OpKind::LayerNorm,OpKind::MatMul,OpKind::Reshape,OpKind::Transpose,OpKind::Softmax,OpKind::BatchMatMul,OpKind::Add,OpKind::Elementwise}) reg2.register_op(k,mock);
   PrimitiveInterpreter interp2; reg2.install(interp2); auto r2=interp2.execute(ep);
-  if(!r2.ok||r2.stats.executed!=19) return 3;
-  std::cout<<"PASS attention template interpreter: TriangleAttention=17 EvoformerSmallStack=19\n";return 0;
+  if(!r2.ok||r2.stats.executed!=21) return 3;
+  std::cout<<"PASS attention template interpreter: TriangleAttention=17 EvoformerSmallStack=21\n";return 0;
 }

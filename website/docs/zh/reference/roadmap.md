@@ -140,20 +140,19 @@ description: "KGE-LANG 当前状态、产品化方向与明确的非目标。"
   - GE adapter（Pair/Triangle）修复与验证；
   - 多蛋白 individual / grouped_by_length / padded_batch 同后端与跨后端覆盖；
   - TriangleAttention 真实模块 baseline（NPU E2E≈0.886ms，max_err=1.49e-8）；
-  - TriangleAttention 16 primitives / EvoformerSmallStack 14 primitives 模板 + DAG interpreter 测试；
+  - TriangleAttention ACLNN/GE 真实执行与多蛋白验证（Slice 1–4）；
+  - EvoformerSmallStack 19→21 primitives 真实 ACLNN/GE 执行与多蛋白验证；
 - ACLNN attention 原语已开始：共享 backend 封装真实 aclnnSoftmax / aclnnAdd；
 - MoE/KV/Beam/GNO 既有 ACLNN/GE 场景与性能表、强/弱 baseline 区分、同后端收益/跨后端覆盖原则已归档。
 
 ### 当前未完成
-- OpenFold TriangleAttention 真实 ACLNN/GE handlers（MaskedSoftmax/BatchMatMul/Reshape/Transpose/Add/LayerNorm/Linear）与 validation；
-- EvoformerSmallStack 真实执行与对比；
 - GNO/MoE/KV/Beam runner 迁移到共享 HandlerRegistry + PrimitiveInterpreter；
 - GNO GE 覆盖、动态 topology 增量 relation plan；
 - SchNetPack/PaiNN + QM9、MeshGraphNets/GraphCast、MACE/NequIP、真实 PDE 数据、TFNO/DeepONet 负对照；
 - 当前运行时 FP32 `sync_wait` 异常定位/稳定终表重测。
 
 ### 未来规划（按优先级）
-1. 用最小真实 attention handlers 打通 OpenFold TriangleAttention/Evoformer 验证；
+1. OpenFold TriangleAttention/EvoformerSmallStack 单模块闭环已完成；后续扩展 EvoformerBlock/Stack 与剩余变体；
 2. 迁移 GNO/KV/Beam/MoE 到 ScenarioPlan + interpreter + shared handler registry（runner 只保留 plan/weights/IO）；
 3. 完成 GNO GE 覆盖与动态增量 plan；
 4. 新增真实 AI4S 场景（SchNet/PaiNN+QM9、MeshGraph/GraphCast、MACE/NequIP）；

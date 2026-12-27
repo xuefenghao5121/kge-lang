@@ -140,13 +140,11 @@ This section is the formal next-stage development plan. All work must strengthen
   - GE adapter (Pair/Triangle) fixed and validated;
   - multi-protein individual / grouped_by_length / padded_batch same-backend and cross-backend coverage;
   - TriangleAttention real-module baseline (NPU E2E~0.886ms, max_err=1.49e-8);
-  - TriangleAttention 16-primitive / EvoformerSmallStack 14-primitive templates + DAG interpreter tests;
+  - TriangleAttention 17-primitive / OpenFoldTriangleAttention 28-primitive / EvoformerSmallStack 21-primitive templates + DAG interpreter tests;
 - ACLNN attention primitives started: shared backend wraps real aclnnSoftmax / aclnnAdd;
 - MoE/KV/Beam/GNO ACLNN/GE scenarios, strong/weak baseline separation, same-backend gain vs cross-backend coverage tables archived.
 
 ### Remaining
-- OpenFold TriangleAttention real ACLNN/GE handlers (MaskedSoftmax/BatchMatMul/Reshape/Transpose/Add/LayerNorm/Linear) and validation;
-- EvoformerSmallStack real execution and comparison;
 - GNO/MoE/KV/Beam migration to shared HandlerRegistry + PrimitiveInterpreter;
 - GNO GE coverage and dynamic incremental relation plan;
 - SchNetPack/PaiNN + QM9, MeshGraphNets/GraphCast, MACE/NequIP, real PDE data, TFNO/DeepONet negative controls;

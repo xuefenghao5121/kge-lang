@@ -108,7 +108,7 @@ inline kge::progressive::ScenarioPlan build_evoformer_small_stack_scenario(
     const auto& r=p.role;
     if(r=="q_seq"||r=="k_seq"||r=="v_seq") p.shape={B*N,N,C};
     else if(r=="k_t") p.shape={B*N,C,N};
-    else if(r=="qk"||r=="softmax") p.shape={B*N,N,N};
+    else if(r=="qk"||r=="softmax"||r=="mask_input"||r=="mask_add") p.shape={B*N,N,N};
     else if(r=="pv") p.shape={B*N,N,C};
     else if(r=="fc1"||r=="fc2"||r=="relu") p.shape={B,N,N,Ch};
     else p.shape={B,N,N,C};
