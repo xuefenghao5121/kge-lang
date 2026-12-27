@@ -1,6 +1,7 @@
 #include "aclnn_primitive_backend.hpp"
 #include "openfold_evoformer_small_handlers.hpp"
 #include "openfold_attention_plan.hpp"
+#include "openfold_evoformer_small_direct.hpp"
 #include <chrono>
 #include <algorithm>
 #include <vector>
@@ -9,8 +10,8 @@
 using namespace kge::aclnn;
 
 int main(int argc,char**argv){
-  std::string bin,out; int warmup=2,iters=5;
-  for(int i=1;i<argc;++i){std::string a=argv[i];auto nx=[&]()->const char*{return(i+1<argc)?argv[++i]:"";};if(a=="--bin")bin=nx();else if(a=="--out")out=nx();else if(a=="--warmup")warmup=std::stoi(nx());else if(a=="--iters")iters=std::stoi(nx());}
+  std::string bin,out; int warmup=2,iters=5; bool direct=false;
+  for(int i=1;i<argc;++i){std::string a=argv[i];auto nx=[&]()->const char*{return(i+1<argc)?argv[++i]:"";};if(a=="--bin")bin=nx();else if(a=="--out")out=nx();else if(a=="--warmup")warmup=std::stoi(nx());else if(a=="--iters")iters=std::stoi(nx());else if(a=="--direct")direct=true;}
   if(bin.empty()||out.empty()){std::cerr<<"usage: --bin in --out out\n";return 2;}
   try{
     std::ifstream f(bin,std::ios::binary); if(!f) throw std::runtime_error("open bin");
@@ -46,15 +47,20 @@ int main(int argc,char**argv){
     auto miss=reg.missing_for(sp);
     if(!miss.empty()) throw std::runtime_error("missing handler: "+miss[0]);
     uint64_t out_id=0; for(size_t i=0;i<sp.primitives.size();++i) if(sp.primitives[i].role=="res2") out_id=(1ULL<<16)|(i+1);
-    kge::progressive::PrimitiveInterpreter interp; reg.install(interp);
+    kge::progressive::PrimitiveInterpreter interp; if(!direct) reg.install(interp);
     auto run_once=[&]()->std::pair<double,MTensor*>{
       auto t0=std::chrono::high_resolution_clock::now();
-      auto ir=interp.execute(sp);
-      if(!ir.ok) throw std::runtime_error("interpreter failed: "+ir.error);
+      MTensor* out_ptr=nullptr;
+      if(direct) { out_ptr=run_direct_evoformer_small(ctx); }
+      else {
+        auto ir=interp.execute(sp);
+        if(!ir.ok) throw std::runtime_error("interpreter failed: "+ir.error);
+        auto it=ir.outputs.find(out_id); if(it==ir.outputs.end()) throw std::runtime_error("missing res2 output");
+        out_ptr=static_cast<MTensor*>(it->second.data);
+      }
       chk(aclrtSynchronizeStream(e.st),"sync"); e.collect();
       auto t1=std::chrono::high_resolution_clock::now();
-      auto it=ir.outputs.find(out_id); if(it==ir.outputs.end()) throw std::runtime_error("missing res2 output");
-      return {std::chrono::duration<double,std::milli>(t1-t0).count(),static_cast<MTensor*>(it->second.data)};
+      return {std::chrono::duration<double,std::milli>(t1-t0).count(),out_ptr};
     };
     auto cold=run_once(); MTensor* last_out=cold.second;
     for(int w=0;w<warmup;++w) last_out=run_once().second;
@@ -67,7 +73,7 @@ int main(int argc,char**argv){
     size_t n=size_t(B)*N*N*C; std::vector<float> h(n);
     chk(aclrtMemcpy(h.data(),n*4,zout.d,n*4,ACL_MEMCPY_DEVICE_TO_HOST),"d2h");
     std::ofstream fo(out,std::ios::binary); fo.write((char*)h.data(),h.size()*4);
-    std::cout<<"{\"backend\":\"aclnn\",\"module\":\"EvoformerSmallStack\",\"B\":"<<B<<",\"N\":"<<N<<",\"C\":"<<C<<",\"Ch\":"<<Ch<<",\"interpreter_ok\":1,\"interpreter_primitives\":"<<sp.primitives.size()<<",\"registered_handlers\":"<<reg.size()<<",\"cold_ms\":"<<cold.first<<",\"steady_median_ms\":"<<med_ms<<",\"steady_min_ms\":"<<min_ms<<",\"warmup_iters\":"<<warmup<<",\"steady_iters\":"<<iters<<",\"e2e_ms\":"<<med_ms<<"}\n";
+    std::cout<<"{\"backend\":\"aclnn\",\"module\":\"EvoformerSmallStack\",\"B\":"<<B<<",\"N\":"<<N<<",\"C\":"<<C<<",\"Ch\":"<<Ch<<",\"interpreter_ok\":1,\"interpreter_primitives\":"<<sp.primitives.size()<<",\"registered_handlers\":"<<(direct?0:reg.size())<<",\"path\":\""<<(direct?"aclnn_direct_baseline":"kge_aclnn_interpreter")<<"\",\"cold_ms\":"<<cold.first<<",\"steady_median_ms\":"<<med_ms<<",\"steady_min_ms\":"<<min_ms<<",\"warmup_iters\":"<<warmup<<",\"steady_iters\":"<<iters<<",\"e2e_ms\":"<<med_ms<<"}\n";
     e.collect();
   }catch(std::exception& ex){std::cerr<<"ERROR: "<<ex.what()<<"\n";return 1;}
   return 0;

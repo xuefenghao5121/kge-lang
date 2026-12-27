@@ -27,6 +27,7 @@ def main():
     ap.add_argument('--openfold-source',default='')
     ap.add_argument('--fixture',required=True)
     ap.add_argument('--mask-mode',default='ones',choices=['ones','checker'])
+    ap.add_argument('--direct',action='store_true')
     ap.add_argument('--warmup',type=int,default=2); ap.add_argument('--iters',type=int,default=5)
     a=ap.parse_args()
     if a.openfold_source: sys.path.insert(0,a.openfold_source)
@@ -59,7 +60,7 @@ def main():
     with tempfile.TemporaryDirectory() as td:
         bp=pathlib.Path('/tmp/attn_slice2.bin'); op=pathlib.Path('/tmp/attn_slice2.out')
         bp.write_bytes(blob)
-        r=subprocess.run([str(RUNNER),'--bin',str(bp),'--out',str(op),'--warmup',str(a.warmup),'--iters',str(a.iters)],capture_output=True,text=True)
+        r=subprocess.run([str(RUNNER),'--bin',str(bp),'--out',str(op),'--warmup',str(a.warmup),'--iters',str(a.iters)] + (['--direct'] if a.direct else []),capture_output=True,text=True)
         if r.returncode!=0:
             print("RUNNER_RC",r.returncode,"OUT",repr(r.stdout),"ERR",repr(r.stderr)); sys.exit(1)
         meta=json.loads(r.stdout.strip().splitlines()[-1])

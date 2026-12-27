@@ -290,3 +290,15 @@ Real-device results (features.pkl, N=59, B=1, FP32, `warmup=3, iters=10`):
 | EvoformerSmallStack (21 primitives) | 512.87 | 4.48 | 4.47 | max_err=3.81e-6, ok |
 
 Note: these are ACLNN steady execution times; a same-backend ACLNN baseline has not yet been established, so this is not yet a same-backend KGE orchestration gain claim.
+
+
+### Same-backend ACLNN direct baseline comparison
+
+Added `--direct` direct ACLNN baseline (same weights/input and same ACLNN op sequence, without ScenarioPlan/PrimitiveInterpreter/HandlerRegistry) and compared with KGE+ACLNN interpreter under identical `warmup=3, iters=10`:
+
+| Module | ACLNN direct baseline steady median_ms | KGE+ACLNN interpreter steady median_ms | interpreter overhead | validation |
+|---|---:|---:|---:|---:|
+| TriangleAttention (28 primitives) | 8.96 | 8.99 | +0.03ms (~0.3%) | both max_err=1.49e-8, ok |
+| EvoformerSmallStack (21 primitives) | 4.48 | 4.50 | +0.01ms (~0.3%) | both max_err=3.81e-6, ok |
+
+Conclusion: for single-protein dense modules the PrimitiveInterpreter/HandlerRegistry overhead is tiny (~0.3%), but there is no significant same-backend orchestration gain in this dense case. This matches the OpenFold dense pair/attention negative/boundary evidence; gains should be evaluated on multi-protein relation strategies/GE and not fabricated for single-protein dense runs.

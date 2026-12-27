@@ -283,3 +283,15 @@ TriangleAttention 与 EvoformerSmallStack 的 C++/ACLNN runner 现已支持 `--w
 | EvoformerSmallStack（21 primitives） | 512.87 | 4.48 | 4.47 | max_err=3.81e-6, ok |
 
 说明：这是 ACLNN 后端的稳态执行时间；尚未建立同底层 ACLNN baseline，因此暂不能据此宣称同后端 KGE 编排收益。
+
+
+### 同后端 ACLNN direct baseline 对比
+
+新增 `--direct` 直接 ACLNN baseline（相同权重/输入、相同 ACLNN ops 顺序，无 ScenarioPlan/PrimitiveInterpreter/HandlerRegistry），与 KGE+ACLNN interpreter 在相同 `warmup=3, iters=10` 下对比：
+
+| 模块 | ACLNN direct baseline 稳态 median_ms | KGE+ACLNN interpreter 稳态 median_ms | interpreter 开销 | validation |
+|---|---:|---:|---:|---:|
+| TriangleAttention（28 primitives） | 8.96 | 8.99 | +0.03ms（约 0.3%） | 双方 max_err=1.49e-8，ok |
+| EvoformerSmallStack（21 primitives） | 4.48 | 4.50 | +0.01ms（约 0.3%） | 双方 max_err=3.81e-6，ok |
+
+结论：单蛋白 dense 场景下 PrimitiveInterpreter/HandlerRegistry 编排开销很小（约 0.3%），但同后端未出现显著编排收益；这与“OpenFold dense pair/attention 以负结果/边界证据记录”的定位一致，收益应看多蛋白关系策略/GE等场景，不伪造单蛋白提速。

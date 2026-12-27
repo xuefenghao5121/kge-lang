@@ -23,6 +23,7 @@ def main():
     ap=argparse.ArgumentParser()
     ap.add_argument('--openfold-source',default='')
     ap.add_argument('--fixture',required=True)
+    ap.add_argument('--direct',action='store_true')
     ap.add_argument('--warmup',type=int,default=2)
     ap.add_argument('--iters',type=int,default=5)
     ap.add_argument('--out-json',default='')
@@ -64,7 +65,7 @@ def main():
     for arr in arrays: blob.extend(np.ascontiguousarray(arr,dtype=np.float32).tobytes())
     with tempfile.TemporaryDirectory() as td:
         bp=pathlib.Path(td)/'in.bin'; op=pathlib.Path(td)/'out.bin'; bp.write_bytes(blob)
-        r=subprocess.run([str(RUNNER),'--bin',str(bp),'--out',str(op),'--warmup',str(a.warmup),'--iters',str(a.iters)],capture_output=True,text=True)
+        r=subprocess.run([str(RUNNER),'--bin',str(bp),'--out',str(op),'--warmup',str(a.warmup),'--iters',str(a.iters)] + (['--direct'] if a.direct else []),capture_output=True,text=True)
         if r.returncode!=0:
             print(r.stdout); print(r.stderr); sys.exit(1)
         meta=json.loads(r.stdout.strip().splitlines()[-1])
