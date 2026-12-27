@@ -74,4 +74,13 @@ inline void bind_masked_softmax_from_host_mask(
         kge::progressive::ExecValue v; v.data = pool.back().get(); return v;
       });
 }
+
+// Work package 2d: bind TriangleAttention instance mask into MaskedSoftmax handler.
+inline void bind_triangle_attention_mask_handler(
+    kge::progressive::HandlerRegistry& reg, Eng& e,
+    int B, int H, int N, const std::vector<float>& host_mask,
+    float mask_fill, std::vector<std::unique_ptr<MTensor>>& pool) {
+  bind_masked_softmax_from_host_mask(reg, e, -1, B, H, N, N, host_mask,
+                                     mask_fill, pool);
+}
 }  // namespace kge::aclnn
