@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Slice 4: OpenFold TriangleAttention GE ES graph adapter (GE baseline + KGE+GE strategies)."""
-import argparse, json, pickle, sys, time, types
+import argparse, json, pickle, sys, time, types, subprocess, pathlib
+ROOT = pathlib.Path(__file__).resolve().parents[1]
 import numpy as np, torch, torch_npu, acl  # noqa: F401
 from ge.ge_global import GeApi
 from ge.es import GraphBuilder, nn as es_nn, math as es_math
@@ -64,6 +65,11 @@ def build_graph(B,N,C,H,D):
     graph=b.build_and_reset([out])
     return graph,specs
 
+def choose_auto_strategy(module,lengths,planner_path):
+    cmd=[planner_path,"--module",module,"--lengths",",".join(map(str,lengths)),"--repeat","100"]
+    r=subprocess.run(cmd,capture_output=True,text=True)
+    if r.returncode!=0: raise RuntimeError(f"planner failed: {r.stdout[-300:]} {r.stderr[-500:]}")
+    d=json.loads(r.stdout.strip().splitlines()[-1]); d["mapped_strategy"]={"individual":"individual","grouped":"grouped_by_length","padded":"padded_batch"}[d["strategy"]]; return d
 def main():
     ap=argparse.ArgumentParser()
     ap.add_argument('--openfold-source',default='')
@@ -71,6 +77,7 @@ def main():
     ap.add_argument('--lengths',default='59')
     ap.add_argument('--iters',type=int,default=2)
     ap.add_argument('--out-json',default='')
+    ap.add_argument('--auto',action='store_true'); ap.add_argument('--planner',default=str(ROOT/'cpp/adapters/ai4s/openfold_kge_planner_cli'))
     a=ap.parse_args()
     if a.openfold_source: sys.path.insert(0,a.openfold_source)
     stub()
@@ -78,6 +85,9 @@ def main():
     C,H,D=16,4,4
     base=fixture_base(fx,Nf,C)
     lengths=[int(x) for x in a.lengths.split(',') if int(x)>0]
+    planner_info=None; strategies=['individual','grouped_by_length','padded_batch']
+    if a.auto:
+        planner_info=choose_auto_strategy('OpenFoldTriangleAttention',lengths,a.planner); strategies=[planner_info['mapped_strategy']]
     from openfold.model.triangular_attention import TriangleAttention
     torch.manual_seed(0)
     model=TriangleAttention(c_in=C,c_hidden=D,no_heads=H,starting=True).eval()
@@ -131,7 +141,7 @@ def main():
         med=ts[len(ts)//2] if len(ts)%2 else 0.5*(ts[len(ts)//2-1]+ts[len(ts)//2])
         return arr,float(med),float(ts[0]),float(cold_ms),float(graph_build_ms)
     results={}
-    for strat in ['individual','grouped_by_length','padded_batch']:
+    for strat in strategies:
         if strat=='individual': groups=[(L,[i]) for i,L in enumerate(lengths)]
         elif strat=='grouped_by_length':
             d={}
@@ -145,7 +155,7 @@ def main():
                 Li=lengths[i]; outv=arr[j,:Li,:Li,:]; outputs[i]=outv
                 maxerr=max(maxerr,float(np.abs(outv-refs[i]).max()))
         results[strat]={'groups':len(groups),'e2e_ms_sum':round(total,4),'steady_median_ms_sum':round(total,4),'steady_min_ms_sum':round(mint,4),'cold_ms_sum':round(coldt,4),'graph_build_ms_sum':round(grapht,4),'max_abs_err':maxerr,'validation_ok':int(maxerr<=0.05)}
-    res={'library':'openfold/alphafold fixture','backend':'ge','path':'OpenFold TriangleAttention GE adapter','module':'OpenFoldTriangleAttention','slice':4,'precision':'fp32','timing_scope':'graph_build separate; cold=first graph run+sync; steady=post-first-run iters','residue_lengths':lengths,'results':results,'validation_ok':int(all(v['validation_ok'] for v in results.values()))}
+    res={'library':'openfold/alphafold fixture','backend':'ge','path':'OpenFold TriangleAttention GE adapter','module':'OpenFoldTriangleAttention','slice':4,'precision':'fp32','timing_scope':'graph_build separate; cold=first graph run+sync; steady=post-first-run iters','residue_lengths':lengths,'results':results,'kge_bound':int(bool(a.auto)),'auto_selected_strategy':(strategies[0] if a.auto else None),'planner':planner_info,'plan_plus_steady_ms':(round(planner_info['cold_plan_ms']+results[strategies[0]]['steady_median_ms_sum'],4) if a.auto else None),'validation_ok':int(all(v['validation_ok'] for v in results.values()))}
     if a.out_json: json.dump(res,open(a.out_json,'w'),indent=2)
     print(json.dumps(res,ensure_ascii=False,indent=2))
     GeApi.ge_finalize()

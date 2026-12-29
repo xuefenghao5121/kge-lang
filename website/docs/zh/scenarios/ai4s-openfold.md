@@ -249,6 +249,23 @@ GE 多蛋白同后端（`iters=5`）：
 
 复现：`bash cpp/adapters/ai4s/build_openfold_kge_planner.sh && python3 scripts/bench_ai4s_openfold_kge_bound.py --repeat 1000`。
 
+### 自动规划驱动 ACLNN / GE 执行（只传 lengths）
+
+ACLNN multi runner 与 GE adapter 现支持 `--auto`：调用方只传 `--lengths/--module`，脚本调用 KGE planner 获取策略（脚本不传 strategy），再用该策略自动选择分组并执行。
+
+真机结果（fixture `[59,59,48,48,32,32]`，FP32，ACLNN `warmup=2, iters=5`，GE `iters=5`）：
+
+| 后端 / 模块 | planner 自动选择 | steady 合计 | plan 冷启动 + steady | validation | kge_bound |
+|---|---|---:|---:|---:|---:|
+| ACLNN / TriangleAttention | padded_batch | 35.904ms | 37.215ms | max_err=1.49e-8，ok | 1 |
+| ACLNN / EvoformerSmallStack | padded_batch | 9.805ms | 10.745ms | max_err=3.81e-6，ok | 1 |
+| GE / TriangleAttention | padded_batch | 0.855ms | 2.166ms | max_err=5.07e-7，ok | 1 |
+| GE / EvoformerSmallStack | padded_batch | 0.350ms | 1.285ms | max_err=3.81e-6，ok | 1 |
+
+动态输入验证（ACLNN TriangleAttention，`[59,59,8,8,8,8]`）：planner 自动切换为 `grouped_by_length`，执行 groups=2、steady 19.655ms、validation ok；说明策略选择确实来自 KGE planner，而不是脚本硬编码。
+
+
+
 ## 结论与边界
 
 - 单蛋白 dense 场景中 PrimitiveInterpreter/HandlerRegistry 开销约 0.3%，没有显著单蛋白编排收益；

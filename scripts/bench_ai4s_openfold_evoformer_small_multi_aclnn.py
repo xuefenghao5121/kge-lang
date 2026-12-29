@@ -13,8 +13,13 @@ def fixture_base(fx,N,cz):
     emb=((pos*mask[...,None]).sum(axis=2)/den).transpose(1,0,2).reshape(N,-1)
     if emb.shape[1]<8: emb=np.pad(emb,((0,0),(0,8-emb.shape[1])))
     return np.concatenate([np.broadcast_to(emb[:,:8][:,None,:],(N,N,8)),np.broadcast_to(emb[:,-8:][None,:,:],(N,N,8))],axis=-1)[:,:,:cz].astype(np.float32)
+def choose_auto_strategy(module,lengths,planner_path):
+    cmd=[planner_path,"--module",module,"--lengths",",".join(map(str,lengths)),"--repeat","100"]
+    r=subprocess.run(cmd,capture_output=True,text=True)
+    if r.returncode!=0: raise RuntimeError(f"planner failed: {r.stdout[-300:]} {r.stderr[-500:]}")
+    d=json.loads(r.stdout.strip().splitlines()[-1]); d["mapped_strategy"]={"individual":"individual","grouped":"grouped_by_length","padded":"padded_batch"}[d["strategy"]]; return d
 def main():
-    ap=argparse.ArgumentParser();ap.add_argument('--openfold-source',default='');ap.add_argument('--fixture',required=True);ap.add_argument('--warmup',type=int,default=2);ap.add_argument('--iters',type=int,default=5);ap.add_argument('--direct',action='store_true');ap.add_argument('--lengths',default='59,59,48,48,32,32');a=ap.parse_args()
+    ap=argparse.ArgumentParser();ap.add_argument('--openfold-source',default='');ap.add_argument('--fixture',required=True);ap.add_argument('--warmup',type=int,default=2);ap.add_argument('--iters',type=int,default=5);ap.add_argument('--direct',action='store_true');ap.add_argument('--lengths',default='59,59,48,48,32,32');ap.add_argument('--auto',action='store_true');ap.add_argument('--planner',default=str(ROOT/'cpp/adapters/ai4s/openfold_kge_planner_cli'));a=ap.parse_args()
     if a.openfold_source: sys.path.insert(0,a.openfold_source)
     stub()
     from openfold.model.primitives import LayerNorm, Linear
@@ -35,6 +40,10 @@ def main():
             p1=z+self.o(ctx);y=self.ln1(p1);return p1+self.fc2(torch.relu(self.fc1(y)))
     fx=pickle.load(open(a.fixture,'rb'));Nf=int(fx['aatype'].shape[0]);C,Ch=16,8;base=fixture_base(fx,Nf,C)
     lengths=[int(x) for x in a.lengths.split(',') if int(x)>0];maxlen=max(lengths)
+    planner_info=None; strategies=['individual','grouped_by_length','padded_batch']
+    if a.auto:
+        if a.direct: raise RuntimeError('--auto and --direct are mutually exclusive')
+        planner_info=choose_auto_strategy('EvoformerSmallStack',lengths,a.planner); strategies=[planner_info['mapped_strategy']]
     torch.manual_seed(0);model=SmallStack(C,Ch).eval()
     with torch.no_grad():
         for p in model.parameters(): p.normal_(0,0.02)
@@ -58,7 +67,7 @@ def main():
             meta=json.loads(r.stdout.strip().splitlines()[-1]);got=np.frombuffer(op.read_bytes(),dtype=np.float32).reshape(B,N,N,C).copy()
         return meta,got
     results={}
-    for strat in ['individual','grouped_by_length','padded_batch']:
+    for strat in strategies:
         if strat=='individual': groups=[(L,[i]) for i,L in enumerate(lengths)]
         elif strat=='grouped_by_length':
             d={}
@@ -77,6 +86,6 @@ def main():
             for j,i in enumerate(ids):
                 L=lengths[i];maxerr=max(maxerr,float(np.abs(got[j,:L,:L,:]-refs[i]).max()))
         results[strat]={'groups':len(groups),'proteins':len(lengths),'max_abs_err':maxerr,'validation_ok':int(maxerr<=0.05),'group_details':used,'e2e_ms_sum':round(total,4),'steady_median_ms_sum':round(total,4),'steady_min_ms_sum':round(mint,4),'cold_ms_sum':round(cold,4)}
-    out={'backend':'aclnn','path':('aclnn_direct_baseline' if a.direct else 'kge_aclnn_interpreter'),'module':'EvoformerSmallStack','precision':'fp32','fixture':'features.pkl','residue_lengths':lengths,'C':C,'Ch':Ch,'results':results,'validation_ok':int(all(v['validation_ok'] for v in results.values()))}
+    out={'backend':'aclnn','path':('aclnn_direct_baseline' if a.direct else 'kge_aclnn_interpreter'),'module':'EvoformerSmallStack','precision':'fp32','fixture':'features.pkl','residue_lengths':lengths,'C':C,'Ch':Ch,'results':results,'kge_bound':int(bool(a.auto)),'auto_selected_strategy':(strategies[0] if a.auto else None),'planner':planner_info,'plan_plus_steady_ms':(round(planner_info['cold_plan_ms']+results[strategies[0]]['steady_median_ms_sum'],4) if a.auto else None),'validation_ok':int(all(v['validation_ok'] for v in results.values()))}
     print(json.dumps(out,ensure_ascii=False,indent=2));sys.exit(0 if out['validation_ok'] else 1)
 if __name__=='__main__': main()

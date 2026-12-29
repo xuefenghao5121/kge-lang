@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """GE ES GraphBuilder adapter for EvoformerSmallStack (single/multi-protein batch+mask)."""
-import argparse, json, pickle, sys, time, types
+import argparse, json, pickle, sys, time, types, subprocess, pathlib
+ROOT = pathlib.Path(__file__).resolve().parents[1]
 import numpy as np, torch, torch_npu, acl  # noqa: F401
 from ge.ge_global import GeApi
 from ge.es import GraphBuilder, nn as es_nn, math as es_math
@@ -46,8 +47,13 @@ def build_graph(B,N,C,Ch):
     out=es_math.Add(p1,p5)
     graph=b.build_and_reset([out]);return graph,specs
 
+def choose_auto_strategy(module,lengths,planner_path):
+    cmd=[planner_path,"--module",module,"--lengths",",".join(map(str,lengths)),"--repeat","100"]
+    r=subprocess.run(cmd,capture_output=True,text=True)
+    if r.returncode!=0: raise RuntimeError(f"planner failed: {r.stdout[-300:]} {r.stderr[-500:]}")
+    d=json.loads(r.stdout.strip().splitlines()[-1]); d["mapped_strategy"]={"individual":"individual","grouped":"grouped_by_length","padded":"padded_batch"}[d["strategy"]]; return d
 def main():
-    ap=argparse.ArgumentParser();ap.add_argument('--openfold-source',default='');ap.add_argument('--fixture',required=True);ap.add_argument('--lengths',default='59,59,48,48,32,32');ap.add_argument('--iters',type=int,default=2);ap.add_argument('--out-json',default='');a=ap.parse_args()
+    ap=argparse.ArgumentParser();ap.add_argument('--openfold-source',default='');ap.add_argument('--fixture',required=True);ap.add_argument('--lengths',default='59,59,48,48,32,32');ap.add_argument('--iters',type=int,default=2);ap.add_argument('--out-json',default='');ap.add_argument('--auto',action='store_true');ap.add_argument('--planner',default=str(ROOT/'cpp/adapters/ai4s/openfold_kge_planner_cli'));a=ap.parse_args()
     if a.openfold_source: sys.path.insert(0,a.openfold_source)
     stub()
     from openfold.model.primitives import LayerNorm, Linear
@@ -65,6 +71,9 @@ def main():
             p1=z+self.o(ctx);return p1+self.fc2(torch.relu(self.fc1(self.ln1(p1))))
     fx=pickle.load(open(a.fixture,'rb'));Nf=int(fx['aatype'].shape[0]);C,Ch=16,8;base=fixture_base(fx,Nf,C)
     lengths=[int(x) for x in a.lengths.split(',') if int(x)>0];maxlen=max(lengths)
+    planner_info=None; strategies=['individual','grouped_by_length','padded_batch']
+    if a.auto:
+        planner_info=choose_auto_strategy('EvoformerSmallStack',lengths,a.planner); strategies=[planner_info['mapped_strategy']]
     torch.manual_seed(0);model=SmallStack(C,Ch).eval()
     with torch.no_grad():
         for p in model.parameters(): p.normal_(0,0.02)
@@ -107,7 +116,7 @@ def main():
         ts.sort();med=ts[len(ts)//2] if len(ts)%2 else 0.5*(ts[len(ts)//2-1]+ts[len(ts)//2])
         return arr,float(med),float(ts[0]),float(cold_ms),float(graph_build_ms)
     results={}
-    for strat in ['individual','grouped_by_length','padded_batch']:
+    for strat in strategies:
         if strat=='individual': groups=[(L,[i]) for i,L in enumerate(lengths)]
         elif strat=='grouped_by_length':
             d={}
@@ -120,7 +129,7 @@ def main():
             for j,i in enumerate(ids):
                 Li=lengths[i];maxerr=max(maxerr,float(np.abs(arr[j,:Li,:Li,:]-refs[i]).max()))
         results[strat]={'groups':len(groups),'e2e_ms_sum':round(total,4),'steady_median_ms_sum':round(total,4),'steady_min_ms_sum':round(mint,4),'cold_ms_sum':round(coldt,4),'graph_build_ms_sum':round(grapht,4),'max_abs_err':maxerr,'validation_ok':int(maxerr<=0.05)}
-    res={'library':'openfold/alphafold fixture','backend':'ge','path':'OpenFold EvoformerSmallStack GE adapter','module':'EvoformerSmallStack','precision':'fp32','timing_scope':'graph_build separate; cold=first graph run+sync; steady=post-first-run iters','residue_lengths':lengths,'C':C,'Ch':Ch,'results':results,'validation_ok':int(all(v['validation_ok'] for v in results.values()))}
+    res={'library':'openfold/alphafold fixture','backend':'ge','path':'OpenFold EvoformerSmallStack GE adapter','module':'EvoformerSmallStack','precision':'fp32','timing_scope':'graph_build separate; cold=first graph run+sync; steady=post-first-run iters','residue_lengths':lengths,'C':C,'Ch':Ch,'results':results,'kge_bound':int(bool(a.auto)),'auto_selected_strategy':(strategies[0] if a.auto else None),'planner':planner_info,'plan_plus_steady_ms':(round(planner_info['cold_plan_ms']+results[strategies[0]]['steady_median_ms_sum'],4) if a.auto else None),'validation_ok':int(all(v['validation_ok'] for v in results.values()))}
     if a.out_json: json.dump(res,open(a.out_json,'w'),indent=2)
     print(json.dumps(res,ensure_ascii=False,indent=2));GeApi.ge_finalize();sys.exit(0 if res['validation_ok'] else 1)
 if __name__=='__main__': main()

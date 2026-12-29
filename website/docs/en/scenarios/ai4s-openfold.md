@@ -249,6 +249,23 @@ Notes:
 
 Reproduction: `bash cpp/adapters/ai4s/build_openfold_kge_planner.sh && python3 scripts/bench_ai4s_openfold_kge_bound.py --repeat 1000`.
 
+### Auto-planned ACLNN / GE execution (pass only lengths)
+
+The ACLNN multi runners and GE adapters now support `--auto`: callers pass only `--lengths/--module`; the script asks the KGE planner for the strategy (no strategy argument is passed by the script) and executes the selected grouping.
+
+Real-device results (fixture `[59,59,48,48,32,32]`, FP32, ACLNN `warmup=2, iters=5`, GE `iters=5`):
+
+| Backend / module | Planner auto-selection | Steady sum | plan cold + steady | validation | kge_bound |
+|---|---|---:|---:|---:|---:|
+| ACLNN / TriangleAttention | padded_batch | 35.904ms | 37.215ms | max_err=1.49e-8, ok | 1 |
+| ACLNN / EvoformerSmallStack | padded_batch | 9.805ms | 10.745ms | max_err=3.81e-6, ok | 1 |
+| GE / TriangleAttention | padded_batch | 0.855ms | 2.166ms | max_err=5.07e-7, ok | 1 |
+| GE / EvoformerSmallStack | padded_batch | 0.350ms | 1.285ms | max_err=3.81e-6, ok | 1 |
+
+Dynamic input check (ACLNN TriangleAttention, `[59,59,8,8,8,8]`): the planner automatically switches to `grouped_by_length`; execution runs groups=2, steady 19.655ms, validation ok. This confirms strategy selection comes from the KGE planner rather than a hardcoded script.
+
+
+
 ## Conclusions and boundaries
 
 - For single-protein dense modules, PrimitiveInterpreter/HandlerRegistry overhead is ≈0.3%; no significant single-protein orchestration gain.
