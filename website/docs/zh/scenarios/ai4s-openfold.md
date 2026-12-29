@@ -226,6 +226,29 @@ GE 多蛋白同后端（`iters=5`）：
 - **KGE+ACLNN individual**：同一个逐蛋白 individual 分组，但经过 ScenarioPlan → PrimitiveInterpreter → HandlerRegistry。因为没有发生分组/批处理/融合，它和 direct baseline 接近是预期结果（实测差异约 0.2%–3.8%，属于 interpreter 小开销与测量波动，不是编排收益）；grouped/padded 才是关系策略收益；
 - **GE individual**：当前表里的数值来自 GE ES GraphBuilder adapter 的 individual 策略，当前还没有独立的 GE direct baseline，也没有从 ScenarioPlan 自动 lowering 的 GE interpreter；因此 **KGE+GE individual 没有独立测量路径**，它与 GE adapter individual 走同一代码路径；不能把同一个数字复制成“独立的 KGE+GE individual”当成新实验。需要先实现独立 GE baseline 或共享 GE lowering 后才能补齐严格 2×2 的 KGE+GE individual 行。
 
+## KGE-bound 策略规划时延：自动规划 + 校验 + 缓存
+
+新增 KGE-bound planner（`cpp/adapters/ai4s/openfold_kge_planner.hpp` / `openfold_kge_planner_cli.cpp`）：调用方只传 `module + lengths`，不指定 individual/grouped/padded；planner 基于模板生成三种候选正式 ScenarioPlan，逐项 verify，用 adapter CostModel 选择，并命中进程内 plan cache。
+
+结果（Host CPU planner，`repeat=1000`；cold 为首次构建/校验 3 个候选计划并选择，cache hit 为同输入重复查询中位数）：
+
+| 模块 / 输入 | 自动选择 | 候选验证 | primitives / groups | cold plan_ms | cache hit median_ms |
+|---|---|---:|---:|---:|---:|
+| TriangleAttention fixture `[59,59,48,48,32,32]` | padded | 3/3 verified | 168 / 28 | 1.361 | 0.00067 |
+| TriangleAttention changed `[48,48,32,32]` | padded | 3/3 verified | 112 / 28 | 0.798 | 0.00058 |
+| TriangleAttention varied `[59,59,8,8,8,8]` | grouped | 3/3 verified | 168 / 56 | 1.291 | 0.00068 |
+| EvoformerSmallStack fixture `[59,59,48,48,32,32]` | padded | 3/3 verified | 126 / 21 | 0.994 | 0.00066 |
+| EvoformerSmallStack changed `[48,48,32,32]` | padded | 3/3 verified | 84 / 21 | 0.585 | 0.00059 |
+| EvoformerSmallStack varied `[59,59,8,8,8,8]` | grouped | 3/3 verified | 126 / 42 | 0.910 | 0.00067 |
+
+
+说明：
+- 这是 **KGE-bound 规划时延**：输入只含模板/长度，策略来自 KGE planner + verifier + CostModel + cache；调用脚本没有 strategy 参数；
+- fixture 的 cold plan 约 1.0–1.4ms（相对执行 33ms/10ms 量级）；plan cache 命中约 0.6–0.7µs，摊销后可忽略；
+- CostModel 为 adapter 侧校准参数，estimated_ms 是估算而非实测；该实验证明自动规划/缓存开销很小且策略不硬编码，不单独证明所有长度分布上的最优性。
+
+复现：`bash cpp/adapters/ai4s/build_openfold_kge_planner.sh && python3 scripts/bench_ai4s_openfold_kge_bound.py --repeat 1000`。
+
 ## 结论与边界
 
 - 单蛋白 dense 场景中 PrimitiveInterpreter/HandlerRegistry 开销约 0.3%，没有显著单蛋白编排收益；

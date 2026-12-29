@@ -226,6 +226,29 @@ GE multi-protein same backend (`iters=5`):
 - **KGE+ACLNN individual**: the same per-protein individual grouping, but through ScenarioPlan → PrimitiveInterpreter → HandlerRegistry. Because no grouping/batching/fusion occurs, being close to the direct baseline is expected (measured difference ≈0.2%–3.8%, due to small interpreter overhead and measurement noise; this is not an orchestration gain). Grouped/padded are the strategy gains.
 - **GE individual**: current table values come from the GE ES GraphBuilder adapter's individual strategy. There is currently no independent GE direct baseline and no shared GE interpreter automatically lowered from ScenarioPlan; therefore **KGE+GE individual has no separately measured path** — it uses the same code path as GE adapter individual. Do not duplicate the same number as a separate "independent KGE+GE individual" experiment. A strict 2×2 KGE+GE individual row requires an independent GE baseline or shared GE lowering first.
 
+## KGE-bound strategy planning latency: auto planning + verification + cache
+
+Added a KGE-bound planner (`cpp/adapters/ai4s/openfold_kge_planner.hpp` / `openfold_kge_planner_cli.cpp`): callers pass only `module + lengths`, never individual/grouped/padded. The planner builds formal ScenarioPlans for all three candidates from templates, verifies each, selects via an adapter CostModel, and uses an in-process plan cache.
+
+Results (host CPU planner, `repeat=1000`; cold = first build/verify of 3 candidates + selection; cache hit = median repeated query on the same input):
+
+| Module / input | Auto-selected | Verified candidates | primitives / groups | cold plan_ms | cache hit median_ms |
+|---|---|---:|---:|---:|---:|
+| TriangleAttention fixture `[59,59,48,48,32,32]` | padded | 3/3 verified | 168 / 28 | 1.361 | 0.00067 |
+| TriangleAttention changed `[48,48,32,32]` | padded | 3/3 verified | 112 / 28 | 0.798 | 0.00058 |
+| TriangleAttention varied `[59,59,8,8,8,8]` | grouped | 3/3 verified | 168 / 56 | 1.291 | 0.00068 |
+| EvoformerSmallStack fixture `[59,59,48,48,32,32]` | padded | 3/3 verified | 126 / 21 | 0.994 | 0.00066 |
+| EvoformerSmallStack changed `[48,48,32,32]` | padded | 3/3 verified | 84 / 21 | 0.585 | 0.00059 |
+| EvoformerSmallStack varied `[59,59,8,8,8,8]` | grouped | 3/3 verified | 126 / 42 | 0.910 | 0.00067 |
+
+
+Notes:
+- This is **KGE-bound planning latency**: input contains only template/lengths; strategy comes from the KGE planner + verifier + CostModel + cache; no strategy argument is passed by the benchmark script;
+- fixture cold planning is about 1.0–1.4ms (relative to 33ms/10ms execution); plan cache hit is about 0.6–0.7µs, negligible when amortized;
+- CostModel constants are adapter-calibrated; `estimated_ms` is an estimate, not measured execution. This experiment shows automatic planning/cache overhead is small and strategy is not hardcoded, not universal optimality over all length distributions.
+
+Reproduction: `bash cpp/adapters/ai4s/build_openfold_kge_planner.sh && python3 scripts/bench_ai4s_openfold_kge_bound.py --repeat 1000`.
+
 ## Conclusions and boundaries
 
 - For single-protein dense modules, PrimitiveInterpreter/HandlerRegistry overhead is ≈0.3%; no significant single-protein orchestration gain.
