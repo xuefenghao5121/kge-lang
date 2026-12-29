@@ -19,6 +19,132 @@ description: "真实 OpenFold 模块在 Ascend NPU 上的执行、数值校验�
   - 所有结果为 FP32，真机 Ascend NPU，CPU reference 校验在计时外。
 - 边界：完整 AlphaFold/OpenFold 端到端推理依赖数据库、权重与 JAX/PyTorch 完整环境，不在本场景范围内。
 
+## 代码示例：一个改造模块如何落地
+
+以真实 `OpenFoldTriangleAttention` 为例，完整链路是：
+
+**模板（adapter）→ ScenarioPlan → HandlerRegistry → PrimitiveInterpreter → ACLNN/GE**。
+
+### 1）模板：把模块拆成预定义 primitives
+
+`cpp/adapters/ai4s/ai4s_templates.hpp` 中定义 `OpenFoldTriangleAttention`（28 primitives），每个 primitive 有 `OpKind`、role、依赖、权重绑定和输出：
+
+```cpp
+// 摘录：模板 DAG 的关键部分（完整定义见 ai4s_templates.hpp）
+} else if (type == "OpenFoldTriangleAttention") {
+  t.weight_bindings = {"attention_weights"};
+  t.inputs = {"pair_tensor", "mask"};
+  t.outputs = {"pair_tensor_out"};
+  t.primitives = {
+    {OpKind::LayerNorm, "ln",  "", "", {},     {"pair_tensor"}, "x_norm", {{"normalized_shape","C"}}},
+    {OpKind::MatMul, "tri", "attention_weights", "", {0}, {"x_norm"}, "tri", {}},
+    {OpKind::MatMul, "q",   "attention_weights", "", {0}, {"x_norm"}, "q",   {}},
+    {OpKind::MatMul, "k",   "attention_weights", "", {0}, {"x_norm"}, "k",   {}},
+    {OpKind::MatMul, "v",   "attention_weights", "", {0}, {"x_norm"}, "v",   {}},
+    {OpKind::BatchMatMul, "qk", "", "", {9,11}, {"q_t","k_tt"}, "scores", {}},
+    {OpKind::Add, "mask_add", "", "", {12,15}, {"scores","mask_bias"}, "scores_mask", {}},
+    {OpKind::Add, "tri_add",  "", "", {16,14}, {"scores_mask","tri_bias_v"}, "scores_bias", {}},
+    {OpKind::Softmax, "softmax", "", "", {17}, {"scores_bias"}, "attn", {{"axis","-1"}}},
+    // ... v_t / av / out_t / gating / out linear（共 28 个 primitive）
+  };
+}
+```
+
+### 2）计划：展开模板并生成可校验的 ScenarioPlan
+
+`cpp/adapters/ai4s/openfold_attention_plan.hpp` 负责把模板参数化为具体 `B/H/N/D/C` 形状：
+
+```cpp
+auto tmpl = ai4s_template("OpenFoldTriangleAttention");
+RelationModuleInstance in;
+in.template_type = "OpenFoldTriangleAttention";
+in.shape = {B, N, N, C};
+in.write_ids = {1};
+
+auto prims = expand_module_instance(tmpl, in);
+for (auto& p : prims) {
+  // 按 role 特化 shape，例如 q_heads -> {B,N,N,H,D}, qk -> {B,N,H,N,N}
+}
+ScenarioPlan sp;
+sp.instances.push_back(in);
+for (auto& p : prims) sp.primitives.push_back(std::move(p));
+auto vr = verify_scenario_plan(sp);
+if (!vr.ok) throw std::invalid_argument("plan invalid: " + vr.reason);
+```
+
+### 3）handlers：把 primitive 绑定到真实后端算子
+
+`cpp/adapters/ai4s/openfold_triangle_attention_real_handlers.hpp` 注册 `HandlerRegistry`，例如 LayerNorm、Linear、BatchMatMul 和 bias Add：
+
+```cpp
+reg.register_key("LayerNorm:ln", [&c, hold](
+    const PrimitiveRelation&, const std::vector<ExecValue>&, ExecContext&) {
+  MTensor o = alloc_t(c.e, {c.B, c.N, c.N, c.C});
+  c.e.layernorm(c.pair_input.t, c.ln_gamma.t, c.ln_beta.t, c.C, o.t);
+  ExecValue v; v.data = hold(std::move(o)); return v;
+});
+
+reg_lin("MatMul:q", &c.q_lin, {c.B, c.N, c.N, c.H * c.D});
+reg_lin("MatMul:k", &c.k_lin, {c.B, c.N, c.N, c.H * c.D});
+reg_lin("MatMul:v", &c.v_lin, {c.B, c.N, c.N, c.H * c.D});
+
+AttentionMatmulContext mc{c.e, 1.0f, c.pool};
+bind_attention_matmul_handlers(reg, mc);   // BatchMatMul:qk / av
+```
+
+### 4）runner：装配上下文并交给 PrimitiveInterpreter 执行
+
+`cpp/adapters/ai4s/kge_openfold_attention_real_runner.cpp` 只做权重/IO、上下文和 handler 装配，执行交给统一 interpreter：
+
+```cpp
+RealTriangleAttentionContext ctx{
+  e, zin, lg, lb, &mask_bias, tri, q, k, v, g, o, B, H, N, D, C, pool
+};
+bind_real_triangle_attention_handlers(reg, ctx);
+
+auto sp = build_openfold_triangle_attention_scenario(B, H, N, D, C);
+auto miss = reg.missing_for(sp);
+if (!miss.empty()) throw std::runtime_error("missing handler: " + miss[0]);
+
+PrimitiveInterpreter interp;
+reg.install(interp);
+auto ir = interp.execute(sp);
+if (!ir.ok) throw std::runtime_error("interpreter failed: " + ir.error);
+chk(aclrtSynchronizeStream(e.st), "sync");
+```
+
+同一 runner 还支持 `--direct`，跳过 planner/interpreter，直接调用相同 ACLNN 算子序列作为同后端 direct baseline。
+
+### 5）对应代码地图
+
+| 层次 | TriangleAttention | EvoformerSmallStack |
+|---|---|---|
+| 模板 | `ai4s_templates.hpp`（`OpenFoldTriangleAttention`） | `ai4s_templates.hpp`（`EvoformerSmallStack`） |
+| ScenarioPlan | `openfold_attention_plan.hpp`（`build_openfold_triangle_attention_scenario`） | `openfold_attention_plan.hpp`（`build_evoformer_small_stack_scenario`） |
+| handlers | `openfold_attention_*_handlers.hpp` | `openfold_evoformer_small_handlers.hpp` |
+| ACLNN runner | `kge_openfold_attention_real_runner.cpp` | `kge_evoformer_small_runner.cpp` |
+| GE adapter | `scripts/ge_openfold_attention_adapter.py` | `scripts/ge_openfold_evoformer_small_adapter.py` |
+| 真机验证/性能 | `scripts/bench_ai4s_openfold_attention_real_aclnn.py` | `scripts/bench_ai4s_openfold_evoformer_small_aclnn.py` |
+
+### 6）构建与运行示例
+
+```bash
+# 构建 ACLNN runner
+bash cpp/adapters/ai4s/build_openfold_attention_real.sh
+
+# 真机验证 + 稳态性能测试
+python3 scripts/bench_ai4s_openfold_attention_real_aclnn.py \
+  --openfold-source .ai4s_deps \
+  --fixture .ai4s_deps/test_data/features.pkl \
+  --warmup 3 --iters 10
+
+# 同后端 ACLNN direct baseline
+python3 scripts/bench_ai4s_openfold_attention_real_aclnn.py \
+  --openfold-source .ai4s_deps \
+  --fixture .ai4s_deps/test_data/features.pkl \
+  --warmup 3 --iters 10 --direct
+```
+
 ## 验证与性能口径
 
 - **Steady**：同进程 warmup 后多次执行的中位数/最小值，计时仅包含 `execute + stream sync`（GE 为图执行 + sync）；权重/输入准备、graph build、cleanup、输出拷贝和 validation 在计时外。

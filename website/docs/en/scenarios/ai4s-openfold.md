@@ -19,6 +19,132 @@ description: "Real OpenFold modules on Ascend NPU: execution, numerical validati
   - All results: FP32, real Ascend NPU; CPU reference validation is outside timing.
 - Boundary: full AlphaFold/OpenFold end-to-end inference requires databases, weights and the full JAX/PyTorch stack and is out of scope.
 
+## Code walkthrough: how a rewritten module is wired
+
+Using the real `OpenFoldTriangleAttention` as an example, the path is:
+
+**template (adapter) → ScenarioPlan → HandlerRegistry → PrimitiveInterpreter → ACLNN/GE**.
+
+### 1) Template: decompose the module into predefined primitives
+
+`cpp/adapters/ai4s/ai4s_templates.hpp` defines `OpenFoldTriangleAttention` (28 primitives). Each primitive carries `OpKind`, role, dependencies, weight binding and output:
+
+```cpp
+// Excerpt of the template DAG (full definition in ai4s_templates.hpp)
+} else if (type == "OpenFoldTriangleAttention") {
+  t.weight_bindings = {"attention_weights"};
+  t.inputs = {"pair_tensor", "mask"};
+  t.outputs = {"pair_tensor_out"};
+  t.primitives = {
+    {OpKind::LayerNorm, "ln",  "", "", {},     {"pair_tensor"}, "x_norm", {{"normalized_shape","C"}}},
+    {OpKind::MatMul, "tri", "attention_weights", "", {0}, {"x_norm"}, "tri", {}},
+    {OpKind::MatMul, "q",   "attention_weights", "", {0}, {"x_norm"}, "q",   {}},
+    {OpKind::MatMul, "k",   "attention_weights", "", {0}, {"x_norm"}, "k",   {}},
+    {OpKind::MatMul, "v",   "attention_weights", "", {0}, {"x_norm"}, "v",   {}},
+    {OpKind::BatchMatMul, "qk", "", "", {9,11}, {"q_t","k_tt"}, "scores", {}},
+    {OpKind::Add, "mask_add", "", "", {12,15}, {"scores","mask_bias"}, "scores_mask", {}},
+    {OpKind::Add, "tri_add",  "", "", {16,14}, {"scores_mask","tri_bias_v"}, "scores_bias", {}},
+    {OpKind::Softmax, "softmax", "", "", {17}, {"scores_bias"}, "attn", {{"axis","-1"}}},
+    // ... v_t / av / out_t / gating / out linear (28 primitives in total)
+  };
+}
+```
+
+### 2) Plan: expand the template into a verified ScenarioPlan
+
+`cpp/adapters/ai4s/openfold_attention_plan.hpp` specializes shapes for concrete `B/H/N/D/C`:
+
+```cpp
+auto tmpl = ai4s_template("OpenFoldTriangleAttention");
+RelationModuleInstance in;
+in.template_type = "OpenFoldTriangleAttention";
+in.shape = {B, N, N, C};
+in.write_ids = {1};
+
+auto prims = expand_module_instance(tmpl, in);
+for (auto& p : prims) {
+  // specialize shape by role, e.g. q_heads -> {B,N,N,H,D}, qk -> {B,N,H,N,N}
+}
+ScenarioPlan sp;
+sp.instances.push_back(in);
+for (auto& p : prims) sp.primitives.push_back(std::move(p));
+auto vr = verify_scenario_plan(sp);
+if (!vr.ok) throw std::invalid_argument("plan invalid: " + vr.reason);
+```
+
+### 3) Handlers: bind primitives to real backend operations
+
+`cpp/adapters/ai4s/openfold_triangle_attention_real_handlers.hpp` registers `HandlerRegistry` entries for LayerNorm, Linear, BatchMatMul and bias Add:
+
+```cpp
+reg.register_key("LayerNorm:ln", [&c, hold](
+    const PrimitiveRelation&, const std::vector<ExecValue>&, ExecContext&) {
+  MTensor o = alloc_t(c.e, {c.B, c.N, c.N, c.C});
+  c.e.layernorm(c.pair_input.t, c.ln_gamma.t, c.ln_beta.t, c.C, o.t);
+  ExecValue v; v.data = hold(std::move(o)); return v;
+});
+
+reg_lin("MatMul:q", &c.q_lin, {c.B, c.N, c.N, c.H * c.D});
+reg_lin("MatMul:k", &c.k_lin, {c.B, c.N, c.N, c.H * c.D});
+reg_lin("MatMul:v", &c.v_lin, {c.B, c.N, c.N, c.H * c.D});
+
+AttentionMatmulContext mc{c.e, 1.0f, c.pool};
+bind_attention_matmul_handlers(reg, mc);   // BatchMatMul:qk / av
+```
+
+### 4) Runner: assemble contexts and execute through PrimitiveInterpreter
+
+`cpp/adapters/ai4s/kge_openfold_attention_real_runner.cpp` keeps only weights/IO, context and handler assembly; execution goes through the shared interpreter:
+
+```cpp
+RealTriangleAttentionContext ctx{
+  e, zin, lg, lb, &mask_bias, tri, q, k, v, g, o, B, H, N, D, C, pool
+};
+bind_real_triangle_attention_handlers(reg, ctx);
+
+auto sp = build_openfold_triangle_attention_scenario(B, H, N, D, C);
+auto miss = reg.missing_for(sp);
+if (!miss.empty()) throw std::runtime_error("missing handler: " + miss[0]);
+
+PrimitiveInterpreter interp;
+reg.install(interp);
+auto ir = interp.execute(sp);
+if (!ir.ok) throw std::runtime_error("interpreter failed: " + ir.error);
+chk(aclrtSynchronizeStream(e.st), "sync");
+```
+
+The same runner also supports `--direct`, skipping planner/interpreter and calling the same ACLNN op sequence directly as a same-backend baseline.
+
+### 5) Code map
+
+| Layer | TriangleAttention | EvoformerSmallStack |
+|---|---|---|
+| Template | `ai4s_templates.hpp` (`OpenFoldTriangleAttention`) | `ai4s_templates.hpp` (`EvoformerSmallStack`) |
+| ScenarioPlan | `openfold_attention_plan.hpp` (`build_openfold_triangle_attention_scenario`) | `openfold_attention_plan.hpp` (`build_evoformer_small_stack_scenario`) |
+| Handlers | `openfold_attention_*_handlers.hpp` | `openfold_evoformer_small_handlers.hpp` |
+| ACLNN runner | `kge_openfold_attention_real_runner.cpp` | `kge_evoformer_small_runner.cpp` |
+| GE adapter | `scripts/ge_openfold_attention_adapter.py` | `scripts/ge_openfold_evoformer_small_adapter.py` |
+| Validation/perf | `scripts/bench_ai4s_openfold_attention_real_aclnn.py` | `scripts/bench_ai4s_openfold_evoformer_small_aclnn.py` |
+
+### 6) Build and run
+
+```bash
+# Build the ACLNN runner
+bash cpp/adapters/ai4s/build_openfold_attention_real.sh
+
+# Real-device validation + steady performance
+python3 scripts/bench_ai4s_openfold_attention_real_aclnn.py \
+  --openfold-source .ai4s_deps \
+  --fixture .ai4s_deps/test_data/features.pkl \
+  --warmup 3 --iters 10
+
+# Same-backend ACLNN direct baseline
+python3 scripts/bench_ai4s_openfold_attention_real_aclnn.py \
+  --openfold-source .ai4s_deps \
+  --fixture .ai4s_deps/test_data/features.pkl \
+  --warmup 3 --iters 10 --direct
+```
+
 ## Validation and timing protocol
 
 - **Steady**: post-warmup median/min in the same process; timing covers only `execute + stream sync` (GE: graph execution + sync). Weight/input preparation, graph build, cleanup, output copy and validation are outside timing.
