@@ -30,6 +30,10 @@ The default locale renders at `/`; Chinese renders at `/zh/`. The configured URL
 `https://xuefenghao5121.github.io/kge-lang` so docmd automatically applies the
 `/kge-lang/` base path for GitHub Pages.
 
+## Current docs
+
+The site has been consolidated to remove experimental logs; scenario pages keep current results, boundaries and reproduction links. OpenFold includes a code walkthrough and KGE-bound auto-planning/same-strategy manual baseline/dynamic e2e results; roadmap tracks ongoing and remaining tasks.
+
 ## Features
 
 The docmd build outputs the static site plus offline search, `llms.txt` /
