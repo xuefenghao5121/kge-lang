@@ -220,6 +220,12 @@ GE 多蛋白同后端（`iters=5`）：
 | KGE+GE grouped_by_length | 3 | 2.785ms | 2.409ms | 528.80ms | 9.61ms | 3.81e-6，ok |
 | KGE+GE padded_batch | 1 | **0.930ms** | **0.782ms** | **179.22ms** | **2.73ms** | 3.81e-6，ok |
 
+### 关于 individual 与 GE baseline 的口径
+
+- **ACLNN direct baseline（individual）**：不经过 ScenarioPlan/PrimitiveInterpreter，逐蛋白直接调用 ACLNN op 序列；
+- **KGE+ACLNN individual**：同一个逐蛋白 individual 分组，但经过 ScenarioPlan → PrimitiveInterpreter → HandlerRegistry。因为没有发生分组/批处理/融合，它和 direct baseline 接近是预期结果（实测差异约 0.2%–3.8%，属于 interpreter 小开销与测量波动，不是编排收益）；grouped/padded 才是关系策略收益；
+- **GE individual**：当前表里的数值来自 GE ES GraphBuilder adapter 的 individual 策略，当前还没有独立的 GE direct baseline，也没有从 ScenarioPlan 自动 lowering 的 GE interpreter；因此 **KGE+GE individual 没有独立测量路径**，它与 GE adapter individual 走同一代码路径；不能把同一个数字复制成“独立的 KGE+GE individual”当成新实验。需要先实现独立 GE baseline 或共享 GE lowering 后才能补齐严格 2×2 的 KGE+GE individual 行。
+
 ## 结论与边界
 
 - 单蛋白 dense 场景中 PrimitiveInterpreter/HandlerRegistry 开销约 0.3%，没有显著单蛋白编排收益；

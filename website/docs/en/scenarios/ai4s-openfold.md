@@ -220,6 +220,12 @@ GE multi-protein same backend (`iters=5`):
 | KGE+GE grouped_by_length | 3 | 2.785ms | 2.409ms | 528.80ms | 9.61ms | 3.81e-6, ok |
 | KGE+GE padded_batch | 1 | **0.930ms** | **0.782ms** | **179.22ms** | **2.73ms** | 3.81e-6, ok |
 
+### Note on individual and GE baseline definitions
+
+- **ACLNN direct baseline (individual)**: bypasses ScenarioPlan/PrimitiveInterpreter and directly calls the ACLNN op sequence per protein.
+- **KGE+ACLNN individual**: the same per-protein individual grouping, but through ScenarioPlan → PrimitiveInterpreter → HandlerRegistry. Because no grouping/batching/fusion occurs, being close to the direct baseline is expected (measured difference ≈0.2%–3.8%, due to small interpreter overhead and measurement noise; this is not an orchestration gain). Grouped/padded are the strategy gains.
+- **GE individual**: current table values come from the GE ES GraphBuilder adapter's individual strategy. There is currently no independent GE direct baseline and no shared GE interpreter automatically lowered from ScenarioPlan; therefore **KGE+GE individual has no separately measured path** — it uses the same code path as GE adapter individual. Do not duplicate the same number as a separate "independent KGE+GE individual" experiment. A strict 2×2 KGE+GE individual row requires an independent GE baseline or shared GE lowering first.
+
 ## Conclusions and boundaries
 
 - For single-protein dense modules, PrimitiveInterpreter/HandlerRegistry overhead is ≈0.3%; no significant single-protein orchestration gain.
