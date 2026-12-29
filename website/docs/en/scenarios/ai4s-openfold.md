@@ -266,6 +266,39 @@ Dynamic input check (ACLNN TriangleAttention, `[59,59,8,8,8,8]`): the planner au
 
 
 
+### Same-strategy manual baseline and KGE planning/cache/verifier net value
+
+`--manual-strategy` fixes a strategy and bypasses the KGE planner/interpreter (ACLNN uses `--direct`; GE uses the same adapter with a fixed strategy). It is compared with `--auto` on the fixture `[59,59,48,48,32,32]` in FP32; execution timing uses the same boundary; all validations pass:
+
+| Backend/module | Manual same-strategy steady | KGE auto exec steady | KGE plan cold | KGE plan cache hit | KGE auto cold e2e (plan+exec) | KGE auto cache-hit e2e |
+|---|---:|---:|---:|---:|---:|---:|
+| ACLNN TriangleAttention / padded_batch | 35.351ms | 34.938ms | 1.294ms | 0.0015ms | 36.232ms | 34.939ms |
+| ACLNN EvoformerSmallStack / padded_batch | 9.604ms | 9.850ms | 0.940ms | 0.0014ms | 10.790ms | 9.851ms |
+| GE TriangleAttention / padded_batch | 0.873ms | 0.868ms | 1.294ms | 0.0015ms | 2.161ms | 0.869ms |
+| GE EvoformerSmallStack / padded_batch | 0.344ms | 0.348ms | 0.940ms | 0.0014ms | 1.288ms | 0.349ms |
+
+Conclusion (net value separation):
+- For the same strategy, KGE execution is flat vs the manual baseline (within measurement noise/small interpreter overhead). There is **no independent runtime speedup**; the earlier grouped/padded speedup comes from the strategy itself.
+- The KGE-bound net cost is **about 0.7–1.3ms for first-time planning/verifier on a new input**; after a plan-cache hit it is about **0.001ms** and amortizes.
+- KGE-bound value is not "faster at the same strategy" but **automatic strategy selection, 3-candidate ScenarioPlan verification, cache reuse and no hardcoded strategy in scenario scripts**. This is what the data supports; it must not be overstated as same-strategy runtime gain.
+
+### Dynamic-input / plan-cache amortized end-to-end latency table
+
+Added `scripts/bench_ai4s_openfold_kge_bound_e2e.py`: one planner process handles the dynamic length sequence `[fixture, fixture, varied, varied, changed, changed]` (3 cache hits, 3 new plans); execution latency is the warmed runner steady median per unique input; `e2e_ms = plan_ms + exec_steady_ms` (excluding ACLNN cold initialization/H2D etc.).
+
+| Backend/module | Requests | cache hits | plan total | exec total | e2e total | avg e2e/request | validation |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| ACLNN TriangleAttention | 6 | 3 | 3.098ms | 152.512ms | 155.609ms | 25.935ms | ok |
+| GE TriangleAttention | 6 | 3 | 3.098ms | 4.215ms | 7.313ms | 1.219ms | ok |
+| ACLNN EvoformerSmallStack | 6 | 3 | 2.243ms | 49.043ms | 51.287ms | 8.548ms | ok |
+| GE EvoformerSmallStack | 6 | 3 | 2.243ms | 2.287ms | 4.530ms | 0.755ms | ok |
+
+Key observations (ACLNN TriangleAttention):
+- Fixture first request: plan 1.294ms + exec 34.938ms = e2e 36.232ms; repeat with cache hit: plan 0.0015ms + exec 34.938ms = e2e 34.939ms.
+- Switch to varied `[59,59,8,8,8,8]`: planner automatically selects grouped_by_length; cold plan 1.133ms, exec 18.629ms (second request plan 0.0013ms).
+- Switch to `[48,48,32,32]`: automatically selects padded_batch; cold plan 0.667ms, exec 22.689ms.
+- All requests pass validation; plan cache reduces repeated-input planning cost to about 0.001ms.
+
 ## Conclusions and boundaries
 
 - For single-protein dense modules, PrimitiveInterpreter/HandlerRegistry overhead is ≈0.3%; no significant single-protein orchestration gain.

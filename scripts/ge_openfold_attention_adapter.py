@@ -78,6 +78,7 @@ def main():
     ap.add_argument('--iters',type=int,default=2)
     ap.add_argument('--out-json',default='')
     ap.add_argument('--auto',action='store_true'); ap.add_argument('--planner',default=str(ROOT/'cpp/adapters/ai4s/openfold_kge_planner_cli'))
+    ap.add_argument('--manual-strategy',default='',choices=['','individual','grouped','grouped_by_length','padded','padded_batch'])
     a=ap.parse_args()
     if a.openfold_source: sys.path.insert(0,a.openfold_source)
     stub()
@@ -86,6 +87,9 @@ def main():
     base=fixture_base(fx,Nf,C)
     lengths=[int(x) for x in a.lengths.split(',') if int(x)>0]
     planner_info=None; strategies=['individual','grouped_by_length','padded_batch']
+    if a.manual_strategy:
+        if a.auto: raise RuntimeError('--auto and --manual-strategy are mutually exclusive')
+        strategies=[{'grouped':'grouped_by_length','padded':'padded_batch'}.get(a.manual_strategy,a.manual_strategy)]
     if a.auto:
         planner_info=choose_auto_strategy('OpenFoldTriangleAttention',lengths,a.planner); strategies=[planner_info['mapped_strategy']]
     from openfold.model.triangular_attention import TriangleAttention
@@ -155,7 +159,7 @@ def main():
                 Li=lengths[i]; outv=arr[j,:Li,:Li,:]; outputs[i]=outv
                 maxerr=max(maxerr,float(np.abs(outv-refs[i]).max()))
         results[strat]={'groups':len(groups),'e2e_ms_sum':round(total,4),'steady_median_ms_sum':round(total,4),'steady_min_ms_sum':round(mint,4),'cold_ms_sum':round(coldt,4),'graph_build_ms_sum':round(grapht,4),'max_abs_err':maxerr,'validation_ok':int(maxerr<=0.05)}
-    res={'library':'openfold/alphafold fixture','backend':'ge','path':'OpenFold TriangleAttention GE adapter','module':'OpenFoldTriangleAttention','slice':4,'precision':'fp32','timing_scope':'graph_build separate; cold=first graph run+sync; steady=post-first-run iters','residue_lengths':lengths,'results':results,'kge_bound':int(bool(a.auto)),'auto_selected_strategy':(strategies[0] if a.auto else None),'planner':planner_info,'plan_plus_steady_ms':(round(planner_info['cold_plan_ms']+results[strategies[0]]['steady_median_ms_sum'],4) if a.auto else None),'validation_ok':int(all(v['validation_ok'] for v in results.values()))}
+    res={'library':'openfold/alphafold fixture','backend':'ge','path':'OpenFold TriangleAttention GE adapter','module':'OpenFoldTriangleAttention','slice':4,'precision':'fp32','timing_scope':'graph_build separate; cold=first graph run+sync; steady=post-first-run iters','residue_lengths':lengths,'results':results,'kge_bound':int(bool(a.auto)),'manual_baseline':int(bool(a.manual_strategy)),'manual_strategy':strategies[0] if a.manual_strategy else None,'auto_selected_strategy':(strategies[0] if a.auto else None),'planner':planner_info,'plan_plus_steady_ms':(round(planner_info['cold_plan_ms']+results[strategies[0]]['steady_median_ms_sum'],4) if a.auto else None),'validation_ok':int(all(v['validation_ok'] for v in results.values()))}
     if a.out_json: json.dump(res,open(a.out_json,'w'),indent=2)
     print(json.dumps(res,ensure_ascii=False,indent=2))
     GeApi.ge_finalize()

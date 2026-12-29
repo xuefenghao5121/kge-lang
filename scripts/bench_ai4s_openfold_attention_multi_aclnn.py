@@ -38,6 +38,7 @@ def main():
     ap.add_argument('--fixture',required=True);ap.add_argument('--warmup',type=int,default=2);ap.add_argument('--iters',type=int,default=5);ap.add_argument('--direct',action='store_true')
     ap.add_argument('--lengths',default='59,59,48,48,32,32')
     ap.add_argument('--auto',action='store_true'); ap.add_argument('--planner',default=str(ROOT/'cpp/adapters/ai4s/openfold_kge_planner_cli'))
+    ap.add_argument('--manual-strategy',default='',choices=['','individual','grouped','grouped_by_length','padded','padded_batch'])
     a=ap.parse_args()
     if a.openfold_source: sys.path.insert(0,a.openfold_source)
     stub()
@@ -47,6 +48,9 @@ def main():
     lengths=[int(x) for x in a.lengths.split(',') if int(x)>0]
     maxlen=max(lengths)
     planner_info=None; strategies=['individual','grouped_by_length','padded_batch']
+    if a.manual_strategy:
+        if a.auto: raise RuntimeError('--auto and --manual-strategy are mutually exclusive')
+        strategies=[{'grouped':'grouped_by_length','padded':'padded_batch'}.get(a.manual_strategy,a.manual_strategy)]
     if a.auto:
         if a.direct: raise RuntimeError('--auto and --direct are mutually exclusive')
         planner_info=choose_auto_strategy('OpenFoldTriangleAttention',lengths,a.planner); strategies=[planner_info['mapped_strategy']]
@@ -76,7 +80,7 @@ def main():
         with tempfile.TemporaryDirectory() as td:
             bp=pathlib.Path(td)/'in.bin'; op=pathlib.Path(td)/'out.bin'
             bp.write_bytes(blob)
-            r=subprocess.run([str(RUNNER),'--bin',str(bp),'--out',str(op),'--warmup',str(a.warmup),'--iters',str(a.iters)] + (['--direct'] if a.direct else []) ,capture_output=True,text=True)
+            r=subprocess.run([str(RUNNER),'--bin',str(bp),'--out',str(op),'--warmup',str(a.warmup),'--iters',str(a.iters)] + (['--direct'] if (a.direct or bool(a.manual_strategy)) else []) ,capture_output=True,text=True)
             if r.returncode!=0:
                 raise RuntimeError(f"runner rc={r.returncode} out={r.stdout[-300:]} err={r.stderr[-500:]}")
             meta=json.loads(r.stdout.strip().splitlines()[-1])
@@ -113,9 +117,9 @@ def main():
         results[strat]={'groups':len(groups),'proteins':len(lengths),'max_abs_err':max_err,
                         'validation_ok':int(max_err<=0.05),'group_details':used,
                         'e2e_ms_sum':round(total_ms,4),'steady_median_ms_sum':round(total_ms,4),'steady_min_ms_sum':round(min_ms,4),'cold_ms_sum':round(cold_ms,4)}
-    out={'backend':'aclnn','path':('aclnn_direct_baseline' if a.direct else 'kge_aclnn_interpreter'),'module':'OpenFoldTriangleAttention','slice':3,'precision':'fp32',
+    out={'backend':'aclnn','path':('aclnn_manual_same_strategy_baseline' if a.manual_strategy else ('aclnn_direct_baseline' if a.direct else 'kge_aclnn_interpreter')),'module':'OpenFoldTriangleAttention','slice':3,'precision':'fp32',
          'fixture':'features.pkl','residue_lengths':lengths,'c_in':C,'c_hidden':D,'no_heads':H,
-         'results':results,'kge_bound':int(bool(a.auto)),'auto_selected_strategy':(strategies[0] if a.auto else None),'planner':planner_info,'plan_plus_steady_ms':(round(planner_info['cold_plan_ms']+results[strategies[0]]['steady_median_ms_sum'],4) if a.auto else None),'validation_ok':int(all(v['validation_ok'] for v in results.values()))}
+         'results':results,'kge_bound':int(bool(a.auto)),'manual_baseline':int(bool(a.manual_strategy)),'manual_strategy':strategies[0] if a.manual_strategy else None,'auto_selected_strategy':(strategies[0] if a.auto else None),'planner':planner_info,'plan_plus_steady_ms':(round(planner_info['cold_plan_ms']+results[strategies[0]]['steady_median_ms_sum'],4) if a.auto else None),'validation_ok':int(all(v['validation_ok'] for v in results.values()))}
     print(json.dumps(out,ensure_ascii=False,indent=2))
     sys.exit(0 if out['validation_ok'] else 1)
 if __name__=='__main__': main()

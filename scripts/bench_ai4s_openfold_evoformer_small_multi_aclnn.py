@@ -19,7 +19,7 @@ def choose_auto_strategy(module,lengths,planner_path):
     if r.returncode!=0: raise RuntimeError(f"planner failed: {r.stdout[-300:]} {r.stderr[-500:]}")
     d=json.loads(r.stdout.strip().splitlines()[-1]); d["mapped_strategy"]={"individual":"individual","grouped":"grouped_by_length","padded":"padded_batch"}[d["strategy"]]; return d
 def main():
-    ap=argparse.ArgumentParser();ap.add_argument('--openfold-source',default='');ap.add_argument('--fixture',required=True);ap.add_argument('--warmup',type=int,default=2);ap.add_argument('--iters',type=int,default=5);ap.add_argument('--direct',action='store_true');ap.add_argument('--lengths',default='59,59,48,48,32,32');ap.add_argument('--auto',action='store_true');ap.add_argument('--planner',default=str(ROOT/'cpp/adapters/ai4s/openfold_kge_planner_cli'));a=ap.parse_args()
+    ap=argparse.ArgumentParser();ap.add_argument('--openfold-source',default='');ap.add_argument('--fixture',required=True);ap.add_argument('--warmup',type=int,default=2);ap.add_argument('--iters',type=int,default=5);ap.add_argument('--direct',action='store_true');ap.add_argument('--lengths',default='59,59,48,48,32,32');ap.add_argument('--auto',action='store_true');ap.add_argument('--planner',default=str(ROOT/'cpp/adapters/ai4s/openfold_kge_planner_cli'));ap.add_argument('--manual-strategy',default='',choices=['','individual','grouped','grouped_by_length','padded','padded_batch']);a=ap.parse_args()
     if a.openfold_source: sys.path.insert(0,a.openfold_source)
     stub()
     from openfold.model.primitives import LayerNorm, Linear
@@ -41,6 +41,9 @@ def main():
     fx=pickle.load(open(a.fixture,'rb'));Nf=int(fx['aatype'].shape[0]);C,Ch=16,8;base=fixture_base(fx,Nf,C)
     lengths=[int(x) for x in a.lengths.split(',') if int(x)>0];maxlen=max(lengths)
     planner_info=None; strategies=['individual','grouped_by_length','padded_batch']
+    if a.manual_strategy:
+        if a.auto: raise RuntimeError('--auto and --manual-strategy are mutually exclusive')
+        strategies=[{'grouped':'grouped_by_length','padded':'padded_batch'}.get(a.manual_strategy,a.manual_strategy)]
     if a.auto:
         if a.direct: raise RuntimeError('--auto and --direct are mutually exclusive')
         planner_info=choose_auto_strategy('EvoformerSmallStack',lengths,a.planner); strategies=[planner_info['mapped_strategy']]
@@ -62,7 +65,7 @@ def main():
         for arr in [zb.reshape(-1),mb.reshape(-1)]+weights: blob.extend(np.ascontiguousarray(arr,dtype=np.float32).tobytes())
         with tempfile.TemporaryDirectory() as td:
             bp=pathlib.Path(td)/'in.bin';op=pathlib.Path(td)/'out.bin';bp.write_bytes(blob)
-            r=subprocess.run([str(RUNNER),'--bin',str(bp),'--out',str(op),'--warmup',str(a.warmup),'--iters',str(a.iters)] + (['--direct'] if a.direct else []) ,capture_output=True,text=True)
+            r=subprocess.run([str(RUNNER),'--bin',str(bp),'--out',str(op),'--warmup',str(a.warmup),'--iters',str(a.iters)] + (['--direct'] if (a.direct or bool(a.manual_strategy)) else []) ,capture_output=True,text=True)
             if r.returncode!=0: raise RuntimeError(f"rc={r.returncode} {r.stdout[-300:]} {r.stderr[-500:]}")
             meta=json.loads(r.stdout.strip().splitlines()[-1]);got=np.frombuffer(op.read_bytes(),dtype=np.float32).reshape(B,N,N,C).copy()
         return meta,got
@@ -86,6 +89,6 @@ def main():
             for j,i in enumerate(ids):
                 L=lengths[i];maxerr=max(maxerr,float(np.abs(got[j,:L,:L,:]-refs[i]).max()))
         results[strat]={'groups':len(groups),'proteins':len(lengths),'max_abs_err':maxerr,'validation_ok':int(maxerr<=0.05),'group_details':used,'e2e_ms_sum':round(total,4),'steady_median_ms_sum':round(total,4),'steady_min_ms_sum':round(mint,4),'cold_ms_sum':round(cold,4)}
-    out={'backend':'aclnn','path':('aclnn_direct_baseline' if a.direct else 'kge_aclnn_interpreter'),'module':'EvoformerSmallStack','precision':'fp32','fixture':'features.pkl','residue_lengths':lengths,'C':C,'Ch':Ch,'results':results,'kge_bound':int(bool(a.auto)),'auto_selected_strategy':(strategies[0] if a.auto else None),'planner':planner_info,'plan_plus_steady_ms':(round(planner_info['cold_plan_ms']+results[strategies[0]]['steady_median_ms_sum'],4) if a.auto else None),'validation_ok':int(all(v['validation_ok'] for v in results.values()))}
+    out={'backend':'aclnn','path':('aclnn_manual_same_strategy_baseline' if a.manual_strategy else ('aclnn_direct_baseline' if a.direct else 'kge_aclnn_interpreter')),'module':'EvoformerSmallStack','precision':'fp32','fixture':'features.pkl','residue_lengths':lengths,'C':C,'Ch':Ch,'results':results,'kge_bound':int(bool(a.auto)),'manual_baseline':int(bool(a.manual_strategy)),'manual_strategy':strategies[0] if a.manual_strategy else None,'auto_selected_strategy':(strategies[0] if a.auto else None),'planner':planner_info,'plan_plus_steady_ms':(round(planner_info['cold_plan_ms']+results[strategies[0]]['steady_median_ms_sum'],4) if a.auto else None),'validation_ok':int(all(v['validation_ok'] for v in results.values()))}
     print(json.dumps(out,ensure_ascii=False,indent=2));sys.exit(0 if out['validation_ok'] else 1)
 if __name__=='__main__': main()

@@ -266,6 +266,39 @@ ACLNN multi runner 与 GE adapter 现支持 `--auto`：调用方只传 `--length
 
 
 
+### 同策略 manual baseline 与 KGE planning/cache/verifier 净价值
+
+`--manual-strategy` 固定策略并绕过 KGE planner/interpreter（ACLNN 用 `--direct`，GE 用同一 adapter 的固定策略），与 `--auto` 自动规划路径做同策略对比（fixture `[59,59,48,48,32,32]`，FP32；手工执行计时口径与 KGE 执行一致；validation 全部 ok）：
+
+| 后端/模块 | 手动同策略 steady | KGE auto 执行 steady | KGE plan cold | KGE plan cache hit | KGE auto cold e2e（plan+exec） | KGE auto cache-hit e2e |
+|---|---:|---:|---:|---:|---:|---:|
+| ACLNN TriangleAttention / padded_batch | 35.351ms | 34.938ms | 1.294ms | 0.0015ms | 36.232ms | 34.939ms |
+| ACLNN EvoformerSmallStack / padded_batch | 9.604ms | 9.850ms | 0.940ms | 0.0014ms | 10.790ms | 9.851ms |
+| GE TriangleAttention / padded_batch | 0.873ms | 0.868ms | 1.294ms | 0.0015ms | 2.161ms | 0.869ms |
+| GE EvoformerSmallStack / padded_batch | 0.344ms | 0.348ms | 0.940ms | 0.0014ms | 1.288ms | 0.349ms |
+
+结论（净价值分离）：
+- 同策略下 KGE 执行与 manual baseline 基本持平（差异在测量波动/解释器小开销范围内），**没有独立的运行时加速**；之前的 grouped/padded 加速来自策略本身；
+- KGE-bound 的净成本是 **新输入首次 planning/verifier 约 0.7–1.3ms**，plan cache 命中后约 **0.001ms**，可摊销；
+- KGE-bound 的价值不在“同策略更快”，而在**自动选择合法策略、3 候选 ScenarioPlan 校验、缓存复用和无需场景脚本硬编码策略**；这是当前数据能支持的结论，不能夸大为同策略性能收益。
+
+### 动态输入 / plan cache 摊销端到端时延表
+
+新增 `scripts/bench_ai4s_openfold_kge_bound_e2e.py`：单个 planner 进程处理动态长度序列 `[fixture, fixture, varied, varied, changed, changed]`（3 次 cache hit、3 次新 plan），执行时延取各唯一输入 warmed runner 的 steady median 之和；`e2e_ms = plan_ms + exec_steady_ms`（不含 ACLNN cold 初始化/H2D 等）。
+
+| 后端/模块 | 请求数 | cache hits | plan 合计 | exec 合计 | e2e 合计 | 平均 e2e/请求 | validation |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| ACLNN TriangleAttention | 6 | 3 | 3.098ms | 152.512ms | 155.609ms | 25.935ms | ok |
+| GE TriangleAttention | 6 | 3 | 3.098ms | 4.215ms | 7.313ms | 1.219ms | ok |
+| ACLNN EvoformerSmallStack | 6 | 3 | 2.243ms | 49.043ms | 51.287ms | 8.548ms | ok |
+| GE EvoformerSmallStack | 6 | 3 | 2.243ms | 2.287ms | 4.530ms | 0.755ms | ok |
+
+关键观察（以 ACLNN TriangleAttention 为例）：
+- fixture 首次请求：plan 1.294ms + exec 34.938ms = e2e 36.232ms；相同输入再次请求 cache hit：plan 0.0015ms + exec 34.938ms = e2e 34.939ms；
+- 切换到 varied `[59,59,8,8,8,8]` 时 planner 自动选 grouped_by_length：冷 plan 1.133ms，exec 18.629ms（两次请求第二次 plan 0.0013ms）；
+- 切换到 `[48,48,32,32]` 自动选 padded_batch：冷 plan 0.667ms，exec 22.689ms；
+- 所有请求 validation ok；plan cache 将重复输入 planning 成本降到约 0.001ms 量级。
+
 ## 结论与边界
 
 - 单蛋白 dense 场景中 PrimitiveInterpreter/HandlerRegistry 开销约 0.3%，没有显著单蛋白编排收益；
