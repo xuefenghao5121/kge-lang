@@ -85,6 +85,14 @@ g++ -std=c++17 -O2 -Icpp/kge/core -Icpp/adapters/ai4s \
   cpp/kge/core/tests/test_attention_template_interpreter.cpp -o /tmp/test_attn \
   && /tmp/test_attn
 
+# ScenarioPlan JSON contract and OpenFold planner host tests
+g++ -std=c++17 -O2 -Icpp/kge/core -Icpp/adapters -Icpp/adapters/ai4s \
+  cpp/kge/core/tests/test_scenario_plan_json.cpp -o /tmp/kge-test-plan-json \
+  && /tmp/kge-test-plan-json
+g++ -std=c++17 -O2 -Icpp/kge/core -Icpp/adapters -Icpp/adapters/ai4s \
+  cpp/adapters/ai4s/test_openfold_kge_planner.cpp -o /tmp/kge-test-of-planner \
+  && /tmp/kge-test-of-planner
+
 # OpenFold KGE-bound planner latency/cache
 bash cpp/adapters/ai4s/build_openfold_kge_planner.sh
 python3 scripts/bench_ai4s_openfold_kge_bound.py --repeat 1000
