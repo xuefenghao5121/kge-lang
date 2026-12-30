@@ -1678,7 +1678,7 @@ def lower_openfold_scenario(plan):
         )
         batches.append(lowerer.lower())
     lowering_ms = (time.perf_counter() - start) * 1000.0
-    return {
+    descriptor = {
         "version": OPENFOLD_LOWERING_VERSION,
         "backend": "ge",
         "precision": "fp32",
@@ -1692,3 +1692,49 @@ def lower_openfold_scenario(plan):
         "batches": batches,
         "lowering_ms": lowering_ms,
     }
+    validate_lowered_descriptor(descriptor)
+    return descriptor
+
+
+def validate_lowered_descriptor(descriptor):
+    """Fail-closed topology check over a lowered GE batch descriptor."""
+    if not isinstance(descriptor, dict):
+        raise LoweringShapeError("lowered descriptor must be a dict")
+    for batch in descriptor.get("batches", []):
+        graph_input_names = [gi["name"] for gi in batch.get("graph_inputs", [])]
+        if len(graph_input_names) != len(set(graph_input_names)):
+            raise LoweringShapeError(
+                f"batch {batch.get('batch_id')}: duplicate graph input names"
+            )
+        defined = set(graph_input_names)
+        for seq, op in enumerate(batch.get("ops", [])):
+            if op.get("seq") != seq:
+                raise LoweringShapeError(
+                    f"batch {batch.get('batch_id')}: op seq mismatch at {seq}"
+                )
+            for sub in op.get("ge", []):
+                for name in sub.get("inputs", []):
+                    if name not in defined:
+                        raise LoweringShapeError(
+                            f"batch {batch.get('batch_id')} role {op.get('role')}: "
+                            f"undefined ge input value {name!r}"
+                        )
+                for name in sub.get("outputs", []):
+                    if name in defined:
+                        raise LoweringShapeError(
+                            f"batch {batch.get('batch_id')} role {op.get('role')}: "
+                            f"ge output value {name!r} already defined"
+                        )
+                    defined.add(name)
+            if op.get("output") not in defined:
+                raise LoweringShapeError(
+                    f"batch {batch.get('batch_id')} role {op.get('role')}: "
+                    f"output value {op.get('output')!r} is not defined"
+                )
+        for out in batch.get("graph_outputs", []):
+            if out.get("name") not in defined:
+                raise LoweringShapeError(
+                    f"batch {batch.get('batch_id')}: graph output "
+                    f"{out.get('name')!r} is not defined"
+                )
+    return descriptor

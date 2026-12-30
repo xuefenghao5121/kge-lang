@@ -554,6 +554,95 @@ def test_p6_strategy_matrix(planner, tmpdir, plans):
           "degenerate_grouped=1 padded_59_48=1")
 
 
+def test_negative_gates(planner, tmpdir, plans):
+    # Undefined ge input in a mutated lowered descriptor must fail topology check.
+    pair_doc = plans[("PairTransition", "padded")][2]
+    desc = lowering.lower_openfold_scenario(pair_doc)
+    mutated_desc = copy.deepcopy(desc)
+    first_ge = mutated_desc["batches"][0]["ops"][0]["ge"]
+    check(first_ge and first_ge[0]["inputs"], "expected first op ge inputs")
+    first_ge[0]["inputs"][0] = "undefined_ge_value"
+    try:
+        lowering.validate_lowered_descriptor(mutated_desc)
+        raise AssertionError("expected LoweringShapeError for undefined ge input")
+    except lowering.LoweringShapeError as exc:
+        check("undefined ge input value" in str(exc), str(exc))
+
+    # Forward dependency (valid JSON/fingerprint, non-topological layer order)
+    # must fail lowering rather than emit a descriptor referencing an undefined value.
+    forward = copy.deepcopy(plans[("PairTransition", "individual")][2])
+    check(forward["primitives"][0]["role"] == "ln" and
+          forward["primitives"][2]["role"] == "relu",
+          "unexpected Pair primitive layout")
+    forward["primitives"][0]["deps"] = [2]
+    forward["primitives"][0]["inputs"] = ["hidden_relu"]
+    forward["primitives"][2]["deps"] = []
+    forward["primitives"][2]["inputs"] = ["pair_tensor"]
+    forward = recompute_content(forward)
+    lowering.load_scenario_plan(forward)  # structural/fingerprint gates pass
+    try:
+        lowering.lower_openfold_scenario(forward)
+        raise AssertionError("expected LoweringShapeError for forward dependency")
+    except lowering.LoweringShapeError as exc:
+        check("not defined" in str(exc) or "undefined" in str(exc), str(exc))
+
+    # A10: ambiguous group-to-batch mapping across layers.
+    _p, _s, ambiguous_doc = generate_plan(
+        planner, tmpdir, "OpenFoldTriangleAttention", [59, 59, 59],
+        "individual", "neg_group_ambiguity"
+    )
+    ambiguous = copy.deepcopy(ambiguous_doc)
+    check(ambiguous["groups"][0]["primitives"] == [0] and
+          ambiguous["groups"][28]["primitives"] == [28] and
+          ambiguous["groups"][1]["primitives"] == [1] and
+          ambiguous["groups"][57]["primitives"] == [57],
+          "unexpected individual group layout")
+    groups = copy.deepcopy(ambiguous["groups"])
+    groups[0]["primitives"] = [0, 28]   # layer 0 merges instances 0 and 1
+    groups[1]["primitives"] = [1, 57]   # layer 1 merges instances 0 and 2
+    ambiguous["groups"] = [
+        group for idx, group in enumerate(groups) if idx not in (28, 57)
+    ]
+    ambiguous = recompute_content(ambiguous)
+    lowering.load_scenario_plan(ambiguous)  # coverage still complete
+    try:
+        lowering.plan_batches(ambiguous)
+        raise AssertionError("expected LoweringGroupError for ambiguous groups")
+    except lowering.LoweringGroupError as exc:
+        check("group mapping ambiguity" in str(exc), str(exc))
+
+    # A11: plan strategy and inferred structure mismatch.
+    padded_label = copy.deepcopy(
+        plans[("OpenFoldTriangleAttention", "padded")][2]
+    )
+    for inst in padded_label["instances"]:
+        inst["padding_equivalent"] = False
+    for prim in padded_label["primitives"]:
+        prim["padding_equivalent"] = False
+    padded_label = recompute_content(padded_label)
+    lowering.load_scenario_plan(padded_label)
+    try:
+        lowering.plan_batches(padded_label)
+        raise AssertionError("expected LoweringGroupError for padded label mismatch")
+    except lowering.LoweringGroupError as exc:
+        check("strategy/structure mismatch" in str(exc), str(exc))
+
+    grouped_label = copy.deepcopy(
+        plans[("OpenFoldTriangleAttention", "grouped")][2]
+    )
+    grouped_label["strategy"] = "individual"
+    grouped_label = recompute_content(grouped_label)
+    lowering.load_scenario_plan(grouped_label)
+    try:
+        lowering.plan_batches(grouped_label)
+        raise AssertionError("expected LoweringGroupError for individual label mismatch")
+    except lowering.LoweringGroupError as exc:
+        check("strategy/structure mismatch" in str(exc), str(exc))
+
+    print("PASS negatives: undefined_ge_input=2 group_ambiguity=1 "
+          "strategy_mismatch=2")
+
+
 def _write_fake_planner(path, body):
     with open(path, "w", encoding="utf-8") as fh:
         fh.write("#!/bin/sh\n" + body)
@@ -655,12 +744,14 @@ def main(argv=None):
         test_p4_shapes(lowered)
         test_p5_topology_and_masks(lowered)
         test_p6_strategy_matrix(planner, tmpdir, plans)
+        test_negative_gates(planner, tmpdir, plans)
         test_p7_fake_planners(tmpdir)
         test_p8_independence()
         print(
             "PASS openfold ge lowering: modules=4 strategies=3 plans=12 "
             "p1_p8_ok=1 plan_batches=1 lower_descriptors=1 shapes=1 "
-            "topology=1 masks=1 batch_matrix=1 fake_planner=1 independence=1"
+            "topology=1 masks=1 batch_matrix=1 negatives=1 fake_planner=1 "
+            "independence=1"
         )
         return 0
     finally:
