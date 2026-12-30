@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <sstream>
 namespace {
 
@@ -81,23 +82,52 @@ int main(int argc, char** argv) {
   std::string dump_plan_json, plan_json_path;
   int repeat = 100, epochs = 1;
   int64_t c_z = 16, c_hidden = 4, heads = 4, head_dim = 4;
-  for (int i = 1; i < argc; ++i) {
-    std::string a = argv[i];
-    auto nx = [&]() -> const char* { return (i + 1 < argc) ? argv[++i] : ""; };
-    if (a == "--module") module = nx();
-    else if (a == "--lengths") lengths_s = nx();
-    else if (a == "--repeat") repeat = std::stoi(nx());
-    else if (a == "--strategy") strategy = nx();
-    else if (a == "--sequence") sequence_s = nx();
-    else if (a == "--epochs") epochs = std::stoi(nx());
-    else if (a == "--dump-plan-json") dump_plan_json = nx();
-    else if (a == "--plan-json") plan_json_path = nx();
-    else if (a == "--c-z") c_z = std::stoll(nx());
-    else if (a == "--c-hidden") c_hidden = std::stoll(nx());
-    else if (a == "--heads") heads = std::stoll(nx());
-    else if (a == "--head-dim") head_dim = std::stoll(nx());
-  }
+  bool c_hidden_given = false;
   try {
+    auto nx = [&](int& i, const std::string& flag) -> std::string {
+      if (i + 1 >= argc)
+        throw std::invalid_argument(flag + " requires a value");
+      std::string v = argv[++i];
+      if (v.empty())
+        throw std::invalid_argument(flag + " requires a value");
+      return v;
+    };
+    auto parse_i64 = [](const std::string& flag, const std::string& s) -> int64_t {
+      try {
+        size_t pos = 0;
+        long long v = std::stoll(s, &pos, 10);
+        if (pos != s.size()) throw std::invalid_argument("trailing characters");
+        return static_cast<int64_t>(v);
+      } catch (const std::exception&) {
+        throw std::invalid_argument(flag + " expects an integer, got '" + s + "'");
+      }
+    };
+    auto parse_int = [&](const std::string& flag, const std::string& s) -> int {
+      int64_t v = parse_i64(flag, s);
+      if (v < static_cast<int64_t>(std::numeric_limits<int>::min()) ||
+          v > static_cast<int64_t>(std::numeric_limits<int>::max()))
+        throw std::invalid_argument(flag + " is out of int range");
+      return static_cast<int>(v);
+    };
+    for (int i = 1; i < argc; ++i) {
+      std::string a = argv[i];
+      if (a == "--module") module = nx(i, a);
+      else if (a == "--lengths") lengths_s = nx(i, a);
+      else if (a == "--repeat") repeat = parse_int(a, nx(i, a));
+      else if (a == "--strategy") strategy = nx(i, a);
+      else if (a == "--sequence") sequence_s = nx(i, a);
+      else if (a == "--epochs") epochs = parse_int(a, nx(i, a));
+      else if (a == "--dump-plan-json") dump_plan_json = nx(i, a);
+      else if (a == "--plan-json") plan_json_path = nx(i, a);
+      else if (a == "--c-z") c_z = parse_i64(a, nx(i, a));
+      else if (a == "--c-hidden") {
+        c_hidden = parse_i64(a, nx(i, a));
+        c_hidden_given = true;
+      }
+      else if (a == "--heads") heads = parse_i64(a, nx(i, a));
+      else if (a == "--head-dim") head_dim = parse_i64(a, nx(i, a));
+    }
+    if (!c_hidden_given && module == "PairTransition") c_hidden = 32;
     if (!plan_json_path.empty()) {
       if (!sequence_s.empty() || !dump_plan_json.empty())
         throw std::invalid_argument(
@@ -150,7 +180,8 @@ int main(int argc, char** argv) {
       bool first_req = true; int hits = 0, idx = 0;
       for (int ep = 0; ep < epochs; ++ep) for (auto& lens : seq) {
         auto t0 = std::chrono::high_resolution_clock::now();
-        auto c = kge::progressive::select_openfold_kge_plan(module, lens, c_z, c_hidden, forced);
+        auto c = kge::progressive::select_openfold_kge_plan(
+            module, lens, c_z, c_hidden, forced, heads, head_dim);
         auto plan_ms = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t0).count();
         if (c.cache_hit) hits++;
         if (!first_req) std::cout << ","; first_req = false;
@@ -167,12 +198,14 @@ int main(int argc, char** argv) {
     while (std::getline(ss, tok, ',')) if (!tok.empty()) lengths.push_back(std::stoll(tok));
     if (lengths.empty()) throw std::invalid_argument("missing --lengths");
     auto t0 = std::chrono::high_resolution_clock::now();
-    auto first = kge::progressive::select_openfold_kge_plan(module, lengths, c_z, c_hidden, forced);
+    auto first = kge::progressive::select_openfold_kge_plan(
+        module, lengths, c_z, c_hidden, forced, heads, head_dim);
     auto cold_ms = std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t0).count();
     std::vector<double> hits;
     for (int r = 0; r < repeat; ++r) {
       auto t = std::chrono::high_resolution_clock::now();
-      auto hit = kge::progressive::select_openfold_kge_plan(module, lengths, c_z, c_hidden, forced);
+      auto hit = kge::progressive::select_openfold_kge_plan(
+          module, lengths, c_z, c_hidden, forced, heads, head_dim);
       hits.push_back(std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - t).count());
       if (!hit.cache_hit) throw std::runtime_error("expected cache hit");
     }

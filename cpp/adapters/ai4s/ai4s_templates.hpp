@@ -113,7 +113,7 @@ inline kge::progressive::RelationModuleTemplate ai4s_template(const std::string&
       {OpKind::Elementwise, "sigmoid_g", "", "", {23}, {"g_h"}, "g_sig", {{"fn","sigmoid"}}},
       {OpKind::Mul, "gate", "", "", {22,24}, {"ctx_flat","g_sig"}, "gated", {}},
       {OpKind::Reshape, "gated_flat", "", "", {25}, {"gated"}, "gated_flat", {{"shape","B,N,N,H*D"}}},
-      {OpKind::MatMul, "out", "attention_weights", "", {26}, {"gated_flat"}, "out", {{"out_dim","C"},{"bias","1"}}}};
+      {OpKind::MatMul, "out", "attention_weights", "", {26}, {"gated_flat"}, "pair_tensor_out", {{"out_dim","C"},{"bias","1"}}}};
   } else if (type == "EvoformerSmallStack") {
     t.weight_bindings = {"evoformer_weights"};
     t.inputs = {"pair_tensor", "mask"}; t.outputs = {"pair_tensor_out"};
