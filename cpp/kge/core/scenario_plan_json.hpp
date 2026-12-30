@@ -479,6 +479,15 @@ class Parser {
   }
 
   JsonValue parse_object(const std::string& path) {
+    ++depth_;
+    if (depth_ > kMaxDepth)
+      fail(path, "maximum JSON nesting depth (" + std::to_string(kMaxDepth) +
+                     ") exceeded");
+    struct DepthPop {
+      size_t& d;
+      explicit DepthPop(size_t& x) : d(x) {}
+      ~DepthPop() { --d; }
+    } depth_pop(depth_);
     JsonValue obj = make_object();
     ++pos_;  // '{'
     skip_ws();
@@ -512,6 +521,15 @@ class Parser {
   }
 
   JsonValue parse_array(const std::string& path) {
+    ++depth_;
+    if (depth_ > kMaxDepth)
+      fail(path, "maximum JSON nesting depth (" + std::to_string(kMaxDepth) +
+                     ") exceeded");
+    struct DepthPop {
+      size_t& d;
+      explicit DepthPop(size_t& x) : d(x) {}
+      ~DepthPop() { --d; }
+    } depth_pop(depth_);
     JsonValue arr = make_array();
     ++pos_;  // '['
     skip_ws();
@@ -567,6 +585,8 @@ class Parser {
 
   const std::string& text_;
   size_t pos_ = 0;
+  size_t depth_ = 0;
+  static constexpr size_t kMaxDepth = 256;
 };
 
 inline const JsonValue& require_member(const JsonValue& obj, const std::string& key,
@@ -1065,6 +1085,7 @@ inline PlanJsonLoadResult scenario_plan_from_json(const std::string& text) {
   if (strategy != "individual" && strategy != "grouped" && strategy != "padded")
     detail::fail("strategy", "unknown strategy '" + strategy + "'");
 
+  std::set<std::string> template_input_set;
   std::map<std::string, int64_t> module_params;
   {
     const auto& mp = detail::expect_object(
@@ -1098,8 +1119,9 @@ inline PlanJsonLoadResult scenario_plan_from_json(const std::string& text) {
                    "template type '" + ttype + "' does not match module '" + module + "'");
     detail::expect_string(detail::require_member(tmpl, "version", "template"),
                           "template.version");
-    detail::expect_string_array(detail::require_member(tmpl, "inputs", "template"),
-                                "template.inputs");
+    std::vector<std::string> template_inputs = detail::expect_string_array(
+        detail::require_member(tmpl, "inputs", "template"), "template.inputs");
+    template_input_set.insert(template_inputs.begin(), template_inputs.end());
     detail::expect_string_array(detail::require_member(tmpl, "outputs", "template"),
                                 "template.outputs");
     detail::expect_string_array(
@@ -1308,24 +1330,40 @@ inline PlanJsonLoadResult scenario_plan_from_json(const std::string& text) {
     }
   }
 
-  // Cycle detection over primitive indices (same DFS idea as PrimitiveInterpreter).
+  // Iterative cycle detection over primitive indices (explicit stack, no recursion).
   {
+    struct Frame {
+      size_t node;
+      size_t next_dep;
+    };
     std::vector<int> state(raw.size(), 0);
-    std::function<void(size_t)> dfs = [&](size_t i) {
-      state[i] = 1;
-      for (size_t j = 0; j < raw[i].dep_indices.size(); ++j) {
-        size_t d = raw[i].dep_indices[j];
+    std::vector<Frame> stack;
+    for (size_t start = 0; start < raw.size(); ++start) {
+      if (state[start] != 0) continue;
+      state[start] = 1;
+      stack.clear();
+      stack.push_back({start, 0});
+      while (!stack.empty()) {
+        Frame& f = stack.back();
+        if (f.next_dep >= raw[f.node].dep_indices.size()) {
+          state[f.node] = 2;
+          stack.pop_back();
+          continue;
+        }
+        size_t node = f.node;
+        size_t j = f.next_dep++;
+        size_t d = raw[node].dep_indices[j];
         if (state[d] == 1) {
-          detail::fail(detail::index_path("primitives", i) + ".deps[" +
+          detail::fail(detail::index_path("primitives", node) + ".deps[" +
                            std::to_string(j) + "]",
                        "dependency cycle");
         }
-        if (state[d] == 0) dfs(d);
+        if (state[d] == 0) {
+          state[d] = 1;
+          stack.push_back({d, 0});
+        }
       }
-      state[i] = 2;
-    };
-    for (size_t i = 0; i < raw.size(); ++i)
-      if (state[i] == 0) dfs(i);
+    }
   }
 
   ScenarioPlan plan;
@@ -1360,6 +1398,27 @@ inline PlanJsonLoadResult scenario_plan_from_json(const std::string& text) {
   for (size_t i = 0; i < raw.size(); ++i) {
     for (size_t d : raw[i].dep_indices)
       plan.primitives[i].deps.push_back(plan.primitives[d].id);
+  }
+  // Operand naming consistency: dependency operands must name the producer's
+  // output; extra operands must resolve to declared template inputs.
+  for (size_t i = 0; i < plan.primitives.size(); ++i) {
+    const auto& p = plan.primitives[i];
+    for (size_t j = 0; j < raw[i].dep_indices.size(); ++j) {
+      size_t target_idx = raw[i].dep_indices[j];
+      const std::string& in_name = p.input_roles[j];
+      const std::string& out_name = plan.primitives[target_idx].output;
+      if (in_name != out_name)
+        detail::fail(detail::index_path("primitives", i) + ".inputs[" +
+                         std::to_string(j) + "]",
+                     "input '" + in_name + "' does not match dependency output '" +
+                         out_name + "'");
+    }
+    for (size_t j = raw[i].dep_indices.size(); j < p.input_roles.size(); ++j) {
+      if (!template_input_set.count(p.input_roles[j]))
+        detail::fail(detail::index_path("primitives", i) + ".inputs[" +
+                         std::to_string(j) + "]",
+                     "unknown template input '" + p.input_roles[j] + "'");
+    }
   }
   for (size_t i = 0; i < plan.primitives.size(); ++i) {
     auto v = validate_primitive_relation(plan.primitives[i]);
@@ -1463,6 +1522,11 @@ inline PlanJsonLoadResult scenario_plan_from_json(const std::string& text) {
         "fingerprints.legacy_scenario");
     content_text = detail::expect_string(
         detail::require_member(fp, "content", "fingerprints"), "fingerprints.content");
+    uint64_t recomputed_legacy = legacy_scenario_fingerprint(plan);
+    if (recomputed_legacy != legacy_fp)
+      detail::fail("fingerprints.legacy_scenario",
+                   "legacy fingerprint mismatch file=" + std::to_string(legacy_fp) +
+                       " recomputed=" + std::to_string(recomputed_legacy));
     JsonValue core = root;
     core.obj.erase("source");
     core.obj.erase("fingerprints");

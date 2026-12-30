@@ -142,7 +142,8 @@ inline double estimate_openfold_strategy_ms(
 inline OpenFoldPlanChoice select_openfold_kge_plan(
     const std::string& module, const std::vector<int64_t>& lengths,
     int64_t c_z = 16, int64_t c_hidden = 4,
-    const std::string& forced_strategy = "") {
+    const std::string& forced_strategy = "",
+    int64_t heads = 4, int64_t head_dim = 4) {
   if (!forced_strategy.empty() && forced_strategy != "individual" &&
       forced_strategy != "grouped" && forced_strategy != "padded")
     throw std::invalid_argument("unknown strategy: " + forced_strategy);
@@ -150,6 +151,7 @@ inline OpenFoldPlanChoice select_openfold_kge_plan(
   std::ostringstream key;
   key << module << "|" << c_z << "|" << c_hidden;
   for (int64_t L : lengths) key << "|" << L;
+  key << "|heads=" << heads << "|head_dim=" << head_dim;
   if (!forced_strategy.empty()) key << "|forced:" << forced_strategy;
   OpenFoldPlanChoice out; out.module = module; out.instances = lengths.size();
   auto t0 = std::chrono::high_resolution_clock::now();

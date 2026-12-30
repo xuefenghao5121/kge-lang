@@ -20,6 +20,79 @@ static bool approx(double a, double b, double tol = 1e-3) {
   return std::fabs(a - b) <= tol;
 }
 
+static const PrimitiveRelation& role_prim(const ScenarioPlan& sp,
+                                          const std::string& role) {
+  for (const auto& p : sp.primitives)
+    if (p.role == role) return p;
+  throw std::runtime_error("primitive role not found: " + role);
+}
+
+static std::string attr_of(const PrimitiveRelation& p, const std::string& key) {
+  auto it = p.attrs.find(key);
+  if (it == p.attrs.end())
+    throw std::runtime_error("missing attr " + key + " on role " + p.role);
+  return it->second;
+}
+
+static void test_t0_template_semantics_locked() {
+  auto pair = build_openfold_strategy_plan("PairTransition", {59}, "individual",
+                                           16, 32);
+  CHECK(attr_of(role_prim(pair, "ln"), "normalized_shape") == "C");
+  CHECK(attr_of(role_prim(pair, "lin1"), "out_dim") == "Ch");
+  CHECK(attr_of(role_prim(pair, "lin1"), "bias") == "1");
+  CHECK(role_prim(pair, "relu").op == OpKind::Elementwise);
+  CHECK(attr_of(role_prim(pair, "relu"), "fn") == "relu");
+  CHECK(role_prim(pair, "lin2").input_roles ==
+        (std::vector<std::string>{"hidden_relu", "mask"}));
+  CHECK(role_prim(pair, "lin2").deps.size() == 1);
+
+  auto tri = build_openfold_strategy_plan("TriangleMultiplicativeUpdate", {59},
+                                          "individual", 16, 8);
+  CHECK(attr_of(role_prim(tri, "ln_in"), "normalized_shape") == "C");
+  CHECK(attr_of(role_prim(tri, "ln_out"), "normalized_shape") == "Ch");
+  CHECK(role_prim(tri, "perm_a").op == OpKind::Transpose);
+  CHECK(attr_of(role_prim(tri, "perm_a"), "dims") == "0,3,1,2");
+  CHECK(role_prim(tri, "perm_b").op == OpKind::Transpose);
+  CHECK(attr_of(role_prim(tri, "perm_b"), "dims") == "0,3,2,1");
+  CHECK(role_prim(tri, "perm_p").op == OpKind::Transpose);
+  CHECK(attr_of(role_prim(tri, "perm_p"), "dims") == "0,2,3,1");
+  CHECK(attr_of(role_prim(tri, "combine_matmul"), "bmm") == "1");
+  CHECK(attr_of(role_prim(tri, "sigmoid_a"), "fn") == "sigmoid");
+  CHECK(role_prim(tri, "sigmoid_a").input_roles ==
+        (std::vector<std::string>{"a_g", "mask"}));
+  CHECK(attr_of(role_prim(tri, "linear_a_g"), "out_dim") == "Ch");
+  CHECK(attr_of(role_prim(tri, "linear_a_g"), "bias") == "1");
+  CHECK(attr_of(role_prim(tri, "linear_z"), "out_dim") == "C");
+
+  auto attn = build_openfold_strategy_plan("OpenFoldTriangleAttention", {59},
+                                           "individual", 16, 4);
+  CHECK(attr_of(role_prim(attn, "q"), "bias") == "0");
+  CHECK(attr_of(role_prim(attn, "q"), "out_dim") == "H*D");
+  CHECK(attr_of(role_prim(attn, "g"), "bias") == "1");
+  CHECK(attr_of(role_prim(attn, "mask_input"), "mask_shape") == "B,N,1,1,N");
+  CHECK(attr_of(role_prim(attn, "mask_input"), "mask_fill") == "1e9");
+  CHECK(attr_of(role_prim(attn, "softmax"), "axis") == "-1");
+  CHECK(attr_of(role_prim(attn, "sigmoid_g"), "fn") == "sigmoid");
+  CHECK(role_prim(attn, "out").output == "pair_tensor_out");
+
+  auto evo = build_openfold_strategy_plan("EvoformerSmallStack", {59},
+                                          "individual", 16, 8);
+  for (const char* role : {"q", "k", "v"}) {
+    CHECK(attr_of(role_prim(evo, role), "bias") == "0");
+    CHECK(attr_of(role_prim(evo, role), "out_dim") == "C");
+  }
+  CHECK(attr_of(role_prim(evo, "mask_input"), "mask_shape") == "B*N,N,N");
+  CHECK(role_prim(evo, "res1").op == OpKind::Add);
+  CHECK(role_prim(evo, "res1").input_roles ==
+        (std::vector<std::string>{"a_out", "pair_tensor"}));
+  CHECK(role_prim(evo, "res1").deps.size() == 1);
+  CHECK(attr_of(role_prim(evo, "relu"), "fn") == "relu");
+  CHECK(attr_of(role_prim(evo, "attn_out"), "bias") == "1");
+  CHECK(attr_of(role_prim(evo, "fc1"), "out_dim") == "Ch");
+  CHECK(attr_of(role_prim(evo, "fc2"), "bias") == "1");
+  std::cout << "PASS openfold planner t0 semantics locked: modules=4\n";
+}
+
 struct ModuleSpec {
   const char* module;
   size_t primitives;
@@ -242,11 +315,28 @@ static void test_cost_model_and_forced() {
                "unknown_strategy_fail_closed=1 forced=1 forced_pair_verified=1\n";
 }
 
+static void test_heads_cache_key() {
+  const std::vector<int64_t> lens = {51, 51};
+  auto a = select_openfold_kge_plan("OpenFoldTriangleAttention", lens, 16, 4, "", 4, 4);
+  CHECK(!a.cache_hit);
+  CHECK(a.plan != nullptr);
+  auto b = select_openfold_kge_plan("OpenFoldTriangleAttention", lens, 16, 4, "", 8, 2);
+  CHECK(!b.cache_hit);
+  CHECK(b.plan != nullptr);
+  auto c = select_openfold_kge_plan("OpenFoldTriangleAttention", lens, 16, 4, "", 4, 4);
+  CHECK(c.cache_hit);
+  CHECK(c.plan != nullptr);
+  std::cout << "PASS openfold planner heads cache key: distinct_heads_miss=1 "
+               "same_heads_hit=1\n";
+}
+
 int main() {
   try {
+    test_t0_template_semantics_locked();
     test_template_counts_and_fixtures();
     test_auto_selection_and_cache();
     test_cost_model_and_forced();
+    test_heads_cache_key();
     std::cout << "PASS openfold kge planner: all host checks passed\n";
     return 0;
   } catch (const std::exception& e) {
