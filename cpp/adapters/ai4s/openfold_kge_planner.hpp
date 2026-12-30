@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -27,12 +28,25 @@ struct OpenFoldPlanChoice {
   double cache_hit_ms = 0.0;
   bool cache_hit = false;
   size_t candidates_verified = 0;
+  std::map<std::string, double> build_ms_by_strategy;
+  std::map<std::string, double> verify_ms_by_strategy;
+  double select_ms = 0.0;
+  bool forced = false;
+  std::shared_ptr<const ScenarioPlan> plan;
 };
 
-inline ScenarioPlan build_openfold_strategy_plan(
+struct OpenFoldBuiltPlan {
+  ScenarioPlan plan;
+  double build_ms = 0.0;
+  double verify_ms = 0.0;
+  bool verified = false;
+};
+
+inline OpenFoldBuiltPlan build_openfold_strategy_plan_timed(
     const std::string& module, const std::vector<int64_t>& lengths,
     const std::string& strategy, int64_t c_z = 16, int64_t c_hidden = 4) {
   if (lengths.empty()) throw std::invalid_argument("empty lengths");
+  auto t0 = std::chrono::high_resolution_clock::now();
   auto tmpl = kge::ai4s::ai4s_template(module);
   int64_t max_len = *std::max_element(lengths.begin(), lengths.end());
   std::vector<RelationModuleInstance> insts;
@@ -78,9 +92,22 @@ inline ScenarioPlan build_openfold_strategy_plan(
     sp.groups.push_back(std::move(g));
   }
   sp.plan_contract = {"OpenFold KGE strategy plan", strategy, "formal template -> primitives -> groups", true};
+  auto t1 = std::chrono::high_resolution_clock::now();
   auto vr = verify_scenario_plan(sp);
+  auto t2 = std::chrono::high_resolution_clock::now();
   if (!vr.ok) throw std::invalid_argument("openfold strategy plan invalid: " + vr.reason);
-  return sp;
+  OpenFoldBuiltPlan out;
+  out.build_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+  out.verify_ms = std::chrono::duration<double, std::milli>(t2 - t1).count();
+  out.verified = vr.ok;
+  out.plan = std::move(sp);
+  return out;
+}
+
+inline ScenarioPlan build_openfold_strategy_plan(
+    const std::string& module, const std::vector<int64_t>& lengths,
+    const std::string& strategy, int64_t c_z = 16, int64_t c_hidden = 4) {
+  return build_openfold_strategy_plan_timed(module, lengths, strategy, c_z, c_hidden).plan;
 }
 
 inline double estimate_openfold_strategy_ms(
@@ -114,11 +141,16 @@ inline double estimate_openfold_strategy_ms(
 
 inline OpenFoldPlanChoice select_openfold_kge_plan(
     const std::string& module, const std::vector<int64_t>& lengths,
-    int64_t c_z = 16, int64_t c_hidden = 4) {
+    int64_t c_z = 16, int64_t c_hidden = 4,
+    const std::string& forced_strategy = "") {
+  if (!forced_strategy.empty() && forced_strategy != "individual" &&
+      forced_strategy != "grouped" && forced_strategy != "padded")
+    throw std::invalid_argument("unknown strategy: " + forced_strategy);
   static std::unordered_map<std::string, OpenFoldPlanChoice> cache;
   std::ostringstream key;
   key << module << "|" << c_z << "|" << c_hidden;
   for (int64_t L : lengths) key << "|" << L;
+  if (!forced_strategy.empty()) key << "|forced:" << forced_strategy;
   OpenFoldPlanChoice out; out.module = module; out.instances = lengths.size();
   auto t0 = std::chrono::high_resolution_clock::now();
   auto it = cache.find(key.str());
@@ -129,20 +161,48 @@ inline OpenFoldPlanChoice select_openfold_kge_plan(
     out.cold_plan_ms = 0.0;
     return out;
   }
-  const std::vector<std::string> strategies = {"individual", "grouped", "padded"};
-  std::string best; double best_cost = 1e300;
-  for (const auto& s : strategies) {
-    auto sp = build_openfold_strategy_plan(module, lengths, s, c_z, c_hidden);
-    out.candidates_verified++;
-    double est = estimate_openfold_strategy_ms(module, lengths, s);
-    out.estimated_by_strategy[s] = est;
-    if (est < best_cost) {
-      best_cost = est; best = s;
-      out.groups = sp.groups.size(); out.primitives = sp.primitives.size();
-      out.verified = verify_scenario_plan(sp).ok;
+  if (!forced_strategy.empty()) {
+    out.forced = true;
+    auto built = build_openfold_strategy_plan_timed(module, lengths, forced_strategy,
+                                                    c_z, c_hidden);
+    out.build_ms_by_strategy[forced_strategy] = built.build_ms;
+    out.verify_ms_by_strategy[forced_strategy] = built.verify_ms;
+    auto ts0 = std::chrono::high_resolution_clock::now();
+    double est = estimate_openfold_strategy_ms(module, lengths, forced_strategy);
+    out.estimated_by_strategy[forced_strategy] = est;
+    out.strategy = forced_strategy;
+    out.groups = built.plan.groups.size();
+    out.primitives = built.plan.primitives.size();
+    out.verified = built.verified;
+    out.candidates_verified = 1;
+    out.estimated_ms = est;
+    out.plan = std::make_shared<const ScenarioPlan>(std::move(built.plan));
+    auto ts1 = std::chrono::high_resolution_clock::now();
+    out.select_ms = std::chrono::duration<double, std::milli>(ts1 - ts0).count();
+  } else {
+    const std::vector<std::string> strategies = {"individual", "grouped", "padded"};
+    std::string best; double best_cost = 1e300;
+    for (const auto& s : strategies) {
+      auto built = build_openfold_strategy_plan_timed(module, lengths, s, c_z, c_hidden);
+      out.build_ms_by_strategy[s] = built.build_ms;
+      out.verify_ms_by_strategy[s] = built.verify_ms;
+      out.candidates_verified++;
+      auto ts0 = std::chrono::high_resolution_clock::now();
+      double est = estimate_openfold_strategy_ms(module, lengths, s);
+      out.estimated_by_strategy[s] = est;
+      if (est < best_cost) {
+        best_cost = est; best = s;
+        out.groups = built.plan.groups.size();
+        out.primitives = built.plan.primitives.size();
+        out.verified = built.verified;
+        out.plan = std::make_shared<const ScenarioPlan>(std::move(built.plan));
+      }
+      auto ts1 = std::chrono::high_resolution_clock::now();
+      out.select_ms += std::chrono::duration<double, std::milli>(ts1 - ts0).count();
     }
+    out.strategy = best; out.estimated_ms = best_cost;
+    out.forced = false;
   }
-  out.strategy = best; out.estimated_ms = best_cost;
   auto t1 = std::chrono::high_resolution_clock::now();
   out.cold_plan_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
   cache[key.str()] = out;
