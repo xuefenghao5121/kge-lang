@@ -111,6 +111,7 @@ struct PrimitiveRelation {
   ContractDescriptor contract;
   std::vector<std::string> input_roles;
   std::map<std::string,std::string> attrs;
+  std::string output;
 };
 
 struct RelationGroup {
@@ -167,6 +168,7 @@ inline std::vector<PrimitiveRelation> expand_module_instance(
     r.padding_equivalent = in.padding_equivalent;
     r.input_roles = p.inputs;
     r.attrs = p.attrs;
+    r.output = p.output;
     for (size_t d : p.deps) r.deps.push_back((in.id << 16) | static_cast<uint64_t>(d + 1));
     for (size_t k = 0; k < in.write_ids.size(); ++k)
       r.writes.push_back(in.write_ids[k]);

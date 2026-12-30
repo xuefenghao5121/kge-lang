@@ -32,34 +32,34 @@ inline kge::progressive::RelationModuleTemplate ai4s_template(const std::string&
   }
   else   if (type == "PairTransition") {
     t.weight_bindings = {"pair_weights"};
-    t.inputs = {"pair_tensor"}; t.outputs = {"pair_tensor_out"};
+    t.inputs = {"pair_tensor", "mask"}; t.outputs = {"pair_tensor_out"};
     t.primitives = {
-      {OpKind::LayerNorm, "ln", "", "", {}, {"pair_tensor"}, "normed"},
-      {OpKind::MatMul, "lin1", "pair_weights", "", {0}, {"normed"}, "hidden"},
-      {OpKind::Elementwise, "relu", "", "", {1}, {"hidden"}, "hidden_relu"},
-      {OpKind::MatMul, "lin2", "pair_weights", "", {2}, {"hidden_relu"}, "pair_tensor_out"}};
+      {OpKind::LayerNorm, "ln", "", "", {}, {"pair_tensor"}, "normed", {{"normalized_shape","C"}}},
+      {OpKind::MatMul, "lin1", "pair_weights", "", {0}, {"normed"}, "hidden", {{"out_dim","Ch"},{"bias","1"}}},
+      {OpKind::Elementwise, "relu", "", "", {1}, {"hidden"}, "hidden_relu", {{"fn","relu"}}},
+      {OpKind::MatMul, "lin2", "pair_weights", "", {2}, {"hidden_relu", "mask"}, "pair_tensor_out", {{"out_dim","C"},{"bias","1"}}}};
   }
   else   if (type == "TriangleMultiplicativeUpdate") {
     t.weight_bindings = {"triangle_weights"};
-    t.inputs = {"pair_tensor"}; t.outputs = {"pair_tensor_out"};
+    t.inputs = {"pair_tensor", "mask"}; t.outputs = {"pair_tensor_out"};
     t.primitives = {
-      {OpKind::LayerNorm, "ln_in", "", "", {}, {"pair_tensor"}, "z_norm"},
-      {OpKind::MatMul, "linear_a_g", "triangle_weights", "", {0}, {"z_norm"}, "a_g"},
-      {OpKind::Elementwise, "sigmoid_a", "", "", {1}, {"a_g"}, "a_g_sig"},
-      {OpKind::MatMul, "linear_a_p", "triangle_weights", "", {0}, {"z_norm"}, "a_p"},
+      {OpKind::LayerNorm, "ln_in", "", "", {}, {"pair_tensor"}, "z_norm", {{"normalized_shape","C"}}},
+      {OpKind::MatMul, "linear_a_g", "triangle_weights", "", {0}, {"z_norm"}, "a_g", {{"out_dim","Ch"},{"bias","1"}}},
+      {OpKind::Elementwise, "sigmoid_a", "", "", {1}, {"a_g", "mask"}, "a_g_sig", {{"fn","sigmoid"}}},
+      {OpKind::MatMul, "linear_a_p", "triangle_weights", "", {0}, {"z_norm"}, "a_p", {{"out_dim","Ch"},{"bias","1"}}},
       {OpKind::Mul, "mul_a", "", "", {2, 3}, {"a_g_sig", "a_p"}, "a"},
-      {OpKind::Elementwise, "perm_a", "", "", {4}, {"a"}, "a_perm", {{"dims", "2,0,1"}}},
-      {OpKind::MatMul, "linear_b_g", "triangle_weights", "", {0}, {"z_norm"}, "b_g"},
-      {OpKind::Elementwise, "sigmoid_b", "", "", {6}, {"b_g"}, "b_g_sig"},
-      {OpKind::MatMul, "linear_b_p", "triangle_weights", "", {0}, {"z_norm"}, "b_p"},
+      {OpKind::Transpose, "perm_a", "", "", {4}, {"a"}, "a_perm", {{"dims", "0,3,1,2"}}},
+      {OpKind::MatMul, "linear_b_g", "triangle_weights", "", {0}, {"z_norm"}, "b_g", {{"out_dim","Ch"},{"bias","1"}}},
+      {OpKind::Elementwise, "sigmoid_b", "", "", {6}, {"b_g", "mask"}, "b_g_sig", {{"fn","sigmoid"}}},
+      {OpKind::MatMul, "linear_b_p", "triangle_weights", "", {0}, {"z_norm"}, "b_p", {{"out_dim","Ch"},{"bias","1"}}},
       {OpKind::Mul, "mul_b", "", "", {7, 8}, {"b_g_sig", "b_p"}, "b"},
-      {OpKind::Elementwise, "perm_b", "", "", {9}, {"b"}, "b_perm", {{"dims", "2,1,0"}}},
-      {OpKind::MatMul, "combine_matmul", "", "", {5, 10}, {"a_perm", "b_perm"}, "combined_bmm"},
-      {OpKind::Elementwise, "perm_p", "", "", {11}, {"combined_bmm"}, "combined", {{"dims", "1,2,0"}}},
-      {OpKind::LayerNorm, "ln_out", "", "", {12}, {"combined"}, "combined_norm"},
-      {OpKind::MatMul, "linear_z", "triangle_weights", "", {13}, {"combined_norm"}, "x_linear"},
-      {OpKind::MatMul, "linear_g", "triangle_weights", "", {0}, {"z_norm"}, "g_linear"},
-      {OpKind::Elementwise, "sigmoid_g", "", "", {15}, {"g_linear"}, "g_sig"},
+      {OpKind::Transpose, "perm_b", "", "", {9}, {"b"}, "b_perm", {{"dims", "0,3,2,1"}}},
+      {OpKind::MatMul, "combine_matmul", "", "", {5, 10}, {"a_perm", "b_perm"}, "combined_bmm", {{"bmm","1"}}},
+      {OpKind::Transpose, "perm_p", "", "", {11}, {"combined_bmm"}, "combined", {{"dims", "0,2,3,1"}}},
+      {OpKind::LayerNorm, "ln_out", "", "", {12}, {"combined"}, "combined_norm", {{"normalized_shape","Ch"}}},
+      {OpKind::MatMul, "linear_z", "triangle_weights", "", {13}, {"combined_norm"}, "x_linear", {{"out_dim","C"},{"bias","1"}}},
+      {OpKind::MatMul, "linear_g", "triangle_weights", "", {0}, {"z_norm"}, "g_linear", {{"out_dim","C"},{"bias","1"}}},
+      {OpKind::Elementwise, "sigmoid_g", "", "", {15}, {"g_linear"}, "g_sig", {{"fn","sigmoid"}}},
       {OpKind::Mul, "final_mul", "", "", {14, 16}, {"x_linear", "g_sig"}, "pair_tensor_out"}};
   } else if (type == "TriangleAttention") {
     t.weight_bindings = {"attention_weights"};
@@ -87,11 +87,11 @@ inline kge::progressive::RelationModuleTemplate ai4s_template(const std::string&
     t.inputs = {"pair_tensor", "mask"}; t.outputs = {"pair_tensor_out"};
     t.primitives = {
       {OpKind::LayerNorm, "ln", "", "", {}, {"pair_tensor"}, "x_norm", {{"normalized_shape","C"}}},
-      {OpKind::MatMul, "tri", "attention_weights", "", {0}, {"x_norm"}, "tri", {}},
-      {OpKind::MatMul, "q", "attention_weights", "", {0}, {"x_norm"}, "q", {}},
-      {OpKind::MatMul, "k", "attention_weights", "", {0}, {"x_norm"}, "k", {}},
-      {OpKind::MatMul, "v", "attention_weights", "", {0}, {"x_norm"}, "v", {}},
-      {OpKind::MatMul, "g", "attention_weights", "", {0}, {"x_norm"}, "g", {}},
+      {OpKind::MatMul, "tri", "attention_weights", "", {0}, {"x_norm"}, "tri", {{"out_dim","H"},{"bias","0"}}},
+      {OpKind::MatMul, "q", "attention_weights", "", {0}, {"x_norm"}, "q", {{"out_dim","H*D"},{"bias","0"}}},
+      {OpKind::MatMul, "k", "attention_weights", "", {0}, {"x_norm"}, "k", {{"out_dim","H*D"},{"bias","0"}}},
+      {OpKind::MatMul, "v", "attention_weights", "", {0}, {"x_norm"}, "v", {{"out_dim","H*D"},{"bias","0"}}},
+      {OpKind::MatMul, "g", "attention_weights", "", {0}, {"x_norm"}, "g", {{"out_dim","H*D"},{"bias","1"}}},
       {OpKind::Reshape, "q_heads", "", "", {2}, {"q"}, "q_h", {{"shape","B,N,N,H,D"}}},
       {OpKind::Reshape, "k_heads", "", "", {3}, {"k"}, "k_h", {{"shape","B,N,N,H,D"}}},
       {OpKind::Reshape, "v_heads", "", "", {4}, {"v"}, "v_h", {{"shape","B,N,N,H,D"}}},
@@ -101,7 +101,7 @@ inline kge::progressive::RelationModuleTemplate ai4s_template(const std::string&
       {OpKind::BatchMatMul, "qk", "", "", {9,11}, {"q_t","k_tt"}, "scores", {}},
       {OpKind::Transpose, "tri_bias", "", "", {1}, {"tri"}, "tri_bias", {{"dims","0,3,1,2"}}},
       {OpKind::Reshape, "tri_bias_view", "", "", {13}, {"tri_bias"}, "tri_bias_v", {{"shape","B,1,H,N,N"}}},
-      {OpKind::Elementwise, "mask_input", "", "", {}, {"mask"}, "mask_bias", {{"mask_fill","1e9"}}},
+      {OpKind::Elementwise, "mask_input", "", "", {}, {"mask"}, "mask_bias", {{"mask_fill","1e9"},{"mask_shape","B,N,1,1,N"}}},
       {OpKind::Add, "mask_add", "", "", {12,15}, {"scores","mask_bias"}, "scores_mask", {}},
       {OpKind::Add, "tri_add", "", "", {16,14}, {"scores_mask","tri_bias_v"}, "scores_bias", {}},
       {OpKind::Softmax, "softmax", "", "", {17}, {"scores_bias"}, "attn", {{"axis","-1"}}},
@@ -110,34 +110,34 @@ inline kge::progressive::RelationModuleTemplate ai4s_template(const std::string&
       {OpKind::Transpose, "out_t", "", "", {20}, {"ctx"}, "ctx_t", {{"dims","0,1,3,2,4"}}},
       {OpKind::Reshape, "out_flat", "", "", {21}, {"ctx_t"}, "ctx_flat", {{"shape","B,N,N,H*D"}}},
       {OpKind::Reshape, "g_heads", "", "", {5}, {"g"}, "g_h", {{"shape","B,N,N,H,D"}}},
-      {OpKind::Elementwise, "sigmoid_g", "", "", {23}, {"g_h"}, "g_sig", {}},
+      {OpKind::Elementwise, "sigmoid_g", "", "", {23}, {"g_h"}, "g_sig", {{"fn","sigmoid"}}},
       {OpKind::Mul, "gate", "", "", {22,24}, {"ctx_flat","g_sig"}, "gated", {}},
       {OpKind::Reshape, "gated_flat", "", "", {25}, {"gated"}, "gated_flat", {{"shape","B,N,N,H*D"}}},
-      {OpKind::MatMul, "out", "attention_weights", "", {26}, {"gated_flat"}, "out", {}}};
+      {OpKind::MatMul, "out", "attention_weights", "", {26}, {"gated_flat"}, "out", {{"out_dim","C"},{"bias","1"}}}};
   } else if (type == "EvoformerSmallStack") {
     t.weight_bindings = {"evoformer_weights"};
     t.inputs = {"pair_tensor", "mask"}; t.outputs = {"pair_tensor_out"};
     t.primitives = {
       {OpKind::LayerNorm, "ln0", "", "", {}, {"pair_tensor"}, "x_norm", {{"normalized_shape","C"}}},
-      {OpKind::MatMul, "q", "evoformer_weights", "", {0}, {"x_norm"}, "q", {}},
-      {OpKind::MatMul, "k", "evoformer_weights", "", {0}, {"x_norm"}, "k", {}},
-      {OpKind::MatMul, "v", "evoformer_weights", "", {0}, {"x_norm"}, "v", {}},
+      {OpKind::MatMul, "q", "evoformer_weights", "", {0}, {"x_norm"}, "q", {{"out_dim","C"},{"bias","0"}}},
+      {OpKind::MatMul, "k", "evoformer_weights", "", {0}, {"x_norm"}, "k", {{"out_dim","C"},{"bias","0"}}},
+      {OpKind::MatMul, "v", "evoformer_weights", "", {0}, {"x_norm"}, "v", {{"out_dim","C"},{"bias","0"}}},
       {OpKind::Reshape, "q_seq", "", "", {1}, {"q"}, "q_seq", {{"shape","B*N,N,C"}}},
       {OpKind::Reshape, "k_seq", "", "", {2}, {"k"}, "k_seq", {{"shape","B*N,N,C"}}},
       {OpKind::Reshape, "v_seq", "", "", {3}, {"v"}, "v_seq", {{"shape","B*N,N,C"}}},
       {OpKind::Transpose, "k_t", "", "", {5}, {"k_seq"}, "k_t", {{"dims","0,2,1"}}},
       {OpKind::BatchMatMul, "qk", "", "", {4,7}, {"q_seq","k_t"}, "score", {}},
-      {OpKind::Elementwise, "mask_input", "", "", {}, {"mask"}, "mask_bias", {{"mask_fill","1e9"}}},
+      {OpKind::Elementwise, "mask_input", "", "", {}, {"mask"}, "mask_bias", {{"mask_fill","1e9"},{"mask_shape","B*N,N,N"}}},
       {OpKind::Add, "mask_add", "", "", {8,9}, {"score","mask_bias"}, "score_masked", {}},
       {OpKind::Softmax, "softmax", "", "", {10}, {"score_masked"}, "prob", {{"axis","-1"}}},
       {OpKind::BatchMatMul, "pv", "", "", {11,6}, {"prob","v_seq"}, "ctx_flat", {}},
       {OpKind::Reshape, "ctx", "", "", {12}, {"ctx_flat"}, "ctx", {{"shape","B,N,N,C"}}},
-      {OpKind::MatMul, "attn_out", "evoformer_weights", "", {13}, {"ctx"}, "a_out", {}},
-      {OpKind::Add, "res1", "", "", {14}, {"a_out"}, "p1", {}},
+      {OpKind::MatMul, "attn_out", "evoformer_weights", "", {13}, {"ctx"}, "a_out", {{"out_dim","C"},{"bias","1"}}},
+      {OpKind::Add, "res1", "", "", {14}, {"a_out", "pair_tensor"}, "p1", {}},
       {OpKind::LayerNorm, "ln1", "", "", {15}, {"p1"}, "p2", {{"normalized_shape","C"}}},
-      {OpKind::MatMul, "fc1", "evoformer_weights", "", {16}, {"p2"}, "p3", {}},
-      {OpKind::Elementwise, "relu", "", "", {17}, {"p3"}, "p4", {}},
-      {OpKind::MatMul, "fc2", "evoformer_weights", "", {18}, {"p4"}, "p5", {}},
+      {OpKind::MatMul, "fc1", "evoformer_weights", "", {16}, {"p2"}, "p3", {{"out_dim","Ch"},{"bias","1"}}},
+      {OpKind::Elementwise, "relu", "", "", {17}, {"p3"}, "p4", {{"fn","relu"}}},
+      {OpKind::MatMul, "fc2", "evoformer_weights", "", {18}, {"p4"}, "p5", {{"out_dim","C"},{"bias","1"}}},
       {OpKind::Add, "res2", "", "", {19,15}, {"p5","p1"}, "pair_tensor_out", {}}};
   }
   else {
