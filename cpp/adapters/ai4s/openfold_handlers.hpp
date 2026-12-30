@@ -122,9 +122,9 @@ inline void bind_openfold_triangle_handlers(HandlerRegistry& reg, OpenFoldModule
   reg_mul("Mul:mul_a", {c.B, c.N, c.N, c.Ch});
   reg_mul("Mul:mul_b", {c.B, c.N, c.N, c.Ch});
   reg_mul("Mul:final_mul", {c.B, c.N, c.N, c.Cz});
-  reg_perm("Elementwise:perm_a", {0, 3, 1, 2}, {c.B, c.Ch, c.N, c.N});
-  reg_perm("Elementwise:perm_b", {0, 3, 2, 1}, {c.B, c.Ch, c.N, c.N});
-  reg_perm("Elementwise:perm_p", {0, 2, 3, 1}, {c.B, c.N, c.N, c.Ch});
+  reg_perm("Transpose:perm_a", {0, 3, 1, 2}, {c.B, c.Ch, c.N, c.N});
+  reg_perm("Transpose:perm_b", {0, 3, 2, 1}, {c.B, c.Ch, c.N, c.N});
+  reg_perm("Transpose:perm_p", {0, 2, 3, 1}, {c.B, c.N, c.N, c.Ch});
   reg.register_key("MatMul:combine_matmul", [&c, hold, arg](const kge::progressive::PrimitiveRelation&,
       const std::vector<kge::progressive::ExecValue>& args, kge::progressive::ExecContext&) {
     MTensor* a = arg(args, 0); MTensor* b = arg(args, 1);
