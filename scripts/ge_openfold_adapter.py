@@ -68,76 +68,247 @@ def load_model(openfold_source,module,cz,ch):
         return m,0
 
 def main():
-    ap=argparse.ArgumentParser()
-    ap.add_argument('--openfold-source',default=''); ap.add_argument('--fixture',required=True)
-    ap.add_argument('--module',default='pair',choices=['pair','triangle']); ap.add_argument('--lengths',default='59,59,48,48,32,32')
-    ap.add_argument('--c_z',type=int,default=16); ap.add_argument('--c_hidden',type=int,default=8)
-    ap.add_argument('--iters',type=int,default=2); ap.add_argument('--out-json',default='')
-    a=ap.parse_args(); fx=pickle.load(open(a.fixture,'rb')); Nfx=int(fx['aatype'].shape[0])
-    base=fixture_base(fx,Nfx,a.c_z); lengths=[int(x) for x in a.lengths.split(',') if int(x)>0]
-    model,typ=load_model(a.openfold_source,a.module,a.c_z,a.c_hidden)
-    zs=[]; refs=[]
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--openfold-source', default='')
+    ap.add_argument('--fixture', required=True)
+    ap.add_argument('--module', default='pair', choices=['pair', 'triangle'])
+    ap.add_argument('--lengths', default='59,59,48,48,32,32')
+    ap.add_argument('--c_z', type=int, default=16)
+    ap.add_argument('--c_hidden', type=int, default=None)
+    ap.add_argument('--manual-strategy', default=None,
+                    choices=['individual', 'grouped_by_length', 'padded_batch'])
+    ap.add_argument('--warmup', type=int, default=0)
+    ap.add_argument('--iters', type=int, default=2)
+    ap.add_argument('--out-json', default='')
+    a = ap.parse_args()
+    fx = pickle.load(open(a.fixture, 'rb'))
+    Nfx = int(fx['aatype'].shape[0])
+    base = fixture_base(fx, Nfx, a.c_z)
+    lengths = [int(x) for x in a.lengths.split(',') if int(x) > 0]
+    if a.module == 'pair':
+        model, typ = load_model(a.openfold_source, a.module, a.c_z, 8)
+        ch = int(model.linear_1.weight.shape[0])
+        if a.c_hidden is not None and a.c_hidden != ch:
+            sys.stderr.write(
+                f"ERROR: --c-hidden {a.c_hidden} does not match model hidden {ch}\n"
+            )
+            sys.exit(1)
+    else:
+        # TriangleMultiplicationOutgoing is constructed with the OpenFold fixture
+        # default c_hidden=8; derive/validate against model weights.
+        model, typ = load_model(a.openfold_source, a.module, a.c_z, 8)
+        ch = int(model.c_hidden)
+        weight_ch = int(model.linear_a_p.weight.shape[0])
+        if ch != weight_ch:
+            sys.stderr.write(
+                f"ERROR: model c_hidden {ch} does not match weight shape {weight_ch}\n"
+            )
+            sys.exit(1)
+        if a.c_hidden is not None and a.c_hidden != ch:
+            sys.stderr.write(
+                f"ERROR: --c-hidden {a.c_hidden} does not match model c_hidden {ch}\n"
+            )
+            sys.exit(1)
+    module_name = 'PairTransition' if a.module == 'pair' else 'TriangleMultiplicativeUpdate'
+    zs = []
+    refs = []
     with torch.no_grad():
         for L in lengths:
-            z=torch.from_numpy(np.ascontiguousarray(base[:L,:L,:])).float().unsqueeze(0); zs.append(z[0].numpy())
+            z = torch.from_numpy(np.ascontiguousarray(base[:L, :L, :])).float().unsqueeze(0)
+            zs.append(z[0].numpy())
             refs.append(model(z).detach().float().cpu()[0].numpy())
-    acl.init(); acl.rt.set_device(0); GeApi.ge_initialize({'ge.exec.deviceId':'0'})
+    acl.init()
+    acl.rt.set_device(0)
+    GeApi.ge_initialize({'ge.exec.deviceId': '0'})
+
     def params_for():
-        if typ==0:
-            W1=model.linear_1.weight.detach().float().cpu().numpy().T; W2=model.linear_2.weight.detach().float().cpu().numpy().T
-            return {'ln_g':model.layer_norm.weight.detach().cpu().numpy(),'ln_b':model.layer_norm.bias.detach().cpu().numpy(),
-                    'W_l1':W1,'B_l1':model.linear_1.bias.detach().cpu().numpy(),'W_l2':W2,'B_l2':model.linear_2.bias.detach().cpu().numpy()}
-        vals={'ln_in_g':model.layer_norm_in.weight.detach().cpu().numpy(),'ln_in_b':model.layer_norm_in.bias.detach().cpu().numpy(),
-              'ln_out_g':model.layer_norm_out.weight.detach().cpu().numpy(),'ln_out_b':model.layer_norm_out.bias.detach().cpu().numpy()}
-        for nm,obj in [('a_g',model.linear_a_g),('a_p',model.linear_a_p),('b_g',model.linear_b_g),('b_p',model.linear_b_p)]:
-            vals['W_'+nm+'_w']=obj.weight.detach().cpu().numpy().T
-            vals['B_'+nm+'_w']=obj.bias.detach().cpu().numpy()
-        for nm,obj in [('lz',model.linear_z),('lg',model.linear_g)]:
-            vals['W_'+nm]=obj.weight.detach().cpu().numpy().T
-            vals['B_'+nm]=obj.bias.detach().cpu().numpy()
+        if typ == 0:
+            W1 = model.linear_1.weight.detach().float().cpu().numpy().T
+            W2 = model.linear_2.weight.detach().float().cpu().numpy().T
+            return {
+                'ln_g': model.layer_norm.weight.detach().cpu().numpy(),
+                'ln_b': model.layer_norm.bias.detach().cpu().numpy(),
+                'W_l1': W1, 'B_l1': model.linear_1.bias.detach().cpu().numpy(),
+                'W_l2': W2, 'B_l2': model.linear_2.bias.detach().cpu().numpy(),
+            }
+        vals = {
+            'ln_in_g': model.layer_norm_in.weight.detach().cpu().numpy(),
+            'ln_in_b': model.layer_norm_in.bias.detach().cpu().numpy(),
+            'ln_out_g': model.layer_norm_out.weight.detach().cpu().numpy(),
+            'ln_out_b': model.layer_norm_out.bias.detach().cpu().numpy(),
+        }
+        for nm, obj in [('a_g', model.linear_a_g), ('a_p', model.linear_a_p),
+                        ('b_g', model.linear_b_g), ('b_p', model.linear_b_p)]:
+            vals['W_' + nm + '_w'] = obj.weight.detach().cpu().numpy().T
+            vals['B_' + nm + '_w'] = obj.bias.detach().cpu().numpy()
+        for nm, obj in [('lz', model.linear_z), ('lg', model.linear_g)]:
+            vals['W_' + nm] = obj.weight.detach().cpu().numpy().T
+            vals['B_' + nm] = obj.bias.detach().cpu().numpy()
         return vals
-    def run_group(L,ids,strategy):
-        B=len(ids); graph,specs=build_graph(typ,B,L,a.c_z,a.c_hidden)
-        sess=Session({'ge.exec.deviceId':'0'}); assert sess.add_graph(0,graph)==0
-        if strategy=='padded_batch':
-            N=L; zb=np.zeros((B,L,L,a.c_z),dtype=np.float32); m=np.zeros((B,L,L),dtype=np.float32)
-            for j,i in enumerate(ids): Li=lengths[i]; zb[j,:Li,:Li,:]=zs[i]; m[j,:Li,:Li]=1.0
+
+    def run_group(L, ids, strategy):
+        B = len(ids)
+        graph, specs = build_graph(typ, B, L, a.c_z, ch)
+        ge_nodes = sum(
+            1 for n in graph.get_all_nodes()
+            if getattr(n, 'type', type(n).__name__) not in ('Data', 'Const', 'NetOutput')
+        )
+        tg0 = time.perf_counter()
+        sess = Session({'ge.exec.deviceId': '0'})
+        assert sess.add_graph(0, graph) == 0
+        graph_build_ms = (time.perf_counter() - tg0) * 1e3
+        if strategy == 'padded_batch':
+            N = L
+            zb = np.zeros((B, L, L, a.c_z), dtype=np.float32)
+            m = np.zeros((B, L, L), dtype=np.float32)
+            for j, i in enumerate(ids):
+                Li = lengths[i]
+                zb[j, :Li, :Li, :] = zs[i]
+                m[j, :Li, :Li] = 1.0
         else:
-            zb=np.stack([zs[i] for i in ids],axis=0).astype(np.float32); m=np.ones((B,L,L),dtype=np.float32)
-        vals=params_for(); dev=[]
-        for name,sh in specs:
-            if name=='z': arr=zb
-            elif name=='mcz': arr=np.broadcast_to(m[...,None],(B,L,L,a.c_z)); arr=np.ascontiguousarray(arr)
-            elif name=='mch': arr=np.broadcast_to(m[...,None],(B,L,L,a.c_hidden)); arr=np.ascontiguousarray(arr)
-            elif name=='mcz' or name=='mch': arr=m
-            else: arr=vals[name]
+            zb = np.stack([zs[i] for i in ids], axis=0).astype(np.float32)
+            m = np.ones((B, L, L), dtype=np.float32)
+        vals = params_for()
+        dev = []
+        for name, sh in specs:
+            if name == 'z':
+                arr = zb
+            elif name == 'mcz':
+                arr = np.broadcast_to(m[..., None], (B, L, L, a.c_z))
+                arr = np.ascontiguousarray(arr)
+            elif name == 'mch':
+                arr = np.broadcast_to(m[..., None], (B, L, L, ch))
+                arr = np.ascontiguousarray(arr)
+            else:
+                arr = vals[name]
             dev.append(host_tensor_fast(arr))
-        st=torch.npu.Stream(); out=sess.run_graph_with_stream_async(0,st.npu_stream,dev); st.synchronize()
-        ts=[]
+        st = torch.npu.Stream()
+        tc0 = time.perf_counter()
+        out = sess.run_graph_with_stream_async(0, st.npu_stream, dev)
+        st.synchronize()
+        cold_ms = (time.perf_counter() - tc0) * 1e3
+        for _ in range(a.warmup):
+            out = sess.run_graph_with_stream_async(0, st.npu_stream, dev)
+            st.synchronize()
+        ts = []
         for _ in range(a.iters):
-            t0=time.perf_counter(); out=sess.run_graph_with_stream_async(0,st.npu_stream,dev); st.synchronize(); ts.append((time.perf_counter()-t0)*1e3)
-        ov=out[0]
-        if hasattr(ov,'to_host'):
-            try: ov=ov.to_host()
-            except Exception: pass
-        arr=np.asarray(ov.data if hasattr(ov,'data') else ov,dtype=np.float32).reshape(B,L,L,a.c_z)
-        return arr, float(sorted(ts)[len(ts)//2])
-    results={}
-    for strat in ['individual','grouped_by_length','padded_batch']:
-        if strat=='individual': groups=[(L,[i]) for i,L in enumerate(lengths)]
-        elif strat=='grouped_by_length':
-            d={}
-            for i,L in enumerate(lengths): d.setdefault(L,[]).append(i)
-            groups=[(L,ids) for L,ids in sorted(d.items())]
-        else: groups=[(max(lengths),list(range(len(lengths))))]
-        total=0.0; maxerr=0.0; outputs=[None]*len(lengths)
-        for L,ids in groups:
-            arr,ms=run_group(L,ids,strat); total+=ms
-            for j,i in enumerate(ids):
-                Li=lengths[i]; out=arr[j,:Li,:Li,:]; outputs[i]=out
-                maxerr=max(maxerr,float(np.abs(out-refs[i]).max()))
-        results[strat]={'groups':len(groups),'e2e_ms_sum':round(total,4),'max_abs_err':maxerr,'validation_ok':int(maxerr<=0.05)}
-    res={'library':'openfold/alphafold fixture','backend':'ge','path':'OpenFold GE adapter','module':a.module,'precision':'fp32','residue_lengths':lengths,'results':results}
-    if a.out_json: json.dump(res,open(a.out_json,'w'),indent=2)
-    print(json.dumps(res,indent=2)); GeApi.ge_finalize()
-if __name__=='__main__': main()
+            t0 = time.perf_counter()
+            out = sess.run_graph_with_stream_async(0, st.npu_stream, dev)
+            st.synchronize()
+            ts.append((time.perf_counter() - t0) * 1e3)
+        ov = out[0]
+        if hasattr(ov, 'to_host'):
+            try:
+                ov = ov.to_host()
+            except Exception:
+                pass
+        arr = np.asarray(ov.data if hasattr(ov, 'data') else ov, dtype=np.float32).reshape(B, L, L, a.c_z)
+        ts.sort()
+        med = ts[len(ts) // 2] if len(ts) % 2 else 0.5 * (ts[len(ts) // 2 - 1] + ts[len(ts) // 2])
+        return arr, float(med), float(ts[0]), float(cold_ms), float(graph_build_ms), int(ge_nodes)
+
+    def legacy_groups(strat):
+        if strat == 'individual':
+            return [(L, [i]) for i, L in enumerate(lengths)]
+        if strat == 'grouped_by_length':
+            d = {}
+            for i, L in enumerate(lengths):
+                d.setdefault(L, []).append(i)
+            return [(L, ids) for L, ids in sorted(d.items())]
+        return [(max(lengths), list(range(len(lengths))))]
+
+    strategies = [a.manual_strategy] if a.manual_strategy else [
+        'individual', 'grouped_by_length', 'padded_batch'
+    ]
+    results = {}
+    for strat in strategies:
+        groups = legacy_groups(strat)
+        total = 0.0
+        mint = 0.0
+        coldt = 0.0
+        grapht = 0.0
+        maxerr = 0.0
+        details = []
+        for gidx, (L, ids) in enumerate(groups):
+            arr, ms, mn, cd, gb, gn = run_group(L, ids, strat)
+            total += ms
+            mint += mn
+            coldt += cd
+            grapht += gb
+            group_maxerr = 0.0
+            for j, i in enumerate(ids):
+                Li = lengths[i]
+                out = arr[j, :Li, :Li, :]
+                group_maxerr = max(group_maxerr, float(np.abs(out - refs[i]).max()))
+            maxerr = max(maxerr, group_maxerr)
+            details.append({
+                'group_id': gidx,
+                'batch_id': gidx,
+                'strategy': strat,
+                'N': L,
+                'B': len(ids),
+                'instance_ids': [i + 1 for i in ids],
+                'lengths': [lengths[i] for i in ids],
+                'lowering_ms': None,
+                'graph_construct_ms': None,
+                'graph_build_ms': round(gb, 4),
+                'input_h2d_ms': None,
+                'cold_ms': round(cd, 4),
+                'steady_median_ms': round(ms, 4),
+                'steady_min_ms': round(mn, 4),
+                'host_submit_ms_median': None,
+                'sync_wait_ms_median': None,
+                'd2h_ms': None,
+                'validation_ms': None,
+                'max_abs_err': group_maxerr,
+                'validation_ok': int(group_maxerr <= 0.05),
+                'ge_nodes': gn,
+            })
+        results[strat] = {
+            'groups': len(groups),
+            'e2e_ms_sum': round(total, 4),
+            'steady_median_ms_sum': round(total, 4),
+            'steady_min_ms_sum': round(mint, 4),
+            'cold_ms_sum': round(coldt, 4),
+            'graph_build_ms_sum': round(grapht, 4),
+            'max_abs_err': maxerr,
+            'validation_ok': int(maxerr <= 0.05),
+            'host_submit_ms_median_sum': None,
+            'sync_wait_ms_median_sum': None,
+            'lowering_ms_sum': None,
+            'graph_construct_ms_sum': None,
+            'input_h2d_ms_sum': None,
+            'd2h_ms_sum': None,
+            'validation_ms_sum': None,
+            'group_details': details,
+        }
+    res = {
+        'library': 'openfold/alphafold fixture',
+        'backend': 'ge',
+        'path': 'ge_direct_baseline',
+        'module': module_name,
+        'module_key': a.module,
+        'precision': 'fp32',
+        'residue_lengths': lengths,
+        'module_params': {'c_z': a.c_z, 'c_hidden': ch},
+        'mode': 'manual_strategy' if a.manual_strategy else 'direct',
+        'kge_bound': 0,
+        'manual_baseline': 1,
+        'manual_strategy': a.manual_strategy,
+        'auto_selected_strategy': None,
+        'planner': None,
+        'plan': None,
+        'lowering': None,
+        'results': results,
+        'plan_plus_steady_ms': None,
+        'validation_ok': int(all(v['validation_ok'] for v in results.values())),
+        'timing_scope': 'input/weight prep, graph build, H2D, D2H and validation are outside steady; steady = run_graph_with_stream_async + synchronize',
+    }
+    if a.out_json:
+        json.dump(res, open(a.out_json, 'w'), indent=2)
+    print(json.dumps(res, indent=2))
+    GeApi.ge_finalize()
+
+
+if __name__ == '__main__':
+    main()
