@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Slice 4: OpenFold TriangleAttention GE ES graph adapter (GE baseline + KGE+GE strategies)."""
-import argparse, json, pickle, sys, time, types, subprocess, pathlib
-ROOT = pathlib.Path(__file__).resolve().parents[1]
+import argparse, json, pickle, sys, time, types
 import numpy as np, torch, torch_npu, acl  # noqa: F401
 from ge.ge_global import GeApi
 from ge.es import GraphBuilder, nn as es_nn, math as es_math
@@ -65,103 +64,217 @@ def build_graph(B,N,C,H,D):
     graph=b.build_and_reset([out])
     return graph,specs
 
-def choose_auto_strategy(module,lengths,planner_path):
-    cmd=[planner_path,"--module",module,"--lengths",",".join(map(str,lengths)),"--repeat","100"]
-    r=subprocess.run(cmd,capture_output=True,text=True)
-    if r.returncode!=0: raise RuntimeError(f"planner failed: {r.stdout[-300:]} {r.stderr[-500:]}")
-    d=json.loads(r.stdout.strip().splitlines()[-1]); d["mapped_strategy"]={"individual":"individual","grouped":"grouped_by_length","padded":"padded_batch"}[d["strategy"]]; return d
 def main():
-    ap=argparse.ArgumentParser()
-    ap.add_argument('--openfold-source',default='')
-    ap.add_argument('--fixture',required=True)
-    ap.add_argument('--lengths',default='59')
-    ap.add_argument('--iters',type=int,default=2)
-    ap.add_argument('--out-json',default='')
-    ap.add_argument('--auto',action='store_true'); ap.add_argument('--planner',default=str(ROOT/'cpp/adapters/ai4s/openfold_kge_planner_cli'))
-    ap.add_argument('--manual-strategy',default='',choices=['','individual','grouped','grouped_by_length','padded','padded_batch'])
-    a=ap.parse_args()
-    if a.openfold_source: sys.path.insert(0,a.openfold_source)
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--openfold-source', default='')
+    ap.add_argument('--fixture', required=True)
+    ap.add_argument('--lengths', default='59')
+    ap.add_argument('--iters', type=int, default=2)
+    ap.add_argument('--warmup', type=int, default=0)
+    ap.add_argument('--out-json', default='')
+    ap.add_argument('--manual-strategy', default=None,
+                    choices=['individual', 'grouped_by_length', 'padded_batch'])
+    a = ap.parse_args()
+    if a.openfold_source:
+        sys.path.insert(0, a.openfold_source)
     stub()
-    fx=pickle.load(open(a.fixture,'rb')); Nf=int(fx['aatype'].shape[0])
-    C,H,D=16,4,4
-    base=fixture_base(fx,Nf,C)
-    lengths=[int(x) for x in a.lengths.split(',') if int(x)>0]
-    planner_info=None; strategies=['individual','grouped_by_length','padded_batch']
-    if a.manual_strategy:
-        if a.auto: raise RuntimeError('--auto and --manual-strategy are mutually exclusive')
-        strategies=[{'grouped':'grouped_by_length','padded':'padded_batch'}.get(a.manual_strategy,a.manual_strategy)]
-    if a.auto:
-        planner_info=choose_auto_strategy('OpenFoldTriangleAttention',lengths,a.planner); strategies=[planner_info['mapped_strategy']]
+    fx = pickle.load(open(a.fixture, 'rb'))
+    Nf = int(fx['aatype'].shape[0])
+    C, H, D = 16, 4, 4
+    base = fixture_base(fx, Nf, C)
+    lengths = [int(x) for x in a.lengths.split(',') if int(x) > 0]
+    strategies = [a.manual_strategy] if a.manual_strategy else [
+        'individual', 'grouped_by_length', 'padded_batch'
+    ]
     from openfold.model.triangular_attention import TriangleAttention
     torch.manual_seed(0)
-    model=TriangleAttention(c_in=C,c_hidden=D,no_heads=H,starting=True).eval()
+    model = TriangleAttention(c_in=C, c_hidden=D, no_heads=H, starting=True).eval()
     with torch.no_grad():
-        for p in model.parameters(): p.normal_(0,0.02)
-    zs=[]; refs=[]
+        for p in model.parameters():
+            p.normal_(0, 0.02)
+    zs = []
+    refs = []
     with torch.no_grad():
         for L in lengths:
-            z=np.ascontiguousarray(base[:L,:L,:]); zs.append(z)
-            refs.append(model(torch.from_numpy(z).unsqueeze(0),torch.ones(1,L,L)).float().numpy().reshape(L,L,C))
-    sd=model.state_dict()
-    def f32(t): return np.ascontiguousarray(t.detach().float().cpu().numpy(),dtype=np.float32)
-    params={'ln_g':f32(sd['layer_norm.weight']),'ln_b':f32(sd['layer_norm.bias']),
-            'tri_w':f32(sd['linear.weight']).T,'tri_z':np.zeros(H,dtype=np.float32),
-            'q_w':f32(sd['mha.linear_q.weight']).T/np.sqrt(D),'k_w':f32(sd['mha.linear_k.weight']).T,
-            'v_w':f32(sd['mha.linear_v.weight']).T,'v_z':np.zeros(H*D,dtype=np.float32),
-            'g_w':f32(sd['mha.linear_g.weight']).T,'g_b':f32(sd['mha.linear_g.bias']),
-            'o_w':f32(sd['mha.linear_o.weight']).T,'o_b':f32(sd['mha.linear_o.bias'])}
-    acl.init(); acl.rt.set_device(0); GeApi.ge_initialize({'ge.exec.deviceId':'0'})
-    def run_group(L,ids,strategy):
-        B=len(ids)
-        graph,specs=build_graph(B,L,C,H,D)
-        tg0=time.perf_counter(); sess=Session({'ge.exec.deviceId':'0'}); assert sess.add_graph(0,graph)==0
-        graph_build_ms=(time.perf_counter()-tg0)*1e3
-        if strategy=='padded_batch':
-            N=L; zb=np.zeros((B,L,L,C),dtype=np.float32); m=np.zeros((B,L,L),dtype=np.float32)
-            for j,i in enumerate(ids):
-                Li=lengths[i]; zb[j,:Li,:Li,:]=zs[i]; m[j,:Li,:Li]=1.0
+            z = np.ascontiguousarray(base[:L, :L, :])
+            zs.append(z)
+            refs.append(model(torch.from_numpy(z).unsqueeze(0), torch.ones(1, L, L)).float().numpy().reshape(L, L, C))
+    sd = model.state_dict()
+
+    def f32(t):
+        return np.ascontiguousarray(t.detach().float().cpu().numpy(), dtype=np.float32)
+
+    params = {
+        'ln_g': f32(sd['layer_norm.weight']), 'ln_b': f32(sd['layer_norm.bias']),
+        'tri_w': f32(sd['linear.weight']).T, 'tri_z': np.zeros(H, dtype=np.float32),
+        'q_w': f32(sd['mha.linear_q.weight']).T / np.sqrt(D), 'k_w': f32(sd['mha.linear_k.weight']).T,
+        'v_w': f32(sd['mha.linear_v.weight']).T, 'v_z': np.zeros(H * D, dtype=np.float32),
+        'g_w': f32(sd['mha.linear_g.weight']).T, 'g_b': f32(sd['mha.linear_g.bias']),
+        'o_w': f32(sd['mha.linear_o.weight']).T, 'o_b': f32(sd['mha.linear_o.bias']),
+    }
+    acl.init()
+    acl.rt.set_device(0)
+    GeApi.ge_initialize({'ge.exec.deviceId': '0'})
+
+    def run_group(L, ids, strategy):
+        B = len(ids)
+        graph, specs = build_graph(B, L, C, H, D)
+        ge_nodes = sum(
+            1 for n in graph.get_all_nodes()
+            if getattr(n, 'type', type(n).__name__) not in ('Data', 'Const', 'NetOutput')
+        )
+        tg0 = time.perf_counter()
+        sess = Session({'ge.exec.deviceId': '0'})
+        assert sess.add_graph(0, graph) == 0
+        graph_build_ms = (time.perf_counter() - tg0) * 1e3
+        if strategy == 'padded_batch':
+            N = L
+            zb = np.zeros((B, L, L, C), dtype=np.float32)
+            m = np.zeros((B, L, L), dtype=np.float32)
+            for j, i in enumerate(ids):
+                Li = lengths[i]
+                zb[j, :Li, :Li, :] = zs[i]
+                m[j, :Li, :Li] = 1.0
         else:
-            zb=np.stack([zs[i] for i in ids],axis=0).astype(np.float32); m=np.ones((B,L,L),dtype=np.float32)
-        N=L
-        mb=(1e9*(m-1.0)).reshape(B,N,1,1,N).astype(np.float32)
-        dev=[]
-        for name,sh in specs:
-            if name=='z': arr=zb
-            elif name=='mask_bias': arr=mb
-            else: arr=params[name]
+            zb = np.stack([zs[i] for i in ids], axis=0).astype(np.float32)
+            m = np.ones((B, L, L), dtype=np.float32)
+        N = L
+        mb = (1e9 * (m - 1.0)).reshape(B, N, 1, 1, N).astype(np.float32)
+        dev = []
+        for name, sh in specs:
+            if name == 'z':
+                arr = zb
+            elif name == 'mask_bias':
+                arr = mb
+            else:
+                arr = params[name]
             dev.append(host_tensor_fast(arr))
-        st=torch.npu.Stream()
-        tc0=time.perf_counter(); out=sess.run_graph_with_stream_async(0,st.npu_stream,dev); st.synchronize()
-        cold_ms=(time.perf_counter()-tc0)*1e3
-        ts=[]
+        st = torch.npu.Stream()
+        tc0 = time.perf_counter()
+        out = sess.run_graph_with_stream_async(0, st.npu_stream, dev)
+        st.synchronize()
+        cold_ms = (time.perf_counter() - tc0) * 1e3
+        for _ in range(a.warmup):
+            out = sess.run_graph_with_stream_async(0, st.npu_stream, dev)
+            st.synchronize()
+        ts = []
         for _ in range(a.iters):
-            t0=time.perf_counter(); out=sess.run_graph_with_stream_async(0,st.npu_stream,dev); st.synchronize(); ts.append((time.perf_counter()-t0)*1e3)
-        ov=out[0]
-        if hasattr(ov,'to_host'):
-            try: ov=ov.to_host()
-            except Exception: pass
-        arr=np.asarray(ov.data if hasattr(ov,'data') else ov,dtype=np.float32).reshape(B,L,L,C)
+            t0 = time.perf_counter()
+            out = sess.run_graph_with_stream_async(0, st.npu_stream, dev)
+            st.synchronize()
+            ts.append((time.perf_counter() - t0) * 1e3)
+        ov = out[0]
+        if hasattr(ov, 'to_host'):
+            try:
+                ov = ov.to_host()
+            except Exception:
+                pass
+        arr = np.asarray(ov.data if hasattr(ov, 'data') else ov, dtype=np.float32).reshape(B, L, L, C)
         ts.sort()
-        med=ts[len(ts)//2] if len(ts)%2 else 0.5*(ts[len(ts)//2-1]+ts[len(ts)//2])
-        return arr,float(med),float(ts[0]),float(cold_ms),float(graph_build_ms)
-    results={}
+        med = ts[len(ts) // 2] if len(ts) % 2 else 0.5 * (ts[len(ts) // 2 - 1] + ts[len(ts) // 2])
+        return arr, float(med), float(ts[0]), float(cold_ms), float(graph_build_ms), int(ge_nodes)
+
+    def legacy_groups(strat):
+        if strat == 'individual':
+            return [(L, [i]) for i, L in enumerate(lengths)]
+        if strat == 'grouped_by_length':
+            d = {}
+            for i, L in enumerate(lengths):
+                d.setdefault(L, []).append(i)
+            return [(L, ids) for L, ids in sorted(d.items())]
+        return [(max(lengths), list(range(len(lengths))))]
+
+    results = {}
     for strat in strategies:
-        if strat=='individual': groups=[(L,[i]) for i,L in enumerate(lengths)]
-        elif strat=='grouped_by_length':
-            d={}
-            for i,L in enumerate(lengths): d.setdefault(L,[]).append(i)
-            groups=[(L,ids) for L,ids in sorted(d.items())]
-        else: groups=[(max(lengths),list(range(len(lengths))))]
-        total=0.0; mint=0.0; coldt=0.0; grapht=0.0; maxerr=0.0; outputs=[None]*len(lengths)
-        for L,ids in groups:
-            arr,ms,mn,cd,gb=run_group(L,ids,strat); total+=ms; mint+=mn; coldt+=cd; grapht+=gb
-            for j,i in enumerate(ids):
-                Li=lengths[i]; outv=arr[j,:Li,:Li,:]; outputs[i]=outv
-                maxerr=max(maxerr,float(np.abs(outv-refs[i]).max()))
-        results[strat]={'groups':len(groups),'e2e_ms_sum':round(total,4),'steady_median_ms_sum':round(total,4),'steady_min_ms_sum':round(mint,4),'cold_ms_sum':round(coldt,4),'graph_build_ms_sum':round(grapht,4),'max_abs_err':maxerr,'validation_ok':int(maxerr<=0.05)}
-    res={'library':'openfold/alphafold fixture','backend':'ge','path':'OpenFold TriangleAttention GE adapter','module':'OpenFoldTriangleAttention','slice':4,'precision':'fp32','timing_scope':'graph_build separate; cold=first graph run+sync; steady=post-first-run iters','residue_lengths':lengths,'results':results,'kge_bound':int(bool(a.auto)),'manual_baseline':int(bool(a.manual_strategy)),'manual_strategy':strategies[0] if a.manual_strategy else None,'auto_selected_strategy':(strategies[0] if a.auto else None),'planner':planner_info,'plan_plus_steady_ms':(round(planner_info['cold_plan_ms']+results[strategies[0]]['steady_median_ms_sum'],4) if a.auto else None),'validation_ok':int(all(v['validation_ok'] for v in results.values()))}
-    if a.out_json: json.dump(res,open(a.out_json,'w'),indent=2)
-    print(json.dumps(res,ensure_ascii=False,indent=2))
+        groups = legacy_groups(strat)
+        total = 0.0
+        mint = 0.0
+        coldt = 0.0
+        grapht = 0.0
+        maxerr = 0.0
+        details = []
+        for gidx, (L, ids) in enumerate(groups):
+            arr, ms, mn, cd, gb, gn = run_group(L, ids, strat)
+            total += ms
+            mint += mn
+            coldt += cd
+            grapht += gb
+            group_maxerr = 0.0
+            for j, i in enumerate(ids):
+                Li = lengths[i]
+                outv = arr[j, :Li, :Li, :]
+                group_maxerr = max(group_maxerr, float(np.abs(outv - refs[i]).max()))
+            maxerr = max(maxerr, group_maxerr)
+            details.append({
+                'group_id': gidx,
+                'batch_id': gidx,
+                'strategy': strat,
+                'N': L,
+                'B': len(ids),
+                'instance_ids': [i + 1 for i in ids],
+                'lengths': [lengths[i] for i in ids],
+                'lowering_ms': None,
+                'graph_construct_ms': None,
+                'graph_build_ms': round(gb, 4),
+                'input_h2d_ms': None,
+                'cold_ms': round(cd, 4),
+                'steady_median_ms': round(ms, 4),
+                'steady_min_ms': round(mn, 4),
+                'host_submit_ms_median': None,
+                'sync_wait_ms_median': None,
+                'd2h_ms': None,
+                'validation_ms': None,
+                'max_abs_err': group_maxerr,
+                'validation_ok': int(group_maxerr <= 0.05),
+                'ge_nodes': gn,
+            })
+        results[strat] = {
+            'groups': len(groups),
+            'e2e_ms_sum': round(total, 4),
+            'steady_median_ms_sum': round(total, 4),
+            'steady_min_ms_sum': round(mint, 4),
+            'cold_ms_sum': round(coldt, 4),
+            'graph_build_ms_sum': round(grapht, 4),
+            'max_abs_err': maxerr,
+            'validation_ok': int(maxerr <= 0.05),
+            'host_submit_ms_median_sum': None,
+            'sync_wait_ms_median_sum': None,
+            'lowering_ms_sum': None,
+            'graph_construct_ms_sum': None,
+            'input_h2d_ms_sum': None,
+            'd2h_ms_sum': None,
+            'validation_ms_sum': None,
+            'group_details': details,
+        }
+    res = {
+        'library': 'openfold/alphafold fixture',
+        'backend': 'ge',
+        'path': 'ge_direct_baseline',
+        'module': 'OpenFoldTriangleAttention',
+        'module_key': 'attention',
+        'slice': 4,
+        'precision': 'fp32',
+        'residue_lengths': lengths,
+        'module_params': {'c_z': C, 'heads': H, 'head_dim': D, 'c_hidden': D},
+        'mode': 'manual_strategy' if a.manual_strategy else 'direct',
+        'kge_bound': 0,
+        'manual_baseline': 1,
+        'manual_strategy': a.manual_strategy,
+        'auto_selected_strategy': None,
+        'planner': None,
+        'plan': None,
+        'lowering': None,
+        'results': results,
+        'plan_plus_steady_ms': None,
+        'validation_ok': int(all(v['validation_ok'] for v in results.values())),
+        'timing_scope': 'input/weight prep, graph build, H2D, D2H and validation are outside steady; steady = run_graph_with_stream_async + synchronize',
+    }
+    if a.out_json:
+        json.dump(res, open(a.out_json, 'w'), indent=2)
+    print(json.dumps(res, ensure_ascii=False, indent=2))
     GeApi.ge_finalize()
     sys.exit(0 if res['validation_ok'] else 1)
-if __name__=='__main__': main()
+
+
+if __name__ == '__main__':
+    main()
