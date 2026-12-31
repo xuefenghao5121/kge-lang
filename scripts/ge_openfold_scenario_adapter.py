@@ -1285,6 +1285,9 @@ def main(argv=None):
             "mode": mode,
             "kge_bound": 1,
             "manual_baseline": 0,
+            "progressive_plan_verified": int(
+                plan.get("progressive_plan_verified", 0)
+            ),
             "manual_strategy": args.manual_strategy,
             "auto_selected_strategy": (
                 planner_block.get("mapped_strategy") if args.auto else None

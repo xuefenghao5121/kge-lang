@@ -187,7 +187,9 @@ def main():
 
     def run_group(L, ids, strategy):
         B = len(ids)
+        tgc0 = time.perf_counter()
         graph, specs = build_graph(typ, B, L, a.c_z, ch)
+        graph_construct_ms = (time.perf_counter() - tgc0) * 1e3
         ge_nodes = sum(
             1 for n in graph.get_all_nodes()
             if getattr(n, 'type', type(n).__name__) not in ('Data', 'Const', 'NetOutput')
@@ -244,7 +246,9 @@ def main():
         arr = np.asarray(ov.data if hasattr(ov, 'data') else ov, dtype=np.float32).reshape(B, L, L, a.c_z)
         ts.sort()
         med = ts[len(ts) // 2] if len(ts) % 2 else 0.5 * (ts[len(ts) // 2 - 1] + ts[len(ts) // 2])
-        return arr, float(med), float(ts[0]), float(cold_ms), float(graph_build_ms), int(ge_nodes)
+        return (arr, float(med), float(ts[0]), float(cold_ms),
+                float(graph_build_ms), int(ge_nodes),
+                float(graph_construct_ms))
 
     def legacy_groups(strat):
         if strat == 'individual':
@@ -267,14 +271,16 @@ def main():
         mint = 0.0
         coldt = 0.0
         grapht = 0.0
+        constructt = 0.0
         maxerr = 0.0
         details = []
         for gidx, (L, ids) in enumerate(groups):
-            arr, ms, mn, cd, gb, gn = run_group(L, ids, strat)
+            arr, ms, mn, cd, gb, gn, gcm = run_group(L, ids, strat)
             total += ms
             mint += mn
             coldt += cd
             grapht += gb
+            constructt += gcm
             group_maxerr = 0.0
             for j, i in enumerate(ids):
                 Li = lengths[i]
@@ -297,7 +303,7 @@ def main():
                 'instance_ids': [i + 1 for i in ids],
                 'lengths': [lengths[i] for i in ids],
                 'lowering_ms': None,
-                'graph_construct_ms': None,
+                'graph_construct_ms': round(gcm, 4),
                 'graph_build_ms': round(gb, 4),
                 'input_h2d_ms': None,
                 'cold_ms': round(cd, 4),
@@ -323,7 +329,7 @@ def main():
             'host_submit_ms_median_sum': None,
             'sync_wait_ms_median_sum': None,
             'lowering_ms_sum': None,
-            'graph_construct_ms_sum': None,
+            'graph_construct_ms_sum': round(constructt, 4),
             'input_h2d_ms_sum': None,
             'd2h_ms_sum': None,
             'validation_ms_sum': None,
@@ -343,6 +349,7 @@ def main():
         'mode': 'manual_strategy' if a.manual_strategy else 'direct',
         'kge_bound': 0,
         'manual_baseline': 1,
+        'progressive_plan_verified': 0,
         'manual_strategy': a.manual_strategy,
         'auto_selected_strategy': None,
         'planner': None,
