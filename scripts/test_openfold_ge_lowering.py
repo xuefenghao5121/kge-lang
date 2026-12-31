@@ -693,6 +693,22 @@ def test_negative_gates(planner, tmpdir, plans):
     except lowering.LoweringShapeError as exc:
         check("duplicate graph output" in str(exc), str(exc))
 
+    bad_output_shape = copy.deepcopy(desc)
+    bad_output_shape["batches"][0]["graph_outputs"][0]["shape"][-1] += 1
+    try:
+        lowering.validate_lowered_descriptor(bad_output_shape)
+        raise AssertionError("expected LoweringShapeError for output shape mismatch")
+    except lowering.LoweringShapeError as exc:
+        check("shape" in str(exc), str(exc))
+
+    bad_output_name = copy.deepcopy(desc)
+    bad_output_name["batches"][0]["graph_outputs"][0]["name"] = "undefined_out"
+    try:
+        lowering.validate_lowered_descriptor(bad_output_name)
+        raise AssertionError("expected LoweringShapeError for undefined output")
+    except lowering.LoweringShapeError as exc:
+        check("not defined" in str(exc), str(exc))
+
     # Forward dependency (valid JSON/fingerprint, non-topological layer order)
     # must fail lowering rather than emit a descriptor referencing an undefined value.
     forward = copy.deepcopy(plans[("PairTransition", "individual")][2])
@@ -765,6 +781,7 @@ def test_negative_gates(planner, tmpdir, plans):
         check("strategy/structure mismatch" in str(exc), str(exc))
 
     print("PASS negatives: undefined_ge_input=2 duplicate_graph_output=1 "
+          "output_shape_mismatch=1 undefined_graph_output=1 "
           "group_ambiguity=1 strategy_mismatch=2")
 
 
