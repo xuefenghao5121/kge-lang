@@ -20,7 +20,7 @@ description: "Supported capabilities, strategy fallbacks, and benchmark protocol
 | Runtime reference check | Supported | Supported | `--reference-check=off\|sampled\|full`, fail-closed |
 | ResourcePlan / memory budget | Supported | Fail-closed | `--memory-budget-bytes` rejects over-budget metadata |
 | ReducerContract / MappingContract | Supported | Supported | Lowering + bidirectional mapping validation |
-| Backend contract / GE adapter / artifact cache | Supported | Supported (GE FP32 plan adapter) | `backend.hpp` capability/fallback, ArtifactCache, differential check, `--backend`, `--dump-plan` |
+| Backend contract / GE adapter / artifact cache | Supported | Supported (GE FP32 plan adapter) | `backend.hpp` capability/fallback, ArtifactCache, differential check, `--backend`, `--dump-plan`; OpenFold additionally has a ScenarioPlan JSON→GE shared lowering (`scripts/kge_ge_lowering.py` + `scripts/ge_openfold_scenario_adapter.py`); the T5 strict direct (`ge_direct_baseline`)/lowered (`kge_ge_lowered`) 2×2 passed 28/28 with NPZ `max_abs_diff=0.0`. This lowering path is independent of ArtifactCache and does not imply ArtifactCache landed on that path |
 | Distributed halo / paged offload | Planned | Not supported | Host design direction only |
 | Autograd / VJP | Not supported | Not supported | Bidirectional MappingContract reserved |
 
@@ -45,9 +45,12 @@ description: "Supported capabilities, strategy fallbacks, and benchmark protocol
 - **Correctness**: full token validation, checksum, `plan_equivalent`, KV CPU reference;
 - **Cache/binding scope**: `plan_cache_*`, `prepared_mode/prepare_ms`, `binding_*` are independent counters; cache hits/prepare time are not mixed into planning time;
 - **Host-only vs E2E separation**: E2E does not replace Host pre-NPU conclusions; declarations must state measurement boundary, workers, sample count, repeats.
+- **OpenFold GE timing fields (from T5, additive only)**: `steady_median_ms_sum`/`steady_min_ms_sum` cover graph execution + sync only; `graph_construct_ms_sum` is the one-time Python `GraphBuilder.build_and_reset` construction/reset cost (T5 lowered about 363–397ms, direct about 1.46–19.96ms); `graph_build_ms_sum` is `Session(...)` + `add_graph` (**not** GraphBuilder construction; lowered individual about 700–721ms); `lowering_ms` is planning/batching/lowering host cost; `input_h2d_ms_sum`/`d2h_ms_sum` are H2D/D2H data movement; `kge_host_extra_ms` is the extra one-time host cost of lowered vs direct. Construct/build/lowering/H2D/D2H are all outside steady timing and must not be counted as a steady regression.
+- **OpenFold precision gates distinguished**: the adapter's loose internal fail threshold is `max_abs_err <= 0.05`; `0.05` is **not** the measured precision. T5 observed maximum errors vs the CPU reference are about `5.05e-07`–`3.81e-06`. The strict-matrix direct-vs-lowered differential gate is `1e-5`; all 12 manual and 4 auto groups (6 NPZ instances each) measured `max_abs_diff=0.0`.
 
 ## 4. Hardware/runtime verified
 
 - Ascend NPU `Ascend910_9362` (2 chips, 20 AICore/chip @1650 MHz, 64 GB HBM, `dav-2201`).
-- CANN 9.2.0 on Linux aarch64; real ACLNN kernels for MoE/KV/beam.
+- CANN 9.2.0 on Linux aarch64; real ACLNN kernels for MoE/KV/beam. **CANN 9.2.0 is the pre-T5 historical reporting environment**; older GE/ACLNN tables from it must stay labeled historical and must not be mixed with T5 numbers.
+- **T5 strict OF-GE-2x2 real-device environment (2026-12-31)**: CANN 9.3.0, inner `V100R001C13B066` (`/home/developer/Ascend/cann-9.3.0`), devices `/dev/davinci12` and `/dev/davinci13`, `npu-smi 25.5.5` / Ascend910, Python 3.12.9, numpy 2.5.5, torch 2.10.0+cpu, torch_npu 2.10.0.post7; commit `2c3032d763c8e37dba46c3368fde4cdebfcac11c`, schema `of_ge_2x2_matrix_v1`, 28/28 passed.
 - CPU-only unit tests and Python prototypes for host-side planning/validation.

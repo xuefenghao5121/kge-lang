@@ -117,6 +117,38 @@ g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror \
 /tmp/kge-test-decision
 ```
 
+## OpenFold ScenarioPlan / GE lowering tests (T1–T5)
+
+Run the following from the repository root. The C++ tests are standalone `main` binaries compiled manually with g++ into `/tmp` as in `docs/design/of_ge_2x2_lowering.md` §6.1 (the ai4s headers emit unused-parameter warnings under `-Wextra`, so `-Wall -Wextra -Werror` is intentionally not used here). `--planner` is required by all three Python test scripts; if it is missing they exit 2 rather than silently skipping, and the lowering/build tests also print the g++ build command.
+
+```bash
+# 1) ScenarioPlan JSON serialization/fingerprint/tamper gates (host only)
+g++ -std=c++17 -O2 -Icpp/kge/core -Icpp/adapters -Icpp/adapters/ai4s \
+  cpp/kge/core/tests/test_scenario_plan_json.cpp -o /tmp/kge-test-plan-json \
+  && /tmp/kge-test-plan-json
+
+# 2) OpenFold KGE planner unit test (4 modules x 3 strategies, select/cache, --strategy)
+g++ -std=c++17 -O2 -Icpp/kge/core -Icpp/adapters -Icpp/adapters/ai4s \
+  cpp/adapters/ai4s/test_openfold_kge_planner.cpp -o /tmp/kge-test-of-planner \
+  && /tmp/kge-test-of-planner
+
+# 3) Planner CLI (includes --dump-plan-json), built to /tmp for Python tests/matrix
+g++ -std=c++17 -O2 -Icpp/kge/core -Icpp/adapters -Icpp/adapters/ai4s \
+  cpp/adapters/ai4s/openfold_kge_planner_cli.cpp -o /tmp/openfold_kge_planner_cli
+
+# 4) Python shared lowering tests (pure Python; no torch/CANN device needed)
+python3 scripts/test_openfold_ge_lowering.py --planner /tmp/openfold_kge_planner_cli
+
+# 5) Lowered GE graph-build tests (needs a CANN environment where ge imports, no device)
+source "${CANN:-/home/developer/Ascend/cann-9.3.0}/set_env.sh"
+python3 scripts/test_openfold_ge_build.py --planner /tmp/openfold_kge_planner_cli
+
+# 6) Permanent host test for the strict 2x2 matrix (plan/dry-run/label/NPZ/summary/e2e helpers)
+python3 scripts/test_openfold_ge_2x2_matrix.py --planner /tmp/openfold_kge_planner_cli
+```
+
+The real-device strict matrix driver (not a test) is `scripts/bench_ai4s_openfold_ge_2x2.py`; its main options are `--openfold-source`, `--fixture` (required), `--planner`, `--lengths`, `--modules`, `--strategies`, `--paths`, `--include-auto/--no-auto`, `--warmup`, `--iters`, `--differential-threshold`, `--cell-timeout-seconds`, `--out-dir`, `--out-json` (required) and `--dry-run`. On a host without `/dev/davinci*`, a non-dry-run real-device invocation exits at preflight (exit 2). The lowered single-cell adapter `scripts/ge_openfold_scenario_adapter.py` requires exactly one of `--auto`, `--manual-strategy`, `--plan-json`.
+
 ## Documentation site commands
 
 From `website/` (Node.js 20+):

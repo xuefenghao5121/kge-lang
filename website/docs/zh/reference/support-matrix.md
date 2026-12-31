@@ -20,7 +20,7 @@ description: "KGE-LANG 支持能力、策略回退与基准协议。"
 | 运行时 reference check | 支持 | 支持 | `--reference-check=off\|sampled\|full`，fail-closed |
 | ResourcePlan / 内存预算 | 支持 | Fail-closed | `--memory-budget-bytes` 超限拒绝 |
 | ReducerContract / MappingContract | 支持 | 支持 | lowering + 双向映射校验 |
-| Backend 契约 / GE 适配 / Artifact Cache | 支持 | 支持（GE FP32 plan adapter） | `backend.hpp` 能力/回退、ArtifactCache、differential check、`--backend`、`--dump-plan` |
+| Backend 契约 / GE 适配 / Artifact Cache | 支持 | 支持（GE FP32 plan adapter） | `backend.hpp` 能力/回退、ArtifactCache、differential check、`--backend`、`--dump-plan`；OpenFold 另有 ScenarioPlan JSON→GE 共享 lowering（`scripts/kge_ge_lowering.py` + `scripts/ge_openfold_scenario_adapter.py`），T5 严格 direct（`ge_direct_baseline`）/lowered（`kge_ge_lowered`）2×2 共 28/28 通过、NPZ `max_abs_diff=0.0`；该 lowering 路径与 ArtifactCache 相互独立，不代表 ArtifactCache 已在此路径落地 |
 | 分布式 halo / paged offload | 规划中 | 不支持 | 仅 Host 设计方向 |
 | Autograd / VJP | 不支持 | 不支持 | 预留双向 MappingContract |
 
@@ -45,9 +45,12 @@ description: "KGE-LANG 支持能力、策略回退与基准协议。"
 - **正确性**：全量 token 校验、checksum、`plan_equivalent`、KV CPU reference；
 - **缓存/绑定口径**：`plan_cache_*`、`prepared_mode/prepare_ms`、`binding_*` 独立统计，不把缓存命中或 prepare 时间混入规划时间；
 - **Host-only 与 E2E 分离**：不以 E2E 替代 Host pre-NPU 结论；性能声明需注明测量边界、worker 数、样本数与重复次数。
+- **OpenFold GE 计时字段（T5 起，只增不改）**：`steady_median_ms_sum`/`steady_min_ms_sum` 仅含图执行 + sync；`graph_construct_ms_sum` 为 Python `GraphBuilder.build_and_reset` 一次性构图/reset 成本（T5 lowered 约 363–397ms，direct 约 1.46–19.96ms）；`graph_build_ms_sum` 为 `Session(...)` + `add_graph`（**不是** GraphBuilder 构造，lowered individual 约 700–721ms）；`lowering_ms` 为规划/分批/lowering host 成本；`input_h2d_ms_sum`/`d2h_ms_sum` 为 H2D/D2H 数据移动；`kge_host_extra_ms` 为 lowered 相对 direct 的额外一次性 host 成本。construct/build/lowering/H2D/D2H 均在 steady 计时外，不得记为稳态回归。
+- **OpenFold 精度门禁区分**：adapter 内部宽松 fail 阈值为 `max_abs_err <= 0.05`，`0.05` **不是**实测精度；T5 对 CPU 参考的观测最大误差约 `5.05e-07`–`3.81e-06`。严格矩阵的 direct-vs-lowered differential 门禁为 `1e-5`，实测 12 个手动组 + 4 个 auto 组（每组 6 个 NPZ 实例）全部 `max_abs_diff=0.0`。
 
 ## 4. 已验证硬件/运行时
 
 - Ascend NPU `Ascend910_9362`（2 chip，每 chip 20 AICore@1650MHz，64GB HBM，`dav-2201`）。
-- Linux aarch64，CANN 9.2.0；MoE/KV/Beam 为真实 ACLNN 内核。
+- Linux aarch64，CANN 9.2.0；MoE/KV/Beam 为真实 ACLNN 内核。**CANN 9.2.0 对应 T5 之前的历史报告环境**，该环境下的旧 GE/ACLNN 表必须保留“历史”标注，不得与 T5 数字混表。
+- **T5 严格 OF-GE-2x2 真机环境（2026-12-31）**：CANN 9.3.0，inner `V100R001C13B066`（`/home/developer/Ascend/cann-9.3.0`），设备 `/dev/davinci12`、`/dev/davinci13`，`npu-smi 25.5.5` / Ascend910，Python 3.12.9、numpy 2.5.5、torch 2.10.0+cpu、torch_npu 2.10.0.post7；commit `2c3032d763c8e37dba46c3368fde4cdebfcac11c`，schema `of_ge_2x2_matrix_v1`，28/28 通过。
 - CPU 单元测试与 Python 原型用于 Host 规划/校验。

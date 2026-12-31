@@ -61,7 +61,7 @@ Principles:
 
 ## 5. Current AI4S scenarios
 
-- **OpenFold**: PairTransition, TriangleMultiplicationOutgoing, TriangleAttention (28 primitives), EvoformerSmallStack (21 primitives, simplified stack); ACLNN interpreter + GE GraphBuilder adapter; real `features.pkl` fixture CPU-vs-NPU validation; multi-protein individual/grouped/padded.
+- **OpenFold**: PairTransition, TriangleMultiplicationOutgoing, TriangleAttention (28 primitives), EvoformerSmallStack (21 primitives, simplified stack); ACLNN interpreter plus two GE paths — the legacy GE GraphBuilder direct baseline (`ge_direct_baseline`) and the ScenarioPlan JSON → Python GE lowering → lowered scenario adapter (`kge_ge_lowered`, with `--auto`); real `features.pkl` fixture CPU-vs-NPU validation; multi-protein individual/grouped/padded. The T5 strict OF-GE-2x2 (CANN 9.3.0, commit `2c3032d`) passed 28/28 with all direct-vs-lowered NPZ diffs 0.0.
 - **GNO**: host neighbor relation plan, shared channel_mlp, ACLNN execution; vectorized strong baseline comparison.
 - Full OpenFold EvoformerBlock/Stack and AF2 pipeline are out of current scope.
 
@@ -70,7 +70,8 @@ Principles:
 - FP32; Cold/Steady dual metrics; validation outside timing;
 - Steady times execution and sync only; weight/input setup, graph build, cleanup and output copy excluded;
 - ACLNN cold is split into `cold_execute_ms`/`cold_sync_ms`; about 500ms is first-time ACLNN operator initialization, not pure model compute;
-- Same-backend validates gains (ACLNN direct vs KGE+ACLNN; GE individual vs KGE+GE; PyTorch vs KGE+PyTorch); cross-backend validates coverage only;
+- Same-backend validates gains (ACLNN direct vs KGE+ACLNN; GE direct `ge_direct_baseline` vs KGE+GE lowered `kge_ge_lowered`; PyTorch vs KGE+PyTorch); cross-backend validates coverage only;
+- GE timing separates steady (graph execution + sync) from one-time prepare: `graph_construct_ms` (GraphBuilder build/reset), `graph_build_ms` (Session + `add_graph`), `lowering_ms` and H2D/D2H are outside steady and must not be counted as a steady regression;
 - Weak baselines are not used for gain claims; strong baselines are required.
 
 ## 7. Principles and boundaries
@@ -84,6 +85,7 @@ Principles:
 ## 8. Source index
 
 - Relations/plans: `cpp/kge/core/progressive_relation.hpp`, `progressive_executor.hpp`, `progressive_handler_registry.hpp`, `module_template_registry.hpp`
+- ScenarioPlan JSON / GE lowering: `cpp/kge/core/scenario_plan_json.hpp`, `cpp/adapters/ai4s/openfold_kge_planner_cli.cpp`, `scripts/kge_ge_lowering.py`, `scripts/ge_openfold_scenario_adapter.py`, `scripts/bench_ai4s_openfold_ge_2x2.py` (the GE direct baseline is the legacy adapters `scripts/ge_openfold_*_adapter.py`)
 - Templates: `cpp/adapters/ai4s/ai4s_templates.hpp`, `cpp/adapters/qwen/qwen_templates.hpp`
 - ACLNN backend/handlers: `cpp/kge/backends/aclnn/`, `cpp/adapters/ai4s/openfold_*`, `cpp/adapters/ai4s/openfold_evoformer_small_*`
-- Tests: `cpp/kge/core/tests/`
+- Tests: `cpp/kge/core/tests/` (including `test_scenario_plan_json.cpp`), `cpp/adapters/ai4s/test_openfold_kge_planner.cpp`, `scripts/test_openfold_ge_lowering.py`, `scripts/test_openfold_ge_build.py`, `scripts/test_openfold_ge_2x2_matrix.py`

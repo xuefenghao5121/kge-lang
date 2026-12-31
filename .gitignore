@@ -24,3 +24,6 @@ cpp/qwen_host_orch/kge_planner_agg_runner
 cpp/qwen_host_orch/kge_beam_runner
 
 cpp/qwen_host_orch/kge_kv_runner
+
+# Local OpenFold KGE planner binary produced by cpp/adapters/ai4s/build_openfold_kge_planner.sh
+/cpp/adapters/ai4s/openfold_kge_planner_cli
