@@ -569,6 +569,67 @@ def test_p5_attrs(lowered):
           f"mask_muls={mask_mul_count} semantic_table=1")
 
 
+def test_p5_reshape_semantics(planner, tmpdir):
+    positive = [
+        ([6, 59, 59, 16], [20886, 16]),
+        ([1, 59, 4, 59, 4], [236, 59, 4]),
+        ([6, 59, 59, 4, 4], [6, 59, 59, 16]),
+        ([6, 59, 59, 16], [6, 59, 59, 4, 4]),
+        ([6, 4, 59, 59], [6, 1, 4, 59, 59]),
+        ([354, 59, 16], [6, 59, 59, 16]),
+    ]
+    for in_shape, out_shape in positive:
+        check(lowering.reshape_compatible(in_shape, out_shape),
+              f"reshape_compatible rejected {in_shape} -> {out_shape}")
+    check(not lowering.reshape_compatible([2, 3], [3, 2]),
+          "reshape_compatible accepted axis swap [2,3] -> [3,2]")
+    check(lowering.linear_flatten_target([2, 48, 48, 16]) == [4608, 16],
+          "linear_flatten_target N=48 mismatch")
+    check(lowering.linear_flatten_target([2, 32, 32, 16]) == [2048, 16],
+          "linear_flatten_target N=32 mismatch")
+
+    for tag, lengths, leading in (
+        ("n48", [48, 48], 4608),
+        ("n32", [32, 32], 2048),
+    ):
+        _path, _summary, doc = generate_plan(
+            planner, tmpdir, "PairTransition", lengths, "grouped",
+            f"reshape_{tag}",
+        )
+        desc = lowering.lower_openfold_scenario(doc)
+        batch = desc["batches"][0]
+        flatten = [
+            sub for op in batch["ops"] for sub in op["ge"]
+            if sub["op"] == "Reshape"
+            and (sub.get("attrs") or {}).get("validation_semantic")
+            == "linear_flatten"
+        ]
+        check(bool(flatten), f"{tag}: no linear_flatten Reshape found")
+        check(flatten[0]["attrs"]["shape"] == [leading, 16],
+              f"{tag}: flatten target {flatten[0]['attrs']['shape']} != "
+              f"{[leading, 16]}")
+        lowering.validate_lowered_batch(batch)  # unmutated must pass
+        mutated = copy.deepcopy(batch)
+        mutated_flatten = [
+            sub for op in mutated["ops"] for sub in op["ge"]
+            if sub["op"] == "Reshape"
+            and (sub.get("attrs") or {}).get("validation_semantic")
+            == "linear_flatten"
+        ]
+        mutated_flatten[0]["attrs"]["shape"] = [16, leading]
+        try:
+            lowering.validate_lowered_batch(mutated)
+            raise AssertionError(
+                f"{tag}: swapped linear flatten shape was accepted"
+            )
+        except lowering.LoweringShapeError as exc:
+            message = str(exc)
+            check("linear flatten" in message and "Reshape target" in message,
+                  f"{tag}: unexpected error message {message}")
+    print("PASS P5 reshape_semantics: linear_flatten=2 n48_mutation=1 "
+          "n32_mutation=1 table=1")
+
+
 def test_p6_strategy_matrix(planner, tmpdir, plans):
     # Fixture-length vectors across all four modules (plans generated in P1).
     for module in MODULES:
@@ -886,6 +947,7 @@ def main(argv=None):
         test_p4_shapes(lowered)
         test_p5_topology_and_masks(lowered)
         test_p5_attrs(lowered)
+        test_p5_reshape_semantics(planner, tmpdir)
         test_p6_strategy_matrix(planner, tmpdir, plans)
         test_negative_gates(planner, tmpdir, plans)
         test_p7_fake_planners(tmpdir)
@@ -893,7 +955,8 @@ def main(argv=None):
         print(
             "PASS openfold ge lowering: modules=4 strategies=3 plans=12 "
             "p1_p8_ok=1 plan_batches=1 lower_descriptors=1 shapes=1 "
-            "topology=1 masks=1 attrs=1 batch_matrix=1 negatives=1 fake_planner=1 "
+            "topology=1 masks=1 attrs=1 reshape_semantics=1 batch_matrix=1 "
+            "negatives=1 fake_planner=1 "
             "independence=1"
         )
         return 0

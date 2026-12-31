@@ -31,7 +31,9 @@ MODULES = [
      {"c_z": 16, "heads": 4, "head_dim": 4}),
     ("evoformer_small", "EvoformerSmallStack", {"c_z": 16, "c_hidden": 8}),
 ]
-BN_CASES = [(1, 59), (2, 59), (6, 59), (1, 8), (2, 8), (1, 1), (3, 32)]
+BN_CASES = [
+    (1, 59), (2, 59), (6, 59), (1, 8), (2, 8), (1, 1), (3, 32), (2, 48)
+]
 G1_LEGACY_BN = {(1, 59), (2, 59), (6, 59)}
 FALLBACK_NON_VIEW = {
     "pair": {"LayerNorm": 1, "MatMulV2": 2, "Relu": 1, "Mul": 1},
@@ -700,9 +702,38 @@ def test_build_entry_validation(planner, tmpdir, adapter):
     except lowering.LoweringShapeError as exc:
         check("not defined" in str(exc), str(exc))
 
+    n48_path = os.path.join(tmpdir, "build_entry_pair_n48_grouped.json")
+    lowering.run_planner(
+        planner, "PairTransition", [48, 48], strategy="grouped",
+        dump_plan_json=n48_path, module_params={"c_z": 16, "c_hidden": 32},
+    )
+    n48_desc = lowering.lower_openfold_scenario(
+        lowering.load_scenario_plan(n48_path)
+    )
+    n48_batch = n48_desc["batches"][0]
+    adapter.build_lowered_graph(n48_batch)  # unmutated descriptor accepted
+    n48_mutated = copy.deepcopy(n48_batch)
+    flatten = [
+        sub for op in n48_mutated["ops"] for sub in op["ge"]
+        if sub["op"] == "Reshape"
+        and (sub.get("attrs") or {}).get("validation_semantic")
+        == "linear_flatten"
+    ]
+    check(flatten and flatten[0]["attrs"]["shape"] == [4608, 16],
+          f"N=48 flatten shape mismatch: "
+          f"{flatten[0]['attrs']['shape'] if flatten else None}")
+    flatten[0]["attrs"]["shape"] = [16, 4608]
+    try:
+        adapter.build_lowered_graph(n48_mutated)
+        raise AssertionError(
+            "build_lowered_graph accepted swapped N=48 linear flatten target"
+        )
+    except lowering.LoweringShapeError as exc:
+        check("linear flatten" in str(exc), str(exc))
+
     print(
         "PASS build_entry_validation: duplicate_output=1 bad_output_shape=1 "
-        "undefined_output=1"
+        "undefined_output=1 linear_flatten_swap=1"
     )
 
 
@@ -994,13 +1025,15 @@ def test_adapter_modes(planner, tmpdir, adapter):
             "residue_lengths", "module_params", "mode", "kge_bound",
             "manual_baseline", "manual_strategy", "auto_selected_strategy",
             "planner", "plan", "lowering", "results", "plan_plus_steady_ms",
-            "validation_ok", "timing_scope",
+            "validation_ok", "timing_scope", "progressive_plan_verified",
         ):
             check(key in doc, f"{name}: missing top-level key {key}")
         check(doc["backend"] == "ge" and doc["path"] == "kge_ge_lowered",
               f"{name}: path/backend mismatch")
         check(doc["kge_bound"] == 1 and doc["manual_baseline"] == 0,
               f"{name}: kge_bound/manual_baseline mismatch")
+        check(doc["progressive_plan_verified"] == 1,
+              f"{name}: progressive_plan_verified mismatch")
         check(doc["validation_ok"] == 0 and doc["build_only"] == 1,
               f"{name}: build-only must report validation_ok=0")
         check(doc["plan"] is not None and doc["lowering"] is not None,

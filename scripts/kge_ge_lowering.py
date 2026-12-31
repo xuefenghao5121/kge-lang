@@ -1451,7 +1451,8 @@ class _BatchLowerer:
                 leading_prod = _prod(leading)
                 flat_in = self._temp(out_name + "__flat_in")
                 self._emit(ge, "Reshape", [x_name], [flat_in],
-                           {"shape": [leading_prod, in_dim]})
+                           {"shape": [leading_prod, in_dim],
+                            "validation_semantic": "linear_flatten"})
                 mm_inputs = [flat_in, w_name]
                 if bias_attr == "1":
                     b_name = f"b:{role}"
@@ -1696,6 +1697,42 @@ def lower_openfold_scenario(plan):
     return descriptor
 
 
+def _shape_prefix_products(shape):
+    acc = 1
+    prefixes = []
+    for dim in shape:
+        acc *= int(dim)
+        prefixes.append(acc)
+    return prefixes
+
+
+def reshape_compatible(in_shape, out_shape):
+    """True when out_shape is an in-order dim split/merge of in_shape."""
+    if not in_shape or not out_shape:
+        return False
+    if _prod(in_shape) != _prod(out_shape):
+        return False
+    boundaries = sorted(
+        set(_shape_prefix_products(in_shape))
+        | set(_shape_prefix_products(out_shape))
+    )
+    prev = 1
+    for boundary in boundaries:
+        if boundary % prev != 0:
+            return False
+        prev = boundary
+    return prev == _prod(in_shape)
+
+
+def linear_flatten_target(in_shape):
+    """Semantic target shape for a Linear-layer leading-dimension flatten."""
+    if not isinstance(in_shape, (list, tuple)) or len(in_shape) < 2:
+        raise LoweringShapeError(
+            f"linear flatten requires rank >= 2 input shape, got {in_shape!r}"
+        )
+    return [_prod(in_shape[:-1]), int(in_shape[-1])]
+
+
 def validate_lowered_batch(batch):
     """Fail-closed topology/shape check over one lowered GE batch descriptor.
 
@@ -1753,28 +1790,6 @@ def validate_lowered_batch(batch):
             raise LoweringShapeError(f"{tag} has invalid shape {value!r}")
         return [int(dim) for dim in value]
 
-    def reshape_compatible(in_shape, out_shape):
-        """True when out_shape is an in-order dim split/merge of in_shape."""
-        if _prod(in_shape) != _prod(out_shape):
-            return False
-        in_prefixes = []
-        acc = 1
-        for dim in in_shape:
-            acc *= int(dim)
-            in_prefixes.append(acc)
-        out_prefixes = []
-        acc = 1
-        for dim in out_shape:
-            acc *= int(dim)
-            out_prefixes.append(acc)
-        boundaries = sorted(set(in_prefixes) | set(out_prefixes))
-        prev = 1
-        for boundary in boundaries:
-            if boundary % prev != 0:
-                return False
-            prev = boundary
-        return prev == _prod(in_shape)
-
     for seq, op in enumerate(batch.get("ops", [])):
         if not isinstance(op, dict):
             raise LoweringShapeError(f"batch {batch_id}: op {seq} must be a dict")
@@ -1823,7 +1838,21 @@ def validate_lowered_batch(batch):
                 )
                 in_shape = shape_by_name.get(in_names[0])
                 if sub_op == "Reshape":
-                    if (in_shape is not None
+                    semantic = sub_attrs.get("validation_semantic")
+                    if semantic == "linear_flatten":
+                        if in_shape is None:
+                            raise LoweringShapeError(
+                                f"batch {batch_id} role {role}: linear flatten "
+                                "Reshape input shape is unknown"
+                            )
+                        expected_shape = linear_flatten_target(in_shape)
+                        if target_shape != expected_shape:
+                            raise LoweringShapeError(
+                                f"batch {batch_id} role {role}: linear flatten "
+                                f"Reshape target {target_shape} != expected "
+                                f"{expected_shape} for input shape {in_shape}"
+                            )
+                    elif (in_shape is not None
                             and not reshape_compatible(in_shape, target_shape)):
                         raise LoweringShapeError(
                             f"batch {batch_id} role {role}: Reshape target "
