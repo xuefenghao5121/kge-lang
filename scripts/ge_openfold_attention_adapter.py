@@ -7,6 +7,7 @@ from ge.es import GraphBuilder, nn as es_nn, math as es_math
 from ge.graph import DataType
 from ge.session import Session
 from ge_host_tensor import host_tensor_fast
+import openfold_npz_artifacts as npz_artifacts
 
 
 def _nonneg_int(value):
@@ -27,6 +28,18 @@ def _positive_int(value):
     if parsed <= 0:
         raise argparse.ArgumentTypeError(f"expected a positive integer, got {value!r}")
     return parsed
+
+
+def _out_npz_dir(value):
+    if value == "":
+        return ""
+    lowered = str(value).lower()
+    if lowered.endswith(".npz"):
+        raise argparse.ArgumentTypeError(
+            "--out-npz is an output DIRECTORY for per-instance .npz files "
+            "(it must not end with .npz)"
+        )
+    return str(value)
 
 
 def stub():
@@ -93,6 +106,11 @@ def main():
     ap.add_argument('--iters', type=_positive_int, default=2)
     ap.add_argument('--warmup', type=_nonneg_int, default=0)
     ap.add_argument('--out-json', default='')
+    ap.add_argument(
+        '--out-npz', type=_out_npz_dir, default='',
+        help='Output DIRECTORY for per-instance .npz artifacts and index.json '
+             '(must not end with .npz)',
+    )
     ap.add_argument('--manual-strategy', default=None,
                     choices=['individual', 'grouped_by_length', 'padded_batch'])
     a = ap.parse_args()
@@ -206,6 +224,7 @@ def main():
         return [(max(lengths), list(range(len(lengths))))]
 
     results = {}
+    artifact_entries = []
     for strat in strategies:
         groups = legacy_groups(strat)
         total = 0.0
@@ -224,7 +243,14 @@ def main():
             for j, i in enumerate(ids):
                 Li = lengths[i]
                 outv = arr[j, :Li, :Li, :]
-                group_maxerr = max(group_maxerr, float(np.abs(outv - refs[i]).max()))
+                err = float(np.abs(outv - refs[i]).max())
+                group_maxerr = max(group_maxerr, err)
+                if a.out_npz:
+                    artifact_entries.append(npz_artifacts.save_instance_npz(
+                        a.out_npz, strat, gidx, gidx, j, i + 1, Li,
+                        outv, refs[i], validation_ok=int(err <= 0.05),
+                        max_abs_err=err,
+                    ))
             maxerr = max(maxerr, group_maxerr)
             details.append({
                 'group_id': gidx,
@@ -267,6 +293,8 @@ def main():
             'validation_ms_sum': None,
             'group_details': details,
         }
+    if a.out_npz:
+        npz_artifacts.write_index(a.out_npz, artifact_entries)
     res = {
         'library': 'openfold/alphafold fixture',
         'backend': 'ge',
