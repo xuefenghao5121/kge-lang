@@ -6,6 +6,7 @@ import collections
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -29,7 +30,8 @@ MODULES = [
      {"c_z": 16, "heads": 4, "head_dim": 4}),
     ("evoformer_small", "EvoformerSmallStack", {"c_z": 16, "c_hidden": 8}),
 ]
-BN_CASES = [(1, 59), (2, 59), (6, 59)]
+BN_CASES = [(1, 59), (2, 59), (6, 59), (1, 8), (2, 8), (1, 1), (3, 32)]
+G1_LEGACY_BN = {(1, 59), (2, 59), (6, 59)}
 FALLBACK_NON_VIEW = {
     "pair": {"LayerNorm": 1, "MatMulV2": 2, "Relu": 1, "Mul": 1},
     "triangle": {
@@ -44,6 +46,30 @@ FALLBACK_NON_VIEW = {
         "SoftmaxV2": 1, "Relu": 1,
     },
 }
+
+PERMUTE_SEMANTIC = {
+    "pair": {},
+    "triangle": {
+        "perm_a": [0, 3, 1, 2],
+        "perm_b": [0, 3, 2, 1],
+        "perm_p": [0, 2, 3, 1],
+    },
+    "attention": {
+        "q_t": [0, 1, 3, 2, 4],
+        "k_t": [0, 1, 3, 2, 4],
+        "v_t": [0, 1, 3, 2, 4],
+        "out_t": [0, 1, 3, 2, 4],
+        "k_tt": [0, 1, 2, 4, 3],
+        "tri_bias": [0, 3, 1, 2],
+    },
+    "evoformer_small": {
+        "k_t": [0, 2, 1],
+    },
+}
+TRANSPOSE_FLAG_KEYS = (
+    "transpose_x", "transpose_y", "transpose_a", "transpose_b",
+    "adj_x", "adj_y",
+)
 
 
 def check(cond, msg):
@@ -73,6 +99,296 @@ def non_view_counts(counts):
         k: v for k, v in compute_counts(counts).items()
         if k not in ("Reshape", "Permute")
     })
+
+
+def _node_attr(node, key):
+    try:
+        if node.has_attr(key):
+            return node.get_attr(key)
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def _node_input_pairs(node):
+    pairs = []
+    for idx in range(node.get_inputs_size()):
+        try:
+            src, port = node.get_in_data_nodes_and_port_indexes(idx)
+        except Exception:  # noqa: BLE001
+            continue
+        if src is None:
+            continue
+        pairs.append((src, int(port)))
+    return pairs
+
+
+def _nonconst_input_pairs(node):
+    return [
+        (src, port) for src, port in _node_input_pairs(node)
+        if _node_type(src) != "Const"
+    ]
+
+
+def _normalize_attr_list(value):
+    if isinstance(value, str):
+        try:
+            value = ast.literal_eval(value.strip())
+        except Exception:  # noqa: BLE001
+            pass
+    if isinstance(value, int):
+        return [value]
+    if isinstance(value, (list, tuple)):
+        try:
+            return [int(x) for x in value]
+        except (TypeError, ValueError) as exc:
+            raise AssertionError(f"invalid integer list attr {value!r}") from exc
+    if isinstance(value, str):
+        cleaned = value.strip().strip("[]")
+        if not cleaned:
+            return []
+        try:
+            return [int(x.strip()) for x in cleaned.split(",") if x.strip()]
+        except ValueError as exc:
+            raise AssertionError(f"invalid integer list attr {value!r}") from exc
+    raise AssertionError(f"invalid attr value {value!r}")
+
+
+def _normalize_softmax_axes(value, rank):
+    if value is None:
+        return -1
+    if isinstance(value, str):
+        try:
+            value = ast.literal_eval(value.strip())
+        except Exception:  # noqa: BLE001
+            pass
+    if isinstance(value, int):
+        values = [value]
+    elif isinstance(value, (list, tuple)):
+        values = [int(x) for x in value]
+    elif isinstance(value, str):
+        values = _normalize_attr_list(value)
+    else:
+        raise AssertionError(f"invalid Softmax axes attr {value!r}")
+    if not values:
+        return -1
+    if len(values) != 1:
+        raise AssertionError(f"invalid Softmax axes attr {value!r}")
+    axis = values[0]
+    if axis == -1:
+        return -1
+    if rank > 0 and axis == rank - 1:
+        return -1
+    raise AssertionError(
+        f"Softmax axes {value!r} is not the last axis (rank={rank})"
+    )
+
+
+def _creation_index(node):
+    match = re.search(r"_(\d+)$", getattr(node, "name", "") or "")
+    return int(match.group(1)) if match else 10 ** 9
+
+
+def _attr_is_false(value):
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() in ("", "0", "false")
+    if isinstance(value, (list, tuple)):
+        return len(value) == 0
+    return not bool(value)
+
+
+def audit_lowered_graph_edges(module_key, batch, graph, input_names, output_names, stats):
+    """Match descriptor ge[] sub-ops to real GE nodes, edges, ports and attrs."""
+    data_nodes = [n for n in graph.get_all_nodes() if _node_type(n) == "Data"]
+    if all(_node_attr(n, "index") is not None for n in data_nodes):
+        data_nodes = sorted(data_nodes, key=lambda n: int(_node_attr(n, "index")))
+    desc_inputs = batch["graph_inputs"]
+    check(len(data_nodes) == len(desc_inputs),
+          f"{module_key}: Data node count {len(data_nodes)} != desc {len(desc_inputs)}")
+    check([n.name for n in data_nodes] ==
+          [spec["name"] for spec in desc_inputs] == input_names,
+          f"{module_key}: graph Data names/order mismatch descriptor graph_inputs")
+    tensor_nodes = {}
+    for node, spec in zip(data_nodes, desc_inputs):
+        check(node.get_outputs_size() >= 1,
+              f"{module_key}: Data {node.name} has no output")
+        shape = list(node.get_output_desc(0).get_shape())
+        check(shape == [int(x) for x in spec["shape"]],
+              f"{module_key}: Data {node.name} shape {shape} != {spec['shape']}")
+        tensor_nodes[node.name] = (node, 0)
+
+    actual_nodes = [
+        n for n in graph.get_all_nodes()
+        if _node_type(n) not in ("Data", "Const", "NetOutput")
+    ]
+    actual_nodes.sort(key=lambda n: (_creation_index(n), n.name))
+    expected = []
+    for op in batch["ops"]:
+        for sub in op.get("ge", []):
+            expected.append((op, sub))
+    check(len(actual_nodes) == len(expected),
+          f"{module_key}: GE compute/view node count {len(actual_nodes)} != "
+          f"descriptor subops {len(expected)}")
+    actual_types = [_node_type(n) for n in actual_nodes]
+    expected_types = [sub["op"] for _op, sub in expected]
+    check(actual_types == expected_types,
+          f"{module_key}: GE node type sequence mismatch\n"
+          f"  graph={actual_types}\n  desc ={expected_types}")
+
+    used = set()
+    semantic_permutes = PERMUTE_SEMANTIC[module_key]
+    for op, sub in expected:
+        role = op["role"]
+        sub_op = sub["op"]
+        expected_inputs = []
+        for name in sub.get("inputs", []):
+            check(name in tensor_nodes,
+                  f"{module_key}/{role}: descriptor input {name!r} not mapped")
+            expected_inputs.append(tensor_nodes[name])
+        candidates = []
+        for idx, node in enumerate(actual_nodes):
+            if idx in used or _node_type(node) != sub_op:
+                continue
+            pairs = _nonconst_input_pairs(node)
+            if len(pairs) != len(expected_inputs):
+                continue
+            matched = True
+            for (src, port), (exp_node, exp_port) in zip(pairs, expected_inputs):
+                if (_node_type(src) != _node_type(exp_node) or
+                        src.name != exp_node.name or port != exp_port):
+                    matched = False
+                    break
+            if matched:
+                candidates.append((idx, node, pairs))
+        if not candidates:
+            detail = []
+            for idx, node in enumerate(actual_nodes):
+                if idx in used or _node_type(node) != sub_op:
+                    continue
+                pairs = _nonconst_input_pairs(node)
+                detail.append([
+                    (_node_type(s), s.name, p) for s, p in pairs
+                ])
+            expected_names = [
+                (_node_type(n), n.name, p) for n, p in expected_inputs
+            ]
+            raise AssertionError(
+                f"{module_key}/{role} {sub_op}: no matching GE node with inputs "
+                f"{expected_names}; candidates={detail[:4]}"
+            )
+        _idx, node, pairs = candidates[0]
+        used.add(_idx)
+        stats["subops"] += 1
+        stats["edges"] += len(pairs)
+
+        if sub_op == "Permute":
+            expected_order = _normalize_attr_list(
+                (sub.get("attrs") or {}).get("order")
+            )
+            actual_order = _normalize_attr_list(_node_attr(node, "order"))
+            check(role in semantic_permutes,
+                  f"{module_key}/{role}: unexpected Permute role")
+            check(expected_order == semantic_permutes[role],
+                  f"{module_key}/{role}: descriptor order {expected_order} != "
+                  f"semantic {semantic_permutes[role]}")
+            check(actual_order == expected_order,
+                  f"{module_key}/{role}: GE Permute order {actual_order} != "
+                  f"descriptor {expected_order}")
+            stats["permutes"] += 1
+        elif sub_op == "SoftmaxV2":
+            rank = len(op.get("shape", []))
+            expected_axes = _normalize_softmax_axes(
+                (sub.get("attrs") or {}).get("axes", [-1]), rank
+            )
+            actual_raw = None
+            for key in ("axes", "axis"):
+                value = _node_attr(node, key)
+                if value is not None:
+                    actual_raw = value
+                    break
+            actual_axes = _normalize_softmax_axes(actual_raw, rank)
+            check(expected_axes == -1 and actual_axes == -1,
+                  f"{module_key}/{role}: Softmax axes descriptor="
+                  f"{expected_axes} actual={actual_axes}")
+            stats["softmax"] += 1
+        elif sub_op in ("MatMulV2", "BatchMatMulV2"):
+            attrs = sub.get("attrs") or {}
+            for flag in TRANSPOSE_FLAG_KEYS:
+                check(not attrs.get(flag, False),
+                      f"{module_key}/{role}: descriptor {sub_op} has {flag}")
+                actual_flag = _node_attr(node, flag)
+                check(_attr_is_false(actual_flag),
+                      f"{module_key}/{role}: GE {sub_op} has {flag}={actual_flag!r}")
+            stats["matmul"] += 1
+        elif sub_op == "Reshape":
+            if node.has_attr("shape"):
+                expected_shape = [int(x) for x in
+                                  (sub.get("attrs") or {}).get("shape", [])]
+                actual_shape = _normalize_attr_list(node.get_attr("shape"))
+                check(actual_shape == expected_shape,
+                      f"{module_key}/{role}: Reshape shape {actual_shape} != "
+                      f"{expected_shape}")
+                stats["reshape_attrs_readable"] += 1
+            else:
+                stats["reshape_attrs_unreadable"] += 1
+
+        outputs = sub.get("outputs", [])
+        check(len(outputs) == 1,
+              f"{module_key}/{role}: expected one subop output, got {outputs!r}")
+        check(node.get_outputs_size() >= 1,
+              f"{module_key}/{role}: GE node {node.name} has no output")
+        out_name = outputs[0]
+        check(out_name not in tensor_nodes,
+              f"{module_key}/{role}: duplicate tensor name {out_name}")
+        tensor_nodes[out_name] = (node, 0)
+        if sub is op["ge"][-1] and out_name == op["output"]:
+            desc_shape = list(node.get_output_desc(0).get_shape())
+            if desc_shape:
+                check(desc_shape == [int(x) for x in op["shape"]],
+                      f"{module_key}/{role}: output shape {desc_shape} != "
+                      f"{op['shape']}")
+                stats["output_shapes"] += 1
+
+    check(len(used) == len(actual_nodes),
+          f"{module_key}: {len(actual_nodes) - len(used)} GE nodes unmatched")
+    for op in batch["ops"]:
+        check(op["output"] in tensor_nodes,
+              f"{module_key}/{op['role']}: op output {op['output']} not mapped")
+
+    # Mask graph inputs must actually be consumed by a compute/view node.
+    for spec in desc_inputs:
+        if (spec["role"] in ("mask", "mask_bias") or
+                spec["name"] in ("mask_c", "mask_ch", "mask_bias")):
+            mask_node, _port = tensor_nodes[spec["name"]]
+            consumers = [
+                n for n in actual_nodes
+                for src, _p in _nonconst_input_pairs(n)
+                if _node_type(src) == _node_type(mask_node) and
+                src.name == mask_node.name
+            ]
+            check(consumers,
+                  f"{module_key}: mask input {spec['name']} is not consumed")
+            stats["mask_consumed"] += 1
+
+    net_nodes = [n for n in graph.get_all_nodes() if _node_type(n) == "NetOutput"]
+    check(len(net_nodes) == 1, f"{module_key}: expected 1 NetOutput, got {len(net_nodes)}")
+    net = net_nodes[0]
+    net_inputs = _nonconst_input_pairs(net)
+    desc_outputs = batch["graph_outputs"]
+    check([spec["name"] for spec in desc_outputs] == output_names,
+          f"{module_key}: output names {output_names} != descriptor")
+    check(len(net_inputs) == len(desc_outputs),
+          f"{module_key}: NetOutput arity {len(net_inputs)} != {len(desc_outputs)}")
+    for (src, port), spec in zip(net_inputs, desc_outputs):
+        mapped_node, mapped_port = tensor_nodes[spec["name"]]
+        check(_node_type(src) == _node_type(mapped_node) and
+              src.name == mapped_node.name and port == mapped_port,
+              f"{module_key}: NetOutput consumes {_node_type(src)}:{src.name}:{port} "
+              f"expected {_node_type(mapped_node)}:{mapped_node.name}:{mapped_port} "
+              f"({spec['name']})")
+        stats["net_outputs"] += 1
 
 
 def _imported_modules(path):
@@ -162,6 +478,12 @@ def test_g1_g2(planner, tmpdir, adapter):
 
     legacy_g1_checked = legacy_error is None
     g2_evidence = {}
+    graph_stats = {
+        "subops": 0, "edges": 0, "permutes": 0, "softmax": 0,
+        "matmul": 0, "mask_consumed": 0, "net_outputs": 0,
+        "output_shapes": 0, "reshape_attrs_readable": 0,
+        "reshape_attrs_unreadable": 0,
+    }
     for key, template, params in MODULES:
         for batch_size, n_len in BN_CASES:
             _plan, _desc, batch = _generate_bn_plan(
@@ -187,8 +509,12 @@ def test_g1_g2(planner, tmpdir, adapter):
             check(output_names == desc_outputs,
                   f"{key} B={batch_size}: graph output names mismatch")
             g2_evidence[key] = (len(input_names), list(output_names))
+            audit_lowered_graph_edges(
+                key, batch, graph, input_names, output_names, graph_stats
+            )
 
-            if legacy_error is None:
+            is_g1_legacy_case = (batch_size, n_len) in G1_LEGACY_BN
+            if legacy_error is None and is_g1_legacy_case:
                 if key == "pair":
                     legacy_graph = legacy["pair"].build_graph(
                         0, batch_size, n_len, 16, 32
@@ -225,17 +551,33 @@ def test_g1_g2(planner, tmpdir, adapter):
                     f"non_view_match=1 non_view={dict(sorted(lowered_non_view.items()))} "
                     f"views_lowered={view_lower} views_legacy={view_legacy}"
                 )
-            else:
+            elif legacy_error is not None and is_g1_legacy_case:
                 lowered_non_view = non_view_counts(counts)
                 expected = collections.Counter(FALLBACK_NON_VIEW[key])
                 check(lowered_non_view == expected,
                       f"{key}: fallback non-view mismatch {dict(lowered_non_view)}")
                 print(f"G1_SELF_CONSISTENCY {key} B={batch_size} N={n_len} ok=1")
+            else:
+                print(
+                    f"G1_EXTRA {key} B={batch_size} N={n_len} "
+                    "edge_attr_audit=1 legacy_multiset_compare=skipped_out_of_required_bn"
+                )
 
     attn_inputs, attn_outputs = g2_evidence["attention"]
     print(
         f"PASS G2 graph_io: attention_inputs={attn_inputs} "
         f"attention_outputs={attn_outputs} all_modules_inputs_outputs=1"
+    )
+    print(
+        "PASS graph_detail: "
+        f"descriptors={len(MODULES) * len(BN_CASES)} "
+        f"subops={graph_stats['subops']} edges={graph_stats['edges']} "
+        f"permutes={graph_stats['permutes']} softmax={graph_stats['softmax']} "
+        f"matmul={graph_stats['matmul']} masks={graph_stats['mask_consumed']} "
+        f"net_outputs={graph_stats['net_outputs']} "
+        f"output_shapes={graph_stats['output_shapes']} "
+        f"reshape_attr_readable={graph_stats['reshape_attrs_readable']} "
+        f"reshape_attr_unreadable={graph_stats['reshape_attrs_unreadable']}"
     )
     return legacy_g1_checked
 
@@ -431,6 +773,10 @@ def test_adapter_modes(planner, tmpdir, adapter):
         (["--module", "attention", "--lengths", "59", "--auto",
           "--artifact-cache-dir", os.path.join(tmpdir, "cache"),
           "--build-only", "--planner", planner], "not supported yet"),
+        (["--module", "attention", "--plan-json", "", "--build-only",
+          "--planner", planner], "--plan-json requires a non-empty path"),
+        (["--module", "attention", "--plan-json", "   ", "--build-only",
+          "--planner", planner], "--plan-json requires a non-empty path"),
         (["--module", "attention", "--lengths", "59", "--auto",
           "--warmup", "-1", "--build-only", "--planner", planner],
          "--warmup"),
@@ -471,9 +817,75 @@ def test_adapter_modes(planner, tmpdir, adapter):
           "device" in stderr.lower(),
           f"no-device normal run missing clear reason: {stderr[-300:]}")
     print(
-        "PASS adapter_modes: auto=1 manual=2 plan_json=1 argparse_errors=7 "
+        "PASS adapter_modes: auto=1 manual=2 plan_json=1 argparse_errors=9 "
         "default_planner_exit2=1 no_device_exit1_no_fake=1"
     )
+
+
+def test_legacy_cli_args(tmpdir):
+    import concurrent.futures
+
+    scripts = {
+        "pair": SCRIPTS / "ge_openfold_adapter.py",
+        "attention": SCRIPTS / "ge_openfold_attention_adapter.py",
+        "evo": SCRIPTS / "ge_openfold_evoformer_small_adapter.py",
+    }
+    missing_fixture = os.path.join(tmpdir, "legacy_missing_fixture.bin")
+    jobs = []
+    for name, script in scripts.items():
+        jobs.append((
+            f"help_{name}", [str(script), "--help"], 0, None, None,
+        ))
+        for flag, value in (("--warmup", "-1"), ("--iters", "0"),
+                            ("--iters", "-1")):
+            jobs.append((
+                f"{name}_{flag}_{value}",
+                [str(script), "--fixture", missing_fixture, flag, value],
+                2, flag, None,
+            ))
+        jobs.append((
+            f"{name}_warmup0_allowed",
+            [str(script), "--fixture", missing_fixture, "--warmup", "0",
+             "--iters", "2"],
+            1, None, None,
+        ))
+
+    def run_job(job):
+        name, cmd, expected_rc, fragment, _unused = job
+        proc = subprocess.run(
+            [sys.executable] + cmd,
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        return name, expected_rc, fragment, proc.returncode, proc.stdout, proc.stderr, cmd[0]
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=15) as pool:
+        results = list(pool.map(run_job, jobs))
+    for name, expected_rc, fragment, rc, stdout, stderr, _script in results:
+        if name.startswith("help_"):
+            check(rc == 0, f"{name}: --help rc={rc} stderr={stderr[-300:]}")
+            for flag in ("--manual-strategy", "--warmup", "--iters", "--out-json"):
+                check(flag in stdout, f"{name}: --help missing {flag}")
+            check("--auto" not in stdout and "--planner" not in stdout,
+                  f"{name}: legacy --help still exposes --auto/--planner")
+            check("{individual,grouped_by_length,padded_batch}" in stdout,
+                  f"{name}: --help manual-strategy choices mismatch")
+        elif fragment is not None:
+            check(rc == expected_rc,
+                  f"{name}: expected rc={expected_rc}, got {rc}, stderr={stderr[-300:]}")
+            check(fragment in stderr,
+                  f"{name}: stderr missing {fragment!r}: {stderr[-300:]}")
+        else:
+            # --warmup 0 is accepted; with a missing fixture it fails later (rc=1)
+            # rather than at argparse validation (rc=2).
+            check(rc == 1,
+                  f"{name}: expected rc=1 after argparse accepts warmup 0, "
+                  f"got {rc}, stderr={stderr[-300:]}")
+            check("error: argument" not in stderr,
+                  f"{name}: argparse rejected warmup 0: {stderr[-300:]}")
+    print("PASS legacy_cli_args: help=3 negatives=9 warmup_zero_accepted=3")
 
 
 def main(argv=None):
@@ -506,10 +918,13 @@ def main(argv=None):
         legacy_checked = test_g1_g2(planner, tmpdir, adapter)
         test_g3_independence()
         test_adapter_modes(planner, tmpdir, adapter)
+        test_legacy_cli_args(tmpdir)
         print(
-            "PASS openfold ge build: modules=4 bn_pairs=3 lowered_graphs=12 "
+            f"PASS openfold ge build: modules=4 bn_pairs={len(BN_CASES)} "
+            f"lowered_graphs={len(MODULES) * len(BN_CASES)} "
             f"legacy_g1_checked={int(legacy_checked)} g2_inputs_outputs=1 "
-            "g3_no_session=1 adapter_modes=1 independence=1"
+            "graph_detail=1 g3_no_session=1 adapter_modes=1 "
+            "legacy_cli_args=1 independence=1"
         )
         return 0
     finally:

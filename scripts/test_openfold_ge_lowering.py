@@ -454,6 +454,121 @@ def test_p5_topology_and_masks(lowered):
           "attention_mask_bias=1")
 
 
+MODULE_KEYS = {
+    "PairTransition": "pair",
+    "TriangleMultiplicativeUpdate": "triangle",
+    "OpenFoldTriangleAttention": "attention",
+    "EvoformerSmallStack": "evoformer_small",
+}
+EXPECTED_PERMUTE_ORDERS = {
+    "pair": {},
+    "triangle": {
+        "perm_a": [0, 3, 1, 2],
+        "perm_b": [0, 3, 2, 1],
+        "perm_p": [0, 2, 3, 1],
+    },
+    "attention": {
+        "q_t": [0, 1, 3, 2, 4],
+        "k_t": [0, 1, 3, 2, 4],
+        "v_t": [0, 1, 3, 2, 4],
+        "out_t": [0, 1, 3, 2, 4],
+        "k_tt": [0, 1, 2, 4, 3],
+        "tri_bias": [0, 3, 1, 2],
+    },
+    "evoformer_small": {
+        "k_t": [0, 2, 1],
+    },
+}
+TRANSPOSE_FLAG_KEYS = (
+    "transpose_x", "transpose_y", "transpose_a", "transpose_b",
+    "adj_x", "adj_y",
+)
+
+
+def _normalize_axes(axes, rank):
+    if axes is None:
+        return -1
+    if isinstance(axes, int):
+        axes = [axes]
+    if not isinstance(axes, (list, tuple)):
+        raise AssertionError(f"invalid Softmax axes {axes!r}")
+    if len(axes) == 0:
+        return -1
+    if len(axes) != 1 or not isinstance(axes[0], int):
+        raise AssertionError(f"invalid Softmax axes {axes!r}")
+    if axes[0] == -1:
+        return -1
+    if rank > 0 and axes[0] == rank - 1:
+        return -1
+    raise AssertionError(
+        f"Softmax axes {axes!r} is not the last axis (rank={rank})"
+    )
+
+
+def test_p5_attrs(lowered):
+    permute_count = 0
+    softmax_count = 0
+    matmul_count = 0
+    mask_input_count = 0
+    mask_mul_count = 0
+    softmax_roles = {"attention": 0, "evoformer_small": 0}
+    for (module, strategy), desc in sorted(lowered.items()):
+        key = MODULE_KEYS[module]
+        expected_permutes = EXPECTED_PERMUTE_ORDERS[key]
+        for batch in desc["batches"]:
+            for gi in batch["graph_inputs"]:
+                if gi["role"] in ("mask", "mask_bias"):
+                    mask_input_count += 1
+            for op in batch["ops"]:
+                role = op["role"]
+                out_rank = len(op.get("shape", []))
+                for sub in op["ge"]:
+                    sub_op = sub["op"]
+                    attrs = sub.get("attrs", {})
+                    if sub_op == "Permute":
+                        permute_count += 1
+                        order = attrs.get("order")
+                        check(isinstance(order, list) and len(order) > 0 and
+                              all(isinstance(x, int) for x in order),
+                              f"{module}/{strategy}/{role}: invalid Permute order {order!r}")
+                        check(sorted(order) == list(range(len(order))),
+                              f"{module}/{strategy}/{role}: order not permutation {order}")
+                        check(role in expected_permutes,
+                              f"{module}/{strategy}: unexpected Permute role {role!r}")
+                        check(order == expected_permutes[role],
+                              f"{module}/{strategy}/{role}: order {order} != "
+                              f"{expected_permutes[role]}")
+                    elif sub_op == "SoftmaxV2":
+                        softmax_count += 1
+                        axes = attrs.get("axes", [-1])
+                        check(_normalize_axes(axes, out_rank) == -1,
+                              f"{module}/{strategy}/{role}: invalid Softmax axes {axes!r}")
+                        if key in softmax_roles:
+                            softmax_roles[key] += 1
+                    elif sub_op in ("MatMulV2", "BatchMatMulV2"):
+                        matmul_count += 1
+                        for flag in TRANSPOSE_FLAG_KEYS:
+                            check(not attrs.get(flag, False),
+                                  f"{module}/{strategy}/{role}: unexpected {flag} in "
+                                  f"{sub_op} attrs {attrs}")
+                    elif sub_op == "Mul":
+                        if any(name in ("mask_c", "mask_ch", "mask_bias")
+                               for name in sub.get("inputs", [])):
+                            mask_mul_count += 1
+    # 12 fixture plans: triangle 3*(6+3+1)=30, attention 6*10=60,
+    # evoformer 1*10=10, pair 0 -> 100 Permute sub-ops total.
+    check(permute_count == 100, f"unexpected Permute count {permute_count}")
+    for key in ("attention", "evoformer_small"):
+        # 3 strategies have 6 + 3 + 1 = 10 batches; one softmax per batch.
+        check(softmax_roles[key] == 10,
+              f"{key}: softmax roles {softmax_roles[key]} != 10")
+    check(mask_input_count > 0, "mask graph inputs missing")
+    check(mask_mul_count > 0, "mask multiplicative Mul missing")
+    print(f"PASS P5 attrs: permute={permute_count} softmax={softmax_count} "
+          f"matmul_bmm={matmul_count} mask_inputs={mask_input_count} "
+          f"mask_muls={mask_mul_count} semantic_table=1")
+
+
 def test_p6_strategy_matrix(planner, tmpdir, plans):
     # Fixture-length vectors across all four modules (plans generated in P1).
     for module in MODULES:
@@ -568,6 +683,16 @@ def test_negative_gates(planner, tmpdir, plans):
     except lowering.LoweringShapeError as exc:
         check("undefined ge input value" in str(exc), str(exc))
 
+    duplicate_output_desc = copy.deepcopy(desc)
+    duplicate_output_desc["batches"][0]["graph_outputs"].append(
+        copy.deepcopy(duplicate_output_desc["batches"][0]["graph_outputs"][0])
+    )
+    try:
+        lowering.validate_lowered_descriptor(duplicate_output_desc)
+        raise AssertionError("expected LoweringShapeError for duplicate graph output")
+    except lowering.LoweringShapeError as exc:
+        check("duplicate graph output" in str(exc), str(exc))
+
     # Forward dependency (valid JSON/fingerprint, non-topological layer order)
     # must fail lowering rather than emit a descriptor referencing an undefined value.
     forward = copy.deepcopy(plans[("PairTransition", "individual")][2])
@@ -639,8 +764,8 @@ def test_negative_gates(planner, tmpdir, plans):
     except lowering.LoweringGroupError as exc:
         check("strategy/structure mismatch" in str(exc), str(exc))
 
-    print("PASS negatives: undefined_ge_input=2 group_ambiguity=1 "
-          "strategy_mismatch=2")
+    print("PASS negatives: undefined_ge_input=2 duplicate_graph_output=1 "
+          "group_ambiguity=1 strategy_mismatch=2")
 
 
 def _write_fake_planner(path, body):
@@ -743,6 +868,7 @@ def main(argv=None):
         lowered = test_p3_lower(plans)
         test_p4_shapes(lowered)
         test_p5_topology_and_masks(lowered)
+        test_p5_attrs(lowered)
         test_p6_strategy_matrix(planner, tmpdir, plans)
         test_negative_gates(planner, tmpdir, plans)
         test_p7_fake_planners(tmpdir)
@@ -750,7 +876,7 @@ def main(argv=None):
         print(
             "PASS openfold ge lowering: modules=4 strategies=3 plans=12 "
             "p1_p8_ok=1 plan_batches=1 lower_descriptors=1 shapes=1 "
-            "topology=1 masks=1 batch_matrix=1 negatives=1 fake_planner=1 "
+            "topology=1 masks=1 attrs=1 batch_matrix=1 negatives=1 fake_planner=1 "
             "independence=1"
         )
         return 0
