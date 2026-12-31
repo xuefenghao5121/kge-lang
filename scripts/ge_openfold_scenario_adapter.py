@@ -12,11 +12,15 @@ import contextlib
 import io
 import json
 import os
+import pickle
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+import types
+
+import numpy as np
 
 SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(SCRIPTS_DIR)
@@ -54,6 +58,18 @@ def _nonneg_int(value):
     if parsed < 0:
         raise argparse.ArgumentTypeError(f"expected a non-negative integer, got {value!r}")
     return parsed
+
+
+def _out_npz_dir(value):
+    if value == "":
+        return ""
+    lowered = str(value).lower()
+    if lowered.endswith(".npz"):
+        raise argparse.ArgumentTypeError(
+            "--out-npz is an output DIRECTORY for per-instance .npz files "
+            "(it must not end with .npz)"
+        )
+    return str(value)
 
 
 def _parse_lengths(text):
@@ -105,6 +121,7 @@ def build_lowered_graph(batch_descriptor):
     Returns (graph, input_names, output_names, node_summary). Does not create a
     Session or touch any device runtime.
     """
+    lowering.validate_lowered_batch(batch_descriptor)
     GraphBuilder, es_nn, es_math, DataType = _load_ge_api()
     batch_id = batch_descriptor.get("batch_id", 0)
     builder = GraphBuilder(f"of_scenario_b{batch_id}")
@@ -374,13 +391,424 @@ def _planner_block(summary, l2, plan):
     }
 
 
-def _run_device_lowered(descriptors, args, plan):
-    """Reserved device execution entry point; never fabricates results.
+PARAM_MAP = {
+    "pair": {
+        "g:ln": "ln_g",
+        "beta:ln": "ln_b",
+        "W:lin1": "W_l1",
+        "b:lin1": "B_l1",
+        "W:lin2": "W_l2",
+        "b:lin2": "B_l2",
+    },
+    "triangle": {
+        "g:ln_in": "ln_in_g",
+        "beta:ln_in": "ln_in_b",
+        "W:linear_a_g": "W_a_g_w",
+        "b:linear_a_g": "B_a_g_w",
+        "W:linear_a_p": "W_a_p_w",
+        "b:linear_a_p": "B_a_p_w",
+        "W:linear_b_g": "W_b_g_w",
+        "b:linear_b_g": "B_b_g_w",
+        "W:linear_b_p": "W_b_p_w",
+        "b:linear_b_p": "B_b_p_w",
+        "g:ln_out": "ln_out_g",
+        "beta:ln_out": "ln_out_b",
+        "W:linear_z": "W_lz",
+        "b:linear_z": "B_lz",
+        "W:linear_g": "W_lg",
+        "b:linear_g": "B_lg",
+    },
+    "attention": {
+        "g:ln": "ln_g",
+        "beta:ln": "ln_b",
+        "W:tri": "tri_w",
+        "W:q": "q_w",
+        "W:k": "k_w",
+        "W:v": "v_w",
+        "W:g": "g_w",
+        "b:g": "g_b",
+        "W:out": "o_w",
+        "b:out": "o_b",
+    },
+    "evoformer_small": {
+        "g:ln0": "ln0_g",
+        "beta:ln0": "ln0_b",
+        "g:ln1": "ln1_g",
+        "beta:ln1": "ln1_b",
+        "W:q": "q_w",
+        "W:k": "k_w",
+        "W:v": "v_w",
+        "W:attn_out": "o_w",
+        "b:attn_out": "o_b",
+        "W:fc1": "fc1_w",
+        "b:fc1": "fc1_b",
+        "W:fc2": "fc2_w",
+        "b:fc2": "fc2_b",
+    },
+}
 
-    T3 host scope validates graph construction only. Actual NPU/GE Session
-    execution (weights, H2D/D2H, validation, timing) remains part of the
-    device validation checklist and requires a real NPU device.
-    """
+
+def stub():
+    if "attn_core_inplace_cuda" not in sys.modules:
+        m = types.ModuleType("attn_core_inplace_cuda")
+        m.forward = 1
+        m.backward = 2
+        sys.modules["attn_core_inplace_cuda"] = m
+
+
+def fixture_base(fx, n_res, c_z):
+    pos = np.asarray(fx["template_all_atom_positions"], dtype=np.float32)
+    mask = np.asarray(fx["template_all_atom_mask"], dtype=np.float32)
+    den = np.maximum(mask.sum(axis=2, keepdims=True), 1.0)
+    emb = ((pos * mask[..., None]).sum(axis=2) / den).transpose(1, 0, 2).reshape(
+        n_res, -1
+    )
+    if emb.shape[1] < 8:
+        emb = np.pad(emb, ((0, 0), (0, 8 - emb.shape[1])))
+    return np.concatenate(
+        [
+            np.broadcast_to(emb[:, :8][:, None, :], (n_res, n_res, 8)),
+            np.broadcast_to(emb[:, -8:][None, :, :], (n_res, n_res, 8)),
+        ],
+        axis=-1,
+    )[:, :, :c_z].astype(np.float32)
+
+
+def _f32(tensor):
+    return np.ascontiguousarray(
+        tensor.detach().float().cpu().numpy(), dtype=np.float32
+    )
+
+
+def _build_reference_bundle(module_key, args, fx, lengths, module_params):
+    """Build deterministic OpenFold CPU references and legacy-style weights."""
+    import torch
+
+    if args.openfold_source:
+        source = str(args.openfold_source)
+        if source not in sys.path:
+            sys.path.insert(0, source)
+    stub()
+    n_fx = int(fx["aatype"].shape[0])
+    c_z = int(module_params.get("c_z", args.c_z))
+    base = fixture_base(fx, n_fx, c_z)
+    zs = []
+    refs = []
+    if module_key == "pair":
+        torch.manual_seed(0)
+        from openfold.model.pair_transition import PairTransition
+        model = PairTransition(c_z=c_z, n=2).eval()
+        with torch.no_grad():
+            for p in model.parameters():
+                p.normal_(0, 0.02)
+        ch = int(model.linear_1.weight.shape[0])
+        plan_ch = int(module_params.get("c_hidden", ch))
+        if plan_ch != ch:
+            raise RuntimeError(
+                f"module_params.c_hidden {plan_ch} does not match "
+                f"PairTransition hidden {ch}"
+            )
+        with torch.no_grad():
+            for length in lengths:
+                z = torch.from_numpy(
+                    np.ascontiguousarray(base[:length, :length, :])
+                ).float().unsqueeze(0)
+                zs.append(
+                    np.ascontiguousarray(z[0].numpy(), dtype=np.float32)
+                )
+                refs.append(
+                    np.ascontiguousarray(
+                        model(z).detach().float().cpu()[0].numpy(),
+                        dtype=np.float32,
+                    )
+                )
+        params = {
+            "ln_g": model.layer_norm.weight.detach().cpu().numpy(),
+            "ln_b": model.layer_norm.bias.detach().cpu().numpy(),
+            "W_l1": model.linear_1.weight.detach().float().cpu().numpy().T,
+            "B_l1": model.linear_1.bias.detach().cpu().numpy(),
+            "W_l2": model.linear_2.weight.detach().float().cpu().numpy().T,
+            "B_l2": model.linear_2.bias.detach().cpu().numpy(),
+        }
+    elif module_key == "triangle":
+        ch = int(module_params.get("c_hidden", 8))
+        torch.manual_seed(0)
+        from openfold.model.triangular_multiplicative_update import (
+            TriangleMultiplicationOutgoing,
+        )
+        model = TriangleMultiplicationOutgoing(c_z=c_z, c_hidden=ch).eval()
+        with torch.no_grad():
+            for p in model.parameters():
+                p.normal_(0, 0.02)
+        model_ch = int(model.c_hidden)
+        weight_ch = int(model.linear_a_p.weight.shape[0])
+        if ch != model_ch or ch != weight_ch:
+            raise RuntimeError(
+                f"module_params.c_hidden {ch} does not match "
+                f"TriangleMultiplicationUpdate c_hidden {model_ch} / weight {weight_ch}"
+            )
+        with torch.no_grad():
+            for length in lengths:
+                z = torch.from_numpy(
+                    np.ascontiguousarray(base[:length, :length, :])
+                ).float().unsqueeze(0)
+                zs.append(
+                    np.ascontiguousarray(z[0].numpy(), dtype=np.float32)
+                )
+                refs.append(
+                    np.ascontiguousarray(
+                        model(z).detach().float().cpu()[0].numpy(),
+                        dtype=np.float32,
+                    )
+                )
+        params = {
+            "ln_in_g": _f32(model.layer_norm_in.weight),
+            "ln_in_b": _f32(model.layer_norm_in.bias),
+            "ln_out_g": _f32(model.layer_norm_out.weight),
+            "ln_out_b": _f32(model.layer_norm_out.bias),
+        }
+        for name, obj in (
+            ("a_g", model.linear_a_g),
+            ("a_p", model.linear_a_p),
+            ("b_g", model.linear_b_g),
+            ("b_p", model.linear_b_p),
+        ):
+            params["W_" + name + "_w"] = _f32(obj.weight).T
+            params["B_" + name + "_w"] = _f32(obj.bias)
+        for name, obj in (("lz", model.linear_z), ("lg", model.linear_g)):
+            params["W_" + name] = _f32(obj.weight).T
+            params["B_" + name] = _f32(obj.bias)
+    elif module_key == "attention":
+        from openfold.model.triangular_attention import TriangleAttention
+        heads = int(module_params.get("heads", args.heads))
+        head_dim = int(module_params.get("head_dim", args.head_dim))
+        torch.manual_seed(0)
+        model = TriangleAttention(
+            c_in=c_z, c_hidden=head_dim, no_heads=heads, starting=True
+        ).eval()
+        with torch.no_grad():
+            for p in model.parameters():
+                p.normal_(0, 0.02)
+        with torch.no_grad():
+            for length in lengths:
+                z = np.ascontiguousarray(base[:length, :length, :])
+                zs.append(z)
+                out = (
+                    model(
+                        torch.from_numpy(z).unsqueeze(0),
+                        torch.ones(1, length, length),
+                    )
+                    .float()
+                    .numpy()
+                    .reshape(length, length, c_z)
+                )
+                refs.append(np.ascontiguousarray(out, dtype=np.float32))
+        sd = model.state_dict()
+        params = {
+            "ln_g": _f32(sd["layer_norm.weight"]),
+            "ln_b": _f32(sd["layer_norm.bias"]),
+            "tri_w": _f32(sd["linear.weight"]).T,
+            "tri_z": np.zeros(heads, dtype=np.float32),
+            "q_w": _f32(sd["mha.linear_q.weight"]).T / np.sqrt(head_dim),
+            "k_w": _f32(sd["mha.linear_k.weight"]).T,
+            "v_w": _f32(sd["mha.linear_v.weight"]).T,
+            "v_z": np.zeros(heads * head_dim, dtype=np.float32),
+            "g_w": _f32(sd["mha.linear_g.weight"]).T,
+            "g_b": _f32(sd["mha.linear_g.bias"]),
+            "o_w": _f32(sd["mha.linear_o.weight"]).T,
+            "o_b": _f32(sd["mha.linear_o.bias"]),
+        }
+    elif module_key == "evoformer_small":
+        from openfold.model.primitives import LayerNorm, Linear
+
+        class SmallStack(torch.nn.Module):
+            def __init__(self, c, ch):
+                super().__init__()
+                self.ln0 = LayerNorm(c)
+                self.ln1 = LayerNorm(c)
+                self.q = Linear(c, c, bias=False)
+                self.k = Linear(c, c, bias=False)
+                self.v = Linear(c, c, bias=False)
+                self.o = Linear(c, c, bias=True)
+                self.fc1 = Linear(c, ch, bias=True)
+                self.fc2 = Linear(ch, c, bias=True)
+
+            def forward(self, z, mask=None):
+                batch, n_res, _, c = z.shape
+                x = self.ln0(z)
+                q = self.q(x).reshape(batch * n_res, n_res, c)
+                k = self.k(x).reshape(batch * n_res, n_res, c)
+                v = self.v(x).reshape(batch * n_res, n_res, c)
+                sc = torch.matmul(q / (c ** 0.5), k.transpose(-1, -2))
+                if mask is not None:
+                    sc = sc + (1e9 * (mask - 1.0)).reshape(
+                        batch * n_res, 1, n_res
+                    )
+                pr = torch.softmax(sc, dim=-1)
+                ctx = torch.matmul(pr, v).reshape(batch, n_res, n_res, c)
+                p1 = z + self.o(ctx)
+                return p1 + self.fc2(torch.relu(self.fc1(self.ln1(p1))))
+
+        ch = int(module_params.get("c_hidden", 8))
+        torch.manual_seed(0)
+        model = SmallStack(c_z, ch).eval()
+        with torch.no_grad():
+            for p in model.parameters():
+                p.normal_(0, 0.02)
+        with torch.no_grad():
+            for length in lengths:
+                z = np.ascontiguousarray(base[:length, :length, :])
+                zs.append(z)
+                out = (
+                    model(
+                        torch.from_numpy(z).unsqueeze(0),
+                        torch.ones(1, length, length),
+                    )
+                    .float()
+                    .numpy()
+                    .reshape(length, length, c_z)
+                )
+                refs.append(np.ascontiguousarray(out, dtype=np.float32))
+        sd = model.state_dict()
+
+        def transpose(name):
+            return _f32(sd[name]).T
+
+        params = {
+            "ln0_g": _f32(sd["ln0.weight"]),
+            "ln0_b": _f32(sd["ln0.bias"]),
+            "ln1_g": _f32(sd["ln1.weight"]),
+            "ln1_b": _f32(sd["ln1.bias"]),
+            "q_w": transpose("q.weight") / np.sqrt(c_z),
+            "k_w": transpose("k.weight"),
+            "v_w": transpose("v.weight"),
+            "qz": np.zeros(c_z, dtype=np.float32),
+            "o_w": transpose("o.weight"),
+            "o_b": _f32(sd["o.bias"]),
+            "fc1_w": transpose("fc1.weight"),
+            "fc1_b": _f32(sd["fc1.bias"]),
+            "fc2_w": transpose("fc2.weight"),
+            "fc2_b": _f32(sd["fc2.bias"]),
+        }
+    else:
+        raise RuntimeError(f"unsupported module_key {module_key!r}")
+    return refs, zs, params
+
+
+def _feed_for_batch(batch, params, zs, lengths, module_key):
+    """Build positional GE feeds strictly following descriptor graph_inputs."""
+    if module_key not in PARAM_MAP:
+        raise RuntimeError(f"unsupported module_key {module_key!r} for feed mapping")
+    b_dim = int(batch["B"])
+    n_dim = int(batch["N"])
+    instance_ids = [int(x) for x in batch["instance_ids"]]
+    batch_lengths = [int(x) for x in batch["lengths"]]
+    if len(instance_ids) != b_dim or len(batch_lengths) != b_dim:
+        raise RuntimeError(
+            f"batch dimensions B={b_dim} do not match instance_ids/lengths"
+        )
+    graph_inputs = batch.get("graph_inputs", [])
+    z_spec = next(
+        (spec for spec in graph_inputs if spec.get("name") == "z"), None
+    )
+    if z_spec is None:
+        raise RuntimeError("descriptor graph_inputs missing 'z'")
+    c_dim = int(z_spec["shape"][-1])
+    padded = bool(batch.get("padded"))
+    z_stack = []
+    if padded:
+        z_batch = np.zeros((b_dim, n_dim, n_dim, c_dim), dtype=np.float32)
+        mask = np.zeros((b_dim, n_dim, n_dim), dtype=np.float32)
+    else:
+        z_batch = None
+        mask = np.ones((b_dim, n_dim, n_dim), dtype=np.float32)
+    for j, instance_id in enumerate(instance_ids):
+        ref_idx = instance_id - 1
+        if ref_idx < 0 or ref_idx >= len(lengths):
+            raise RuntimeError(
+                f"instance_id {instance_id} out of range for {len(lengths)} lengths"
+            )
+        length = batch_lengths[j]
+        if int(lengths[ref_idx]) != length:
+            raise RuntimeError(
+                f"instance {instance_id}: length {lengths[ref_idx]} != "
+                f"batch length {length}"
+            )
+        if length > n_dim:
+            raise RuntimeError(
+                f"instance {instance_id}: length {length} > batch N {n_dim}"
+            )
+        z_arr = np.asarray(zs[ref_idx], dtype=np.float32)
+        if z_arr.shape != (length, length, c_dim):
+            raise RuntimeError(
+                f"instance {instance_id}: z shape {z_arr.shape} != "
+                f"{(length, length, c_dim)}"
+            )
+        if padded:
+            z_batch[j, :length, :length, :] = z_arr
+            mask[j, :length, :length] = 1.0
+        else:
+            if length != n_dim:
+                raise RuntimeError(
+                    f"non-padded member {j}: length {length} != N {n_dim}"
+                )
+            z_stack.append(z_arr)
+    if not padded:
+        z_batch = np.ascontiguousarray(np.stack(z_stack, axis=0), dtype=np.float32)
+    feeds = []
+    for spec in graph_inputs:
+        name = spec["name"]
+        shape = [int(x) for x in spec["shape"]]
+        if name == "z":
+            arr = z_batch
+        elif name in ("mask_c", "mask_ch"):
+            arr = np.broadcast_to(mask[..., None], tuple(shape))
+        elif name == "mask_bias":
+            if module_key == "attention":
+                arr = (1e9 * (mask - 1.0)).reshape(b_dim, n_dim, 1, 1, n_dim)
+            elif module_key == "evoformer_small":
+                arr = np.repeat(
+                    (1e9 * (mask - 1.0)).reshape(b_dim * n_dim, 1, n_dim),
+                    n_dim,
+                    axis=1,
+                )
+            else:
+                raise RuntimeError(
+                    f"mask_bias input is not expected for module {module_key!r}"
+                )
+        else:
+            mapping = PARAM_MAP[module_key]
+            if name not in mapping:
+                raise RuntimeError(
+                    f"unmapped GE graph input {name!r} for module {module_key!r}"
+                )
+            key = mapping[name]
+            if key not in params:
+                raise RuntimeError(
+                    f"missing reference parameter {key!r} for GE input {name!r}"
+                )
+            arr = params[key]
+        arr = np.ascontiguousarray(arr, dtype=np.float32)
+        if tuple(arr.shape) != tuple(shape):
+            raise RuntimeError(
+                f"GE input {name!r} feed shape {tuple(arr.shape)} != "
+                f"descriptor shape {tuple(shape)}"
+            )
+        feeds.append(arr)
+    return feeds
+
+
+def _median(values):
+    ordered = sorted(values)
+    count = len(ordered)
+    if count == 0:
+        raise RuntimeError("median of empty timing list")
+    if count % 2:
+        return ordered[count // 2]
+    return 0.5 * (ordered[count // 2 - 1] + ordered[count // 2])
+
+
+def _require_device_runtime():
     try:
         import torch
         import torch_npu  # noqa: F401
@@ -396,10 +824,160 @@ def _run_device_lowered(descriptors, args, plan):
             "GE device execution unavailable: torch.npu.device_count()==0 "
             "(no NPU device present; refusing to fabricate timing/max_err)"
         )
-    raise RuntimeError(
-        "GE device execution for the lowered adapter is reserved for the device "
-        "validation milestone (Session/weights/validation not run in host-only T3)"
-    )
+    return torch, acl
+
+
+def _run_device_lowered(
+    built_batches, args, module_key, module_params, lengths, strategy_key
+):
+    """Execute every lowered batch through a real GE Session and validate."""
+    torch, acl = _require_device_runtime()
+    import openfold_npz_artifacts as npz_artifacts
+    from ge.ge_global import GeApi
+    from ge.session import Session
+    from ge_host_tensor import host_tensor_fast
+
+    acl.init()
+    acl.rt.set_device(0)
+    GeApi.ge_initialize({"ge.exec.deviceId": "0"})
+    try:
+        with open(args.fixture, "rb") as fh:
+            fx = pickle.load(fh)
+        refs, zs, params = _build_reference_bundle(
+            module_key, args, fx, lengths, module_params
+        )
+        metrics = {}
+        artifact_entries = []
+        for built in built_batches:
+            batch = built["descriptor"]
+            batch_id = int(batch["batch_id"])
+            t0 = time.perf_counter()
+            sess = Session({"ge.exec.deviceId": "0"})
+            if sess.add_graph(0, built["graph"]) != 0:
+                raise RuntimeError(
+                    f"Session.add_graph failed for batch {batch_id}"
+                )
+            graph_build_ms = (time.perf_counter() - t0) * 1000.0
+            stream = torch.npu.Stream()
+            feeds = _feed_for_batch(batch, params, zs, lengths, module_key)
+            if len(feeds) != len(built["input_names"]):
+                raise RuntimeError(
+                    f"batch {batch_id}: feed count {len(feeds)} != graph inputs "
+                    f"{len(built['input_names'])}"
+                )
+            t0 = time.perf_counter()
+            dev = [host_tensor_fast(arr) for arr in feeds]
+            input_h2d_ms = (time.perf_counter() - t0) * 1000.0
+            t0 = time.perf_counter()
+            out = sess.run_graph_with_stream_async(
+                0, stream.npu_stream, dev
+            )
+            stream.synchronize()
+            cold_ms = (time.perf_counter() - t0) * 1000.0
+            for _ in range(args.warmup):
+                out = sess.run_graph_with_stream_async(
+                    0, stream.npu_stream, dev
+                )
+                stream.synchronize()
+            steady_times = []
+            for _ in range(args.iters):
+                t0 = time.perf_counter()
+                out = sess.run_graph_with_stream_async(
+                    0, stream.npu_stream, dev
+                )
+                stream.synchronize()
+                steady_times.append((time.perf_counter() - t0) * 1000.0)
+            steady_median_ms = _median(steady_times)
+            steady_min_ms = min(steady_times)
+
+            out_specs = batch.get("graph_outputs", [])
+            if len(out_specs) == 0:
+                raise RuntimeError(f"batch {batch_id}: graph_outputs is empty")
+            if len(out) < len(out_specs):
+                raise RuntimeError(
+                    f"batch {batch_id}: Session returned {len(out)} outputs, "
+                    f"expected {len(out_specs)}"
+                )
+            t0 = time.perf_counter()
+            output_arrays = []
+            for idx, spec in enumerate(out_specs):
+                ov = out[idx]
+                if hasattr(ov, "to_host"):
+                    try:
+                        ov = ov.to_host()
+                    except Exception:
+                        pass
+                arr = np.asarray(
+                    ov.data if hasattr(ov, "data") else ov, dtype=np.float32
+                )
+                out_shape = [int(x) for x in spec["shape"]]
+                output_arrays.append(
+                    np.ascontiguousarray(arr.reshape(out_shape), dtype=np.float32)
+                )
+            d2h_ms = (time.perf_counter() - t0) * 1000.0
+
+            t0 = time.perf_counter()
+            primary = output_arrays[0]
+            members = []
+            group_err = 0.0
+            for j, instance_id in enumerate(batch["instance_ids"]):
+                instance_id = int(instance_id)
+                ref_idx = instance_id - 1
+                length = int(batch["lengths"][j])
+                if int(lengths[ref_idx]) != length:
+                    raise RuntimeError(
+                        f"batch {batch_id}: instance {instance_id} length "
+                        f"{lengths[ref_idx]} != {length}"
+                    )
+                out_slice = primary[j, :length, :length, :]
+                ref = refs[ref_idx]
+                if tuple(out_slice.shape) != tuple(ref.shape):
+                    raise RuntimeError(
+                        f"batch {batch_id}: instance {instance_id} slice shape "
+                        f"{tuple(out_slice.shape)} != reference {tuple(ref.shape)}"
+                    )
+                err = float(np.abs(out_slice - ref).max())
+                err_ok = int(err <= 0.05)
+                group_err = max(group_err, err)
+                members.append(
+                    (j, instance_id, length, out_slice, ref, err, err_ok)
+                )
+            validation_ok = int(all(member[6] for member in members))
+            validation_ms = (time.perf_counter() - t0) * 1000.0
+            if args.out_npz:
+                for (j, instance_id, length, out_slice, ref, err, err_ok) in members:
+                    artifact_entries.append(npz_artifacts.save_instance_npz(
+                        args.out_npz,
+                        strategy_key,
+                        batch_id,
+                        batch_id,
+                        j,
+                        instance_id,
+                        length,
+                        out_slice,
+                        ref,
+                        validation_ok=err_ok,
+                        max_abs_err=err,
+                    ))
+            metrics[batch_id] = {
+                "graph_build_ms": graph_build_ms,
+                "input_h2d_ms": input_h2d_ms,
+                "cold_ms": cold_ms,
+                "steady_median_ms": steady_median_ms,
+                "steady_min_ms": steady_min_ms,
+                "d2h_ms": d2h_ms,
+                "validation_ms": validation_ms,
+                "max_abs_err": group_err,
+                "validation_ok": validation_ok,
+            }
+        if args.out_npz:
+            npz_artifacts.write_index(args.out_npz, artifact_entries)
+        return metrics
+    finally:
+        try:
+            GeApi.ge_finalize()
+        except Exception:
+            pass
 
 
 def _build_parser():
@@ -431,6 +1009,15 @@ def _build_parser():
     parser.add_argument("--iters", type=_positive_int, default=5)
     parser.add_argument("--artifact-cache-dir", default="")
     parser.add_argument("--out-json", default="")
+    parser.add_argument(
+        "--out-npz",
+        type=_out_npz_dir,
+        default="",
+        help=(
+            "Output DIRECTORY for per-instance .npz artifacts and index.json "
+            "(must not end with .npz); --build-only does not write artifacts"
+        ),
+    )
     parser.add_argument(
         "--build-only",
         action="store_true",
@@ -501,6 +1088,18 @@ def main(argv=None):
             raise RuntimeError("plan_batches/lowering batch count mismatch")
         lowering_ms = descriptor["lowering_ms"]
         residues = [int(req["residue_length"]) for req in plan["requests"]]
+        plan_lengths = [None] * len(plan["requests"])
+        for req in plan["requests"]:
+            instance_id = int(req["instance_id"])
+            if instance_id < 1 or instance_id > len(plan_lengths):
+                raise RuntimeError(
+                    f"plan request instance_id {instance_id} out of range"
+                )
+            plan_lengths[instance_id - 1] = int(req["residue_length"])
+        if any(length is None for length in plan_lengths):
+            raise RuntimeError(
+                "plan requests do not cover consecutive instance ids"
+            )
         mode = (
             "auto" if args.auto
             else ("manual_strategy" if args.manual_strategy is not None else "plan_json")
@@ -550,14 +1149,17 @@ def main(argv=None):
                 "ge_nodes": count_compute_nodes(node_summary),
             })
 
-        if not args.build_only:
-            _run_device_lowered(descriptor["batches"], args, plan)
-
         strategy_key = descriptor["strategy_inferred"]
+        device_metrics = {}
+        if not args.build_only:
+            device_metrics = _run_device_lowered(
+                built_batches, args, module_key, module_params, plan_lengths,
+                strategy_key,
+            )
         group_details = []
         for built in built_batches:
             batch = built["descriptor"]
-            group_details.append({
+            detail = {
                 "batch_id": batch["batch_id"],
                 "N": batch["N"],
                 "B": batch["B"],
@@ -580,9 +1182,67 @@ def main(argv=None):
                 "graph_input_names": built["input_names"],
                 "graph_output_names": built["output_names"],
                 "node_types": built["node_summary"],
-            })
-        results = {
-            strategy_key: {
+            }
+            metrics = device_metrics.get(int(batch["batch_id"]))
+            if metrics is not None:
+                detail.update({
+                    "graph_build_ms": round(metrics["graph_build_ms"], 4),
+                    "input_h2d_ms": round(metrics["input_h2d_ms"], 4),
+                    "cold_ms": round(metrics["cold_ms"], 4),
+                    "steady_median_ms": round(metrics["steady_median_ms"], 4),
+                    "steady_min_ms": round(metrics["steady_min_ms"], 4),
+                    "d2h_ms": round(metrics["d2h_ms"], 4),
+                    "validation_ms": round(metrics["validation_ms"], 4),
+                    "max_abs_err": metrics["max_abs_err"],
+                    "validation_ok": int(metrics["validation_ok"]),
+                })
+            group_details.append(detail)
+        if device_metrics:
+            ordered_metrics = [
+                device_metrics[int(built["descriptor"]["batch_id"])]
+                for built in built_batches
+            ]
+            steady_sum = sum(
+                metric["steady_median_ms"] for metric in ordered_metrics
+            )
+            result_entry = {
+                "groups": len(built_batches),
+                "e2e_ms_sum": round(steady_sum, 4),
+                "steady_median_ms_sum": round(steady_sum, 4),
+                "steady_min_ms_sum": round(
+                    sum(metric["steady_min_ms"] for metric in ordered_metrics), 4
+                ),
+                "cold_ms_sum": round(
+                    sum(metric["cold_ms"] for metric in ordered_metrics), 4
+                ),
+                "graph_build_ms_sum": round(
+                    sum(metric["graph_build_ms"] for metric in ordered_metrics), 4
+                ),
+                "max_abs_err": max(
+                    metric["max_abs_err"] for metric in ordered_metrics
+                ),
+                "validation_ok": int(all(
+                    metric["validation_ok"] for metric in ordered_metrics
+                )),
+                "host_submit_ms_median_sum": None,
+                "sync_wait_ms_median_sum": None,
+                "lowering_ms_sum": round(lowering_ms, 6),
+                "graph_construct_ms_sum": round(
+                    sum(b["graph_construct_ms"] for b in built_batches), 4
+                ),
+                "input_h2d_ms_sum": round(
+                    sum(metric["input_h2d_ms"] for metric in ordered_metrics), 4
+                ),
+                "d2h_ms_sum": round(
+                    sum(metric["d2h_ms"] for metric in ordered_metrics), 4
+                ),
+                "validation_ms_sum": round(
+                    sum(metric["validation_ms"] for metric in ordered_metrics), 4
+                ),
+                "group_details": group_details,
+            }
+        else:
+            result_entry = {
                 "groups": len(built_batches),
                 "e2e_ms_sum": None,
                 "steady_median_ms_sum": None,
@@ -602,7 +1262,17 @@ def main(argv=None):
                 "validation_ms_sum": None,
                 "group_details": group_details,
             }
-        }
+        results = {strategy_key: result_entry}
+        validation_ok = int(all(
+            entry["validation_ok"] for entry in results.values()
+        ))
+        plan_plus_steady_ms = None
+        if device_metrics:
+            plan_plus_steady_ms = round(
+                plan_block["plan_ms"]
+                + results[strategy_key]["steady_median_ms_sum"],
+                4,
+            )
         result = {
             "backend": "ge",
             "path": "kge_ge_lowered",
@@ -623,13 +1293,15 @@ def main(argv=None):
             "plan": plan_block,
             "lowering": lowering_block,
             "results": results,
-            "plan_plus_steady_ms": None,
-            "validation_ok": 0,
+            "plan_plus_steady_ms": plan_plus_steady_ms,
+            "validation_ok": validation_ok,
             "timing_scope": TIMING_SCOPE,
             "build_only": int(bool(args.build_only)),
         }
         _print_json_result(result, args.out_json)
-        return 0
+        if args.build_only:
+            return 0
+        return 0 if validation_ok else 1
     except Exception as exc:  # noqa: BLE001
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
