@@ -1696,50 +1696,236 @@ def lower_openfold_scenario(plan):
     return descriptor
 
 
+def validate_lowered_batch(batch):
+    """Fail-closed topology/shape check over one lowered GE batch descriptor.
+
+    Reused by validate_lowered_descriptor and by graph construction entry
+    points so a batch descriptor cannot bypass validation by skipping the
+    descriptor-level wrapper.
+    """
+    if not isinstance(batch, dict):
+        raise LoweringShapeError("lowered batch descriptor must be a dict")
+    batch_id = batch.get("batch_id")
+    graph_inputs = batch.get("graph_inputs", [])
+    if not isinstance(graph_inputs, list):
+        raise LoweringShapeError(f"batch {batch_id}: graph_inputs must be a list")
+    input_shapes = {}
+    graph_input_names = []
+    for gi in graph_inputs:
+        if (not isinstance(gi, dict) or not isinstance(gi.get("name"), str)
+                or not gi["name"]):
+            raise LoweringShapeError(
+                f"batch {batch_id}: graph input missing name"
+            )
+        name = gi["name"]
+        graph_input_names.append(name)
+        shape = gi.get("shape")
+        if (not isinstance(shape, list) or len(shape) == 0
+                or any(not _is_int(dim) or dim <= 0 for dim in shape)):
+            raise LoweringShapeError(
+                f"batch {batch_id}: graph input {name!r} has invalid shape {shape!r}"
+            )
+        input_shapes[name] = [int(dim) for dim in shape]
+    if len(graph_input_names) != len(set(graph_input_names)):
+        raise LoweringShapeError(
+            f"batch {batch_id}: duplicate graph input names"
+        )
+    graph_outputs = batch.get("graph_outputs", [])
+    if not isinstance(graph_outputs, list):
+        raise LoweringShapeError(f"batch {batch_id}: graph_outputs must be a list")
+    graph_output_names = []
+    for go in graph_outputs:
+        if not isinstance(go, dict) or not isinstance(go.get("name"), str) or not go["name"]:
+            raise LoweringShapeError(
+                f"batch {batch_id}: graph output missing name"
+            )
+        graph_output_names.append(go["name"])
+    if len(graph_output_names) != len(set(graph_output_names)):
+        raise LoweringShapeError(
+            f"batch {batch_id}: duplicate graph output names"
+        )
+    defined = set(graph_input_names)
+    shape_by_name = dict(input_shapes)
+
+    def require_shape(value, tag):
+        if (not isinstance(value, list) or len(value) == 0
+                or any(not _is_int(dim) or dim <= 0 for dim in value)):
+            raise LoweringShapeError(f"{tag} has invalid shape {value!r}")
+        return [int(dim) for dim in value]
+
+    def reshape_compatible(in_shape, out_shape):
+        """True when out_shape is an in-order dim split/merge of in_shape."""
+        if _prod(in_shape) != _prod(out_shape):
+            return False
+        in_prefixes = []
+        acc = 1
+        for dim in in_shape:
+            acc *= int(dim)
+            in_prefixes.append(acc)
+        out_prefixes = []
+        acc = 1
+        for dim in out_shape:
+            acc *= int(dim)
+            out_prefixes.append(acc)
+        boundaries = sorted(set(in_prefixes) | set(out_prefixes))
+        prev = 1
+        for boundary in boundaries:
+            if boundary % prev != 0:
+                return False
+            prev = boundary
+        return prev == _prod(in_shape)
+
+    for seq, op in enumerate(batch.get("ops", [])):
+        if not isinstance(op, dict):
+            raise LoweringShapeError(f"batch {batch_id}: op {seq} must be a dict")
+        if op.get("seq") != seq:
+            raise LoweringShapeError(
+                f"batch {batch_id}: op seq mismatch at {seq}"
+            )
+        ge_subops = op.get("ge", [])
+        role = op.get("role")
+        for sub in ge_subops:
+            if not isinstance(sub, dict) or not isinstance(sub.get("op"), str):
+                raise LoweringShapeError(
+                    f"batch {batch_id} role {role}: malformed ge subop"
+                )
+            sub_op = sub["op"]
+            in_names = sub.get("inputs", [])
+            for name in in_names:
+                if name not in defined:
+                    raise LoweringShapeError(
+                        f"batch {batch_id} role {role}: "
+                        f"undefined ge input value {name!r}"
+                    )
+            outputs = sub.get("outputs", [])
+            if len(outputs) != 1:
+                raise LoweringShapeError(
+                    f"batch {batch_id} role {role}: "
+                    f"expected exactly one ge output, got {outputs!r}"
+                )
+            for name in outputs:
+                if name in defined:
+                    raise LoweringShapeError(
+                        f"batch {batch_id} role {role}: "
+                        f"ge output value {name!r} already defined"
+                    )
+                defined.add(name)
+            sub_out = outputs[0]
+            sub_attrs = sub.get("attrs", {}) or {}
+            if sub_op in ("Reshape", "BroadcastTo"):
+                if len(in_names) != 1:
+                    raise LoweringShapeError(
+                        f"batch {batch_id} role {role}: {sub_op} expects 1 input"
+                    )
+                target_shape = require_shape(
+                    sub_attrs.get("shape"),
+                    f"batch {batch_id} role {role} {sub_op} target",
+                )
+                in_shape = shape_by_name.get(in_names[0])
+                if sub_op == "Reshape":
+                    if (in_shape is not None
+                            and not reshape_compatible(in_shape, target_shape)):
+                        raise LoweringShapeError(
+                            f"batch {batch_id} role {role}: Reshape target "
+                            f"{target_shape} is not an in-order split/merge of "
+                            f"input shape {in_shape}"
+                        )
+                elif in_shape is not None:
+                    if len(target_shape) < len(in_shape):
+                        raise LoweringShapeError(
+                            f"batch {batch_id} role {role}: BroadcastTo target "
+                            f"{target_shape} has lower rank than input {in_shape}"
+                        )
+                    padded = [1] * (len(target_shape) - len(in_shape)) + in_shape
+                    for dim_out, dim_in in zip(target_shape, padded):
+                        if dim_out != dim_in and dim_in != 1:
+                            raise LoweringShapeError(
+                                f"batch {batch_id} role {role}: BroadcastTo target "
+                                f"{target_shape} is not broadcast-compatible with "
+                                f"input {in_shape}"
+                            )
+                shape_by_name[sub_out] = target_shape
+            elif sub_op == "Permute":
+                if len(in_names) != 1:
+                    raise LoweringShapeError(
+                        f"batch {batch_id} role {role}: Permute expects 1 input"
+                    )
+                order = sub_attrs.get("order")
+                if (not isinstance(order, list) or len(order) == 0
+                        or any(not _is_int(x) for x in order)
+                        or sorted(int(x) for x in order) != list(range(len(order)))):
+                    raise LoweringShapeError(
+                        f"batch {batch_id} role {role}: invalid Permute order "
+                        f"{order!r}"
+                    )
+                in_shape = shape_by_name.get(in_names[0])
+                if in_shape is not None:
+                    if len(order) != len(in_shape):
+                        raise LoweringShapeError(
+                            f"batch {batch_id} role {role}: Permute order {order} "
+                            f"rank != input rank {len(in_shape)}"
+                        )
+                    shape_by_name[sub_out] = [
+                        in_shape[int(dim)] for dim in order
+                    ]
+        out_name = op.get("output")
+        if out_name not in defined:
+            raise LoweringShapeError(
+                f"batch {batch_id} role {role}: "
+                f"output value {out_name!r} is not defined"
+            )
+        if ge_subops:
+            last_output = ge_subops[-1].get("outputs", [None])[0]
+            if last_output != out_name:
+                raise LoweringShapeError(
+                    f"batch {batch_id} role {role}: "
+                    f"output value {out_name!r} != last ge output {last_output!r}"
+                )
+        op_shape = op.get("shape")
+        if op_shape is not None:
+            op_shape = require_shape(
+                op_shape, f"batch {batch_id} role {role} output"
+            )
+            if out_name in shape_by_name and shape_by_name[out_name] != op_shape:
+                raise LoweringShapeError(
+                    f"batch {batch_id} role {role}: "
+                    f"output {out_name!r} shape {op_shape} != existing shape "
+                    f"{shape_by_name[out_name]}"
+                )
+            shape_by_name[out_name] = op_shape
+        elif out_name not in shape_by_name:
+            raise LoweringShapeError(
+                f"batch {batch_id} role {role}: "
+                f"output {out_name!r} is missing shape"
+            )
+    for out in graph_outputs:
+        out_name = out["name"]
+        if out_name not in defined:
+            raise LoweringShapeError(
+                f"batch {batch_id}: graph output {out_name!r} is not defined"
+            )
+        out_shape = out.get("shape")
+        if out_shape is not None:
+            out_shape = require_shape(
+                out_shape, f"batch {batch_id}: graph output {out_name!r}"
+            )
+            if (out_name in shape_by_name
+                    and shape_by_name[out_name] != out_shape):
+                raise LoweringShapeError(
+                    f"batch {batch_id}: graph output {out_name!r} shape "
+                    f"{out_shape} != producer shape {shape_by_name[out_name]}"
+                )
+        elif out_name not in shape_by_name:
+            raise LoweringShapeError(
+                f"batch {batch_id}: graph output {out_name!r} is missing shape"
+            )
+    return batch
+
+
 def validate_lowered_descriptor(descriptor):
     """Fail-closed topology check over a lowered GE batch descriptor."""
     if not isinstance(descriptor, dict):
         raise LoweringShapeError("lowered descriptor must be a dict")
     for batch in descriptor.get("batches", []):
-        graph_input_names = [gi["name"] for gi in batch.get("graph_inputs", [])]
-        if len(graph_input_names) != len(set(graph_input_names)):
-            raise LoweringShapeError(
-                f"batch {batch.get('batch_id')}: duplicate graph input names"
-            )
-        graph_output_names = [go.get("name") for go in batch.get("graph_outputs", [])]
-        if len(graph_output_names) != len(set(graph_output_names)):
-            raise LoweringShapeError(
-                f"batch {batch.get('batch_id')}: duplicate graph output names"
-            )
-        defined = set(graph_input_names)
-        for seq, op in enumerate(batch.get("ops", [])):
-            if op.get("seq") != seq:
-                raise LoweringShapeError(
-                    f"batch {batch.get('batch_id')}: op seq mismatch at {seq}"
-                )
-            for sub in op.get("ge", []):
-                for name in sub.get("inputs", []):
-                    if name not in defined:
-                        raise LoweringShapeError(
-                            f"batch {batch.get('batch_id')} role {op.get('role')}: "
-                            f"undefined ge input value {name!r}"
-                        )
-                for name in sub.get("outputs", []):
-                    if name in defined:
-                        raise LoweringShapeError(
-                            f"batch {batch.get('batch_id')} role {op.get('role')}: "
-                            f"ge output value {name!r} already defined"
-                        )
-                    defined.add(name)
-            if op.get("output") not in defined:
-                raise LoweringShapeError(
-                    f"batch {batch.get('batch_id')} role {op.get('role')}: "
-                    f"output value {op.get('output')!r} is not defined"
-                )
-        for out in batch.get("graph_outputs", []):
-            if out.get("name") not in defined:
-                raise LoweringShapeError(
-                    f"batch {batch.get('batch_id')}: graph output "
-                    f"{out.get('name')!r} is not defined"
-                )
+        validate_lowered_batch(batch)
     return descriptor
