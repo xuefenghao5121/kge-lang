@@ -31,13 +31,14 @@ KGE-LANG 是一个**渐进式、面向关系中心的 Host 编排框架**：把�
   - fixture 自动选择 padded；`[59,59,8,8,8,8]` 自动切换 grouped，证明非硬编码；
 - 自动规划驱动 ACLNN/GE 执行（`--auto`）与动态输入/plan cache 摊销端到端表；
 - 同策略 manual baseline 对比：同策略 KGE 执行与 manual 基本持平，没有独立运行时加速；KGE-bound 净价值是自动选择、验证、缓存复用，而非同策略提速；
+- OF-GE-2x2 严格矩阵已在 `2c3032d` 完成并通过独立复验：4 模块 × 3 策略 × direct/lowered 共 24 格，另加 4 个 auto 格，28/28 成功；12 组 manual 与 4 组 auto 的 NPZ 差分均为 0.0（CANN 9.3.0），详见 [OF-GE-2x2 验证报告](reports/openfold_ge_2x2_validation.md)；
 - 中英文 docmd 已重构并新增代码导读、结果与边界说明。
 
 当前边界/待办：
 
-- GE 仍为独立 ES GraphBuilder adapter，尚无 ScenarioPlan→GE 共享 lowering/interpreter，因此 GE 侧没有独立 KGE+GE individual baseline；
+- GE 已形成两条可复核路径：legacy GE direct baseline（`ge_direct_baseline`）与 ScenarioPlan JSON→共享 lowering→KGE+GE lowered adapter（`kge_ge_lowered`，含 individual）；后续仍需补 A13 边界长度、全独特长度 e2e 与 auto group-structure 比较；
 - CostModel 为 adapter 校准参数；动态增量 relation plan（部分复用/跨会话持久 cache）尚未完成；
-- 同策略 manual baseline 需扩展到所有策略/全部输入并单独量化 verifier/planning/cache 指标；
+- 固定六长度 fixture 上的三策略 strict 2×2 矩阵已完成；仍需扩展到 A13 边界长度、更多输入/全独特长度，并继续单独量化 verifier/planning/cache 指标；
 - GNO/MoE/KV/Beam runner 迁移到共享 HandlerRegistry 与 PrimitiveInterpreter 尚未完成；
 - GNO GE 覆盖与动态 topology 增量 plan 尚未完成；
 - 完整 OpenFold EvoformerBlock/Stack、完整 AF2 pipeline 不在当前范围；
@@ -92,6 +93,14 @@ g++ -std=c++17 -O2 -Icpp/kge/core -Icpp/adapters -Icpp/adapters/ai4s \
 g++ -std=c++17 -O2 -Icpp/kge/core -Icpp/adapters -Icpp/adapters/ai4s \
   cpp/adapters/ai4s/test_openfold_kge_planner.cpp -o /tmp/kge-test-of-planner \
   && /tmp/kge-test-of-planner
+
+# 编译 OpenFold planner 到 /tmp，并运行 T2/T3/T5 Host 测试
+g++ -std=c++17 -O2 -Icpp/kge/core -Icpp/adapters -Icpp/adapters/ai4s \
+  cpp/adapters/ai4s/openfold_kge_planner_cli.cpp -o /tmp/openfold_kge_planner_cli
+source "${CANN:-/home/developer/Ascend/cann-9.3.0}/set_env.sh"
+python3 scripts/test_openfold_ge_lowering.py --planner /tmp/openfold_kge_planner_cli
+python3 scripts/test_openfold_ge_build.py --planner /tmp/openfold_kge_planner_cli
+python3 scripts/test_openfold_ge_2x2_matrix.py --planner /tmp/openfold_kge_planner_cli
 
 # OpenFold KGE-bound planner 时延/缓存
 bash cpp/adapters/ai4s/build_openfold_kge_planner.sh

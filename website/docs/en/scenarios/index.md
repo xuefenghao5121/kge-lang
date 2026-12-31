@@ -11,21 +11,21 @@ description: "KGE-LANG scenario status, unified experimental protocol and relati
 |---|---|---|---|
 | MoE / multitower / KV / Beam | ACLNN/GE 2×2, Host orchestration, separate KV plan | Same-backend gains and negative results recorded under one protocol; KV GE baseline is the strong path | [MoE / KV / Beam](moe-kv-beam.md) |
 | NeuralOperator GNO | Vectorized strong baseline, ACLNN, dynamic topology, scale | Clear steady gains at 128/64 and 512/256; dynamic topology/GE still pending | [GNO](ai4s-gno.md) |
-| OpenFold / AlphaFold | PairTransition, Triangle, TriangleAttention, EvoformerSmallStack | Real-module ACLNN/GE validation and same-backend multi-protein results recorded | [OpenFold](ai4s-openfold.md) |
+| OpenFold / AlphaFold | PairTransition, Triangle, TriangleAttention, EvoformerSmallStack; ACLNN/GE strict 2×2 | T5 strict OF-GE-2x2: 28/28 passed with all direct-vs-lowered NPZ diffs 0.0 (CANN 9.3.0); real-module ACLNN/GE and historical multi-protein results recorded | [OpenFold](ai4s-openfold.md) |
 
 ## Unified protocol
 
 - FP32; Cold / Steady dual metrics; validation outside timing.
 - Steady times only model/graph execution and synchronization; weight/input setup, graph build, cleanup, output copy and validation are excluded.
 - Cold is fresh-process first execution. ACLNN cold is split into `cold_execute_ms`/`cold_sync_ms`; about 500ms is first-time ACLNN operator initialization, not pure model compute. Multi-protein `cold_ms_sum` is affected by number of groups/processes.
-- Same-backend comparisons validate gains: ACLNN direct baseline vs KGE+ACLNN, GE individual baseline vs KGE+GE, PyTorch baseline vs KGE+PyTorch.
+- Same-backend comparisons validate gains: ACLNN direct baseline vs KGE+ACLNN, GE direct (`ge_direct_baseline`, legacy adapters) vs KGE+GE lowered (`kge_ge_lowered`, shared ScenarioPlan→GE lowering), PyTorch baseline vs KGE+PyTorch; in the T5 strict 2×2 the two GE paths are steady-parity with all NPZ diffs 0.0.
 - Cross-backend comparisons validate coverage/replaceability only and must not attribute backend performance differences to orchestration.
 
 ## Strong / weak baselines
 
 - GNO conclusions use only the `vectorized` strong baseline; `native`/`cached_nbr` are for attribution only.
 - MoE / KV / Beam use ACLNN eager / GE baseline as strong baselines.
-- OpenFold uses real OpenFold modules (CPU/NPU) and same-backend direct/GE baselines; no fabricated single-protein dense speedups.
+- OpenFold uses real OpenFold modules (CPU/NPU) and same-backend GE direct/lowered two-path baselines; no fabricated single-protein dense speedups.
 
 ## Relation contracts
 

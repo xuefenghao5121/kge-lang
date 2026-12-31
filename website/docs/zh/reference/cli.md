@@ -117,6 +117,38 @@ g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror \
 /tmp/kge-test-decision
 ```
 
+## OpenFold ScenarioPlan / GE lowering 测试（T1–T5）
+
+以下命令均在仓库根目录执行。C++ 测试是独立 `main`，按 `docs/design/of_ge_2x2_lowering.md` §6.1 手工 g++ 方式编译到 `/tmp`（ai4s 头在 `-Wextra` 下有未使用参数告警，故这里不加 `-Wall -Wextra -Werror`）；三个 Python 测试脚本的 `--planner` 均为必填参数，缺失时以 exit 2 退出（不静默跳过）；其中 lowering/build 测试还会打印 g++ 编译命令。
+
+```bash
+# 1) ScenarioPlan JSON 序列化/指纹/篡改门禁（纯 Host）
+g++ -std=c++17 -O2 -Icpp/kge/core -Icpp/adapters -Icpp/adapters/ai4s \
+  cpp/kge/core/tests/test_scenario_plan_json.cpp -o /tmp/kge-test-plan-json \
+  && /tmp/kge-test-plan-json
+
+# 2) OpenFold KGE planner 单测（四模块 × 三策略、select/cache、--strategy）
+g++ -std=c++17 -O2 -Icpp/kge/core -Icpp/adapters -Icpp/adapters/ai4s \
+  cpp/adapters/ai4s/test_openfold_kge_planner.cpp -o /tmp/kge-test-of-planner \
+  && /tmp/kge-test-of-planner
+
+# 3) planner CLI（含 --dump-plan-json），编译到 /tmp 供 Python 测试/矩阵使用
+g++ -std=c++17 -O2 -Icpp/kge/core -Icpp/adapters -Icpp/adapters/ai4s \
+  cpp/adapters/ai4s/openfold_kge_planner_cli.cpp -o /tmp/openfold_kge_planner_cli
+
+# 4) Python 共享 lowering 测试（纯 Python，无需 torch/CANN 设备）
+python3 scripts/test_openfold_ge_lowering.py --planner /tmp/openfold_kge_planner_cli
+
+# 5) lowered GE 构图测试（需要可 import ge 的 CANN 环境，无需设备；先 source set_env.sh）
+source "${CANN:-/home/developer/Ascend/cann-9.3.0}/set_env.sh"
+python3 scripts/test_openfold_ge_build.py --planner /tmp/openfold_kge_planner_cli
+
+# 6) 严格 2x2 矩阵永久 Host 测试（plan/dry-run/label/NPZ/summary/e2e helper）
+python3 scripts/test_openfold_ge_2x2_matrix.py --planner /tmp/openfold_kge_planner_cli
+```
+
+真机严格矩阵驱动（非测试）为 `scripts/bench_ai4s_openfold_ge_2x2.py`，常用参数 `--openfold-source`、`--fixture`（必填）、`--planner`、`--lengths`、`--modules`、`--strategies`、`--paths`、`--include-auto/--no-auto`、`--warmup`、`--iters`、`--differential-threshold`、`--cell-timeout-seconds`、`--out-dir`、`--out-json`（必填）、`--dry-run`；无 `/dev/davinci*` 的 Host 上非 dry-run 真机执行会 preflight 退出（exit 2）。lowered 单格适配器 `scripts/ge_openfold_scenario_adapter.py` 要求 `--auto`、`--manual-strategy`、`--plan-json` 三选一。
+
 ## 文档站命令
 
 在 `website/` 下（Node.js 20+）：

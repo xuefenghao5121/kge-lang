@@ -11,3 +11,4 @@
 - [final_supplement_validation.md](final_supplement_validation.md) — fair baseline, ablation, trace, async server pressure
 - [relation_execution_npu_validation.md](relation_execution_npu_validation.md) — online relation_exec/grouped_exec packing, execution and scatter validation
 - [relation_decision_validation.md](relation_decision_validation.md) — relation-level decisions, relation_exec Host optimization and shared-weight validation
+- [openfold_ge_2x2_validation.md](openfold_ge_2x2_validation.md) — strict OF-GE 2×2 matrix: 28/28 cells, zero manual/auto NPZ differentials, CANN 9.3.0

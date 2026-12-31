@@ -31,13 +31,14 @@ Completed:
   - fixture selects padded; `[59,59,8,8,8,8]` switches to grouped, proving it is not hardcoded;
 - Auto-planned execution (`--auto`) drives ACLNN/GE; dynamic-input/plan-cache amortized e2e table recorded;
 - Same-strategy manual baseline comparison: same-strategy KGE execution is flat vs manual; no independent runtime speedup. KGE-bound net value is automatic selection, verification and cache reuse, not same-strategy speedup;
+- The OF-GE-2x2 strict matrix is complete at `2c3032d` and passed independent review: 4 modules × 3 strategies × direct/lowered = 24 cells, plus 4 auto cells; 28/28 passed, and both the 12 manual and 4 auto NPZ differentials were 0.0 on CANN 9.3.0. See the [OF-GE-2x2 validation report](reports/en/openfold_ge_2x2_validation.md);
 - Chinese/English docmd reorganized with code walkthroughs, results and boundaries.
 
 Boundaries / pending:
 
-- GE is still a standalone ES GraphBuilder adapter; no shared ScenarioPlan→GE lowering/interpreter, so there is no independent KGE+GE individual baseline;
+- GE now has two reviewable paths: the legacy GE direct baseline (`ge_direct_baseline`) and ScenarioPlan JSON → shared lowering → KGE+GE lowered adapter (`kge_ge_lowered`, including individual). Remaining work includes A13 boundary lengths, all-unique-length e2e coverage, and auto group-structure comparison;
 - CostModel constants are adapter-calibrated; dynamic incremental relation plans (partial reuse/persistent cache) are pending;
-- Same-strategy manual baseline should be extended to all strategies/inputs, with verifier/planning/cache metrics isolated;
+- The strict 2×2 matrix now covers all three strategies on the fixed six-length fixture; coverage still needs A13 boundary lengths, more/all-unique inputs, and isolated verifier/planning/cache metrics;
 - GNO/MoE/KV/Beam shared HandlerRegistry + PrimitiveInterpreter migration is pending;
 - GNO GE coverage and dynamic-topology incremental plan are pending;
 - Full OpenFold EvoformerBlock/Stack and full AF2 pipeline are out of scope;
@@ -92,6 +93,14 @@ g++ -std=c++17 -O2 -Icpp/kge/core -Icpp/adapters -Icpp/adapters/ai4s \
 g++ -std=c++17 -O2 -Icpp/kge/core -Icpp/adapters -Icpp/adapters/ai4s \
   cpp/adapters/ai4s/test_openfold_kge_planner.cpp -o /tmp/kge-test-of-planner \
   && /tmp/kge-test-of-planner
+
+# Build the OpenFold planner into /tmp and run T2/T3/T5 host tests
+g++ -std=c++17 -O2 -Icpp/kge/core -Icpp/adapters -Icpp/adapters/ai4s \
+  cpp/adapters/ai4s/openfold_kge_planner_cli.cpp -o /tmp/openfold_kge_planner_cli
+source "${CANN:-/home/developer/Ascend/cann-9.3.0}/set_env.sh"
+python3 scripts/test_openfold_ge_lowering.py --planner /tmp/openfold_kge_planner_cli
+python3 scripts/test_openfold_ge_build.py --planner /tmp/openfold_kge_planner_cli
+python3 scripts/test_openfold_ge_2x2_matrix.py --planner /tmp/openfold_kge_planner_cli
 
 # OpenFold KGE-bound planner latency/cache
 bash cpp/adapters/ai4s/build_openfold_kge_planner.sh

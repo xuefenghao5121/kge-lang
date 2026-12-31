@@ -21,16 +21,16 @@ description: "ACLNN/GE execution layers, memory/workspace lifetime, compilation 
 
 ## 3. Compilation and execution
 
-- Device: Ascend910 (`dav-2201`), CANN 9.2.0;
+- The historical live-report environment is Ascend910 (`dav-2201`) with CANN 9.2.0; the T5 strict OF-GE-2x2 rerun used CANN 9.3.0 (inner `V100R001C13B066`) on `/dev/davinci12` and `/dev/davinci13` (`npu-smi 25.5.5`, Ascend910). CANN 9.2.0 historical tables and CANN 9.3.0/T5 tables are labeled separately and never mixed;
 - Missing optional CUDA extensions use a stub only so the real OpenFold model can be imported (FP32);
 - Operations use streams; async submissions are followed by `aclrtSynchronizeStream`;
 - Failures return explicit errors; no silent fallback to another backend.
 
 ## 4. GE backend
 
-- GE builds and runs static graphs via ES GraphBuilder (OpenFold Pair/Triangle/TriangleAttention/EvoformerSmallStack adapters);
-- GE shares weights/inputs/fixtures and validation with ACLNN runners, but graph construction is independent;
-- GE is currently a standalone adapter graph path, not yet a shared GE interpreter automatically lowered from ScenarioPlan;
+- OpenFold GE now has two independent paths: the **GE direct baseline** builds static graphs through the legacy ES GraphBuilder adapters (`build_graph` in `ge_openfold_adapter.py`/`ge_openfold_attention_adapter.py`/`ge_openfold_evoformer_small_adapter.py`), labeled `ge_direct_baseline` with `progressive_plan_verified=0`; **KGE+GE lowered** lowers a ScenarioPlan JSON into GE descriptors via `scripts/kge_ge_lowering.py` and then builds/runs through `scripts/ge_openfold_scenario_adapter.py`, labeled `kge_ge_lowered` with `progressive_plan_verified=1`, exposing `--auto`/`--manual-strategy`/`--plan-json` modes;
+- The "shared GE lowering" is the **shared Python lowering layer from OpenFold ScenarioPlan to GE graph descriptors** (together with the JSON schema/fingerprint/gates in `cpp/kge/core/scenario_plan_json.hpp`); it is **not** a universal GE interpreter and does not replace the ACLNN `PrimitiveInterpreter`. Direct and lowered graph construction remain independent;
+- GE shares model weights/inputs/fixtures and CPU-reference validation with ACLNN runners; the T5 strict 2×2 (commit `2c3032d`, CANN 9.3.0) passed 28/28 with direct-vs-lowered NPZ `max_abs_diff=0.0`;
 - KV GE plan and exec are timed separately; KV GE baseline is the strong path.
 
 ## 5. Timing protocol
@@ -38,7 +38,7 @@ description: "ACLNN/GE execution layers, memory/workspace lifetime, compilation 
 - FP32; Cold/Steady dual metrics; validation outside timing;
 - Steady times model/graph execution + sync only; weight/input setup, graph build, cleanup and output copy excluded;
 - ACLNN cold is split into `cold_execute_ms` / `cold_sync_ms`: about 500ms is first-time ACLNN operator initialization/loading, not pure model compute; multi-protein cold sum depends on group/process count;
-- GE reports `graph_build_ms`, `cold_ms` (first graph run after graph build) and `steady_median_ms`/`steady_min_ms`;
+- GE reports `steady_median_ms`/`steady_min_ms` (graph execution + sync only) and `cold_ms` (first graph run after graph build), and separates one-time prepare costs: `graph_construct_ms_sum` (Python `GraphBuilder.build_and_reset`; T5 lowered about 363–397ms, direct about 1.46–19.96ms), `graph_build_ms_sum` (`Session(...)` + `add_graph`, not GraphBuilder construction; lowered individual about 700–721ms), `lowering_ms` (planning/batching/lowering host cost) and `input_h2d_ms_sum`/`d2h_ms_sum`. These construct/build/lowering/H2D/D2H items are all outside steady timing and must not be counted as a steady regression;
 - Same backend validates gains; cross backend only coverage.
 
 ## 6. Boundaries
