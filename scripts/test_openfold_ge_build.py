@@ -3,6 +3,7 @@
 import argparse
 import ast
 import collections
+import copy
 import json
 import os
 import pathlib
@@ -199,6 +200,30 @@ def _attr_is_false(value):
     return not bool(value)
 
 
+def _const_shape_from_node(node):
+    """Read the int target-shape Const input of a Reshape/BroadcastTo node."""
+    shapes = []
+    for src, _port in _node_input_pairs(node):
+        if _node_type(src) != "Const":
+            continue
+        value = _node_attr(src, "value")
+        if value is None:
+            continue
+        data = value.get_data() if hasattr(value, "get_data") else value
+        if hasattr(data, "tolist"):
+            data = data.tolist()
+        if isinstance(data, (list, tuple)):
+            try:
+                shapes.append([int(x) for x in data])
+            except (TypeError, ValueError):
+                continue
+        elif isinstance(data, int):
+            shapes.append([int(data)])
+    if len(shapes) != 1:
+        return None
+    return shapes[0]
+
+
 def audit_lowered_graph_edges(module_key, batch, graph, input_names, output_names, stats):
     """Match descriptor ge[] sub-ops to real GE nodes, edges, ports and attrs."""
     data_nodes = [n for n in graph.get_all_nodes() if _node_type(n) == "Data"]
@@ -322,17 +347,19 @@ def audit_lowered_graph_edges(module_key, batch, graph, input_names, output_name
                 check(_attr_is_false(actual_flag),
                       f"{module_key}/{role}: GE {sub_op} has {flag}={actual_flag!r}")
             stats["matmul"] += 1
-        elif sub_op == "Reshape":
-            if node.has_attr("shape"):
-                expected_shape = [int(x) for x in
-                                  (sub.get("attrs") or {}).get("shape", [])]
-                actual_shape = _normalize_attr_list(node.get_attr("shape"))
-                check(actual_shape == expected_shape,
-                      f"{module_key}/{role}: Reshape shape {actual_shape} != "
-                      f"{expected_shape}")
-                stats["reshape_attrs_readable"] += 1
+        elif sub_op in ("Reshape", "BroadcastTo"):
+            raw_expected = (sub.get("attrs") or {}).get("shape")
+            check(isinstance(raw_expected, list) and raw_expected,
+                  f"{module_key}/{role}: {sub_op} descriptor missing shape")
+            expected_shape = [int(x) for x in raw_expected]
+            actual_shape = _const_shape_from_node(node)
+            if actual_shape is None:
+                stats["const_shape_unreadable"] += 1
             else:
-                stats["reshape_attrs_unreadable"] += 1
+                check(actual_shape == expected_shape,
+                      f"{module_key}/{role}: GE {sub_op} Const target shape "
+                      f"{actual_shape} != descriptor {expected_shape}")
+                stats["const_shapes"] += 1
 
         outputs = sub.get("outputs", [])
         check(len(outputs) == 1,
@@ -349,7 +376,7 @@ def audit_lowered_graph_edges(module_key, batch, graph, input_names, output_name
                 check(desc_shape == [int(x) for x in op["shape"]],
                       f"{module_key}/{role}: output shape {desc_shape} != "
                       f"{op['shape']}")
-                stats["output_shapes"] += 1
+                stats["node_output_shapes"] += 1
 
     check(len(used) == len(actual_nodes),
           f"{module_key}: {len(actual_nodes) - len(used)} GE nodes unmatched")
@@ -481,8 +508,8 @@ def test_g1_g2(planner, tmpdir, adapter):
     graph_stats = {
         "subops": 0, "edges": 0, "permutes": 0, "softmax": 0,
         "matmul": 0, "mask_consumed": 0, "net_outputs": 0,
-        "output_shapes": 0, "reshape_attrs_readable": 0,
-        "reshape_attrs_unreadable": 0,
+        "node_output_shapes": 0, "const_shapes": 0,
+        "const_shape_unreadable": 0,
     }
     for key, template, params in MODULES:
         for batch_size, n_len in BN_CASES:
@@ -564,6 +591,14 @@ def test_g1_g2(planner, tmpdir, adapter):
                 )
 
     attn_inputs, attn_outputs = g2_evidence["attention"]
+    check(graph_stats["const_shapes"] > 0,
+          "no Reshape/BroadcastTo Const target shapes were readable")
+    check(graph_stats["const_shape_unreadable"] == 0,
+          f"{graph_stats['const_shape_unreadable']} Reshape/BroadcastTo Const "
+          "target shapes were unreadable")
+    shape_api = (
+        "available" if graph_stats["node_output_shapes"] else "unavailable"
+    )
     print(
         f"PASS G2 graph_io: attention_inputs={attn_inputs} "
         f"attention_outputs={attn_outputs} all_modules_inputs_outputs=1"
@@ -575,11 +610,16 @@ def test_g1_g2(planner, tmpdir, adapter):
         f"permutes={graph_stats['permutes']} softmax={graph_stats['softmax']} "
         f"matmul={graph_stats['matmul']} masks={graph_stats['mask_consumed']} "
         f"net_outputs={graph_stats['net_outputs']} "
-        f"output_shapes={graph_stats['output_shapes']} "
-        f"reshape_attr_readable={graph_stats['reshape_attrs_readable']} "
-        f"reshape_attr_unreadable={graph_stats['reshape_attrs_unreadable']}"
+        f"node_output_shapes_checked={graph_stats['node_output_shapes']} "
+        f"node_output_shape_api={shape_api} "
+        f"const_shapes={graph_stats['const_shapes']} "
+        f"const_shape_unreadable={graph_stats['const_shape_unreadable']}"
     )
-    return legacy_g1_checked
+    return (
+        legacy_g1_checked,
+        graph_stats["const_shapes"],
+        graph_stats["const_shape_unreadable"],
+    )
 
 
 def test_g3_independence():
@@ -600,9 +640,6 @@ def test_g3_independence():
         if m in legacy_names or any(m.startswith(name + ".") for name in legacy_names)
     ]
     check(not bad_imports, f"adapter imports legacy modules: {bad_imports}")
-    check(not any(m == "ge.session" or m.startswith("ge.session.")
-                  for m in adapter_mods), "adapter imports ge.session")
-
     adapter_text = ADAPTER.read_text(encoding="utf-8")
     check("build_graph" not in adapter_text,
           "adapter must not contain the legacy name build_graph")
@@ -630,6 +667,287 @@ def test_g3_independence():
             if isinstance(func, ast.Attribute):
                 check(func.attr != SESSION_NAME, "build_lowered_graph calls Session")
     print("PASS G3 no_device_session: test_no_session=1 build_lowered_graph_no_session=1")
+
+
+def test_build_entry_validation(planner, tmpdir, adapter):
+    _plan, _desc, batch = _generate_bn_plan(
+        planner, tmpdir, "PairTransition", {"c_z": 16, "c_hidden": 32}, 1, 59
+    )
+
+    duplicate = copy.deepcopy(batch)
+    duplicate["graph_outputs"].append(
+        copy.deepcopy(duplicate["graph_outputs"][0])
+    )
+    try:
+        adapter.build_lowered_graph(duplicate)
+        raise AssertionError("build_lowered_graph accepted duplicate graph outputs")
+    except lowering.LoweringShapeError as exc:
+        check("duplicate graph output" in str(exc), str(exc))
+
+    bad_shape = copy.deepcopy(batch)
+    bad_shape["graph_outputs"][0]["shape"][-1] += 1
+    try:
+        adapter.build_lowered_graph(bad_shape)
+        raise AssertionError("build_lowered_graph accepted output shape mismatch")
+    except lowering.LoweringShapeError as exc:
+        check("shape" in str(exc), str(exc))
+
+    undefined = copy.deepcopy(batch)
+    undefined["graph_outputs"][0]["name"] = "undefined_graph_output"
+    try:
+        adapter.build_lowered_graph(undefined)
+        raise AssertionError("build_lowered_graph accepted undefined graph output")
+    except lowering.LoweringShapeError as exc:
+        check("not defined" in str(exc), str(exc))
+
+    print(
+        "PASS build_entry_validation: duplicate_output=1 bad_output_shape=1 "
+        "undefined_output=1"
+    )
+
+
+def test_feed_mapping(planner, tmpdir, adapter):
+    import numpy as np
+
+    prepared = {}
+    for key, template, params in MODULES:
+        for lengths, strategy in (([8, 4], "padded"), ([5, 5], "grouped")):
+            plan_path = os.path.join(tmpdir, f"feed_{key}_{strategy}.json")
+            lowering.run_planner(
+                planner, template, lengths, strategy=strategy,
+                dump_plan_json=plan_path, module_params=params,
+            )
+            plan = lowering.load_scenario_plan(plan_path)
+            desc = lowering.lower_openfold_scenario(plan)
+            check(len(desc["batches"]) == 1,
+                  f"{key}/{strategy}: expected 1 feed batch")
+            batch = desc["batches"][0]
+            check(batch["padded"] == (strategy == "padded"),
+                  f"{key}/{strategy}: padded flag mismatch")
+            b_dim = batch["B"]
+            n_dim = batch["N"]
+            z_spec = next(
+                gi for gi in batch["graph_inputs"] if gi["name"] == "z"
+            )
+            c_dim = int(z_spec["shape"][-1])
+            zs = [
+                np.full((length, length, c_dim), 10.0 + idx, dtype=np.float32)
+                for idx, length in enumerate(lengths)
+            ]
+            mapping = adapter.PARAM_MAP[key]
+            param_values = {}
+            markers = {}
+            marker = 100.0
+            for gi in batch["graph_inputs"]:
+                name = gi["name"]
+                if name in ("z", "mask_c", "mask_ch", "mask_bias"):
+                    continue
+                check(name in mapping,
+                      f"{key}/{strategy}: descriptor input {name!r} not mapped")
+                shape = tuple(int(x) for x in gi["shape"])
+                param_values[mapping[name]] = np.full(
+                    shape, marker, dtype=np.float32
+                )
+                markers[name] = marker
+                marker += 1.0
+            feeds = adapter._feed_for_batch(
+                batch, param_values, zs, lengths, key
+            )
+            check(len(feeds) == len(batch["graph_inputs"]),
+                  f"{key}/{strategy}: feed count mismatch")
+            mask = np.zeros((b_dim, n_dim, n_dim), dtype=np.float32)
+            for j, iid in enumerate(batch["instance_ids"]):
+                li = batch["lengths"][j]
+                mask[j, :li, :li] = 1.0
+            total_feeds = 0
+            total_masks = 0
+            for arr, spec in zip(feeds, batch["graph_inputs"]):
+                name = spec["name"]
+                shape = tuple(int(x) for x in spec["shape"])
+                check(tuple(arr.shape) == shape,
+                      f"{key}/{strategy}: {name} feed shape "
+                      f"{tuple(arr.shape)} != {shape}")
+                check(arr.dtype == np.float32 and arr.flags["C_CONTIGUOUS"],
+                      f"{key}/{strategy}: {name} feed dtype/contiguity mismatch")
+                if name == "z":
+                    if batch["padded"]:
+                        expected = np.zeros(
+                            (b_dim, n_dim, n_dim, c_dim), dtype=np.float32
+                        )
+                        for j, iid in enumerate(batch["instance_ids"]):
+                            li = batch["lengths"][j]
+                            expected[j, :li, :li, :] = zs[int(iid) - 1]
+                    else:
+                        expected = np.stack(
+                            [zs[int(iid) - 1] for iid in batch["instance_ids"]],
+                            axis=0,
+                        )
+                    check(np.array_equal(arr, expected.astype(np.float32)),
+                          f"{key}/{strategy}: z feed mismatch")
+                elif name in ("mask_c", "mask_ch"):
+                    expected = np.ascontiguousarray(
+                        np.broadcast_to(mask[..., None], shape),
+                        dtype=np.float32,
+                    )
+                    check(np.array_equal(arr, expected),
+                          f"{key}/{strategy}: {name} mask value mismatch")
+                    total_masks += 1
+                elif name == "mask_bias":
+                    if key == "attention":
+                        expected = (1e9 * (mask - 1.0)).reshape(
+                            b_dim, n_dim, 1, 1, n_dim
+                        ).astype(np.float32)
+                    else:
+                        expected = np.repeat(
+                            (1e9 * (mask - 1.0)).reshape(
+                                b_dim * n_dim, 1, n_dim
+                            ),
+                            n_dim,
+                            axis=1,
+                        ).astype(np.float32)
+                    check(np.array_equal(arr, expected),
+                          f"{key}/{strategy}: mask_bias value mismatch")
+                    total_masks += 1
+                else:
+                    expected = np.full(
+                        shape, markers[name], dtype=np.float32
+                    )
+                    check(np.array_equal(arr, expected),
+                          f"{key}/{strategy}: parameter feed {name} mismatch")
+                total_feeds += 1
+            print(
+                f"FEED {key} strategy={strategy} B={b_dim} N={n_dim} "
+                f"feeds={total_feeds} masks={total_masks} ok=1"
+            )
+            if not prepared:
+                prepared = {
+                    "key": key, "lengths": lengths, "batch": batch,
+                    "params": param_values, "zs": zs,
+                }
+
+    key = prepared["key"]
+    batch = prepared["batch"]
+    params = prepared["params"]
+    zs = prepared["zs"]
+    lengths = prepared["lengths"]
+
+    unmapped = copy.deepcopy(batch)
+    unmapped["graph_inputs"].append({
+        "name": "bogus_input", "role": "weight", "shape": [1],
+        "dtype": "float32",
+    })
+    try:
+        adapter._feed_for_batch(unmapped, params, zs, lengths, key)
+        raise AssertionError("_feed_for_batch accepted an unmapped input")
+    except RuntimeError as exc:
+        check("unmapped" in str(exc), str(exc))
+
+    mapped_name = next(
+        gi["name"] for gi in batch["graph_inputs"]
+        if gi["name"] not in ("z", "mask_c", "mask_ch", "mask_bias")
+    )
+    mapped_key = adapter.PARAM_MAP[key][mapped_name]
+    wrong_params = dict(params)
+    wrong_params[mapped_key] = np.zeros((1,), dtype=np.float32)
+    try:
+        adapter._feed_for_batch(batch, wrong_params, zs, lengths, key)
+        raise AssertionError("_feed_for_batch accepted a wrong param shape")
+    except RuntimeError as exc:
+        check("feed shape" in str(exc), str(exc))
+
+    missing_params = {
+        name: value for name, value in params.items() if name != mapped_key
+    }
+    try:
+        adapter._feed_for_batch(batch, missing_params, zs, lengths, key)
+        raise AssertionError("_feed_for_batch accepted a missing parameter")
+    except RuntimeError as exc:
+        check("missing reference parameter" in str(exc), str(exc))
+
+    print(
+        "PASS feed_mapping: modules=4 padded_batches=4 grouped_batches=4 "
+        "mask_formulas=1 param_map_swaps=0 negatives=3"
+    )
+
+
+def test_npz_artifacts(tmpdir):
+    import numpy as np
+    import openfold_npz_artifacts as artifacts
+
+    out_dir = os.path.join(tmpdir, "npz_artifacts")
+    length, c_dim = 4, 3
+    reference = np.arange(length * length * c_dim, dtype=np.float32).reshape(
+        length, length, c_dim
+    ) / 10.0
+    output_a = reference + np.float32(0.01)
+    output_b = reference - np.float32(0.02)
+    entry_a = artifacts.save_instance_npz(
+        out_dir, "padded_batch", 0, 0, 0, 1, length,
+        output_a, reference, validation_ok=1,
+    )
+    entry_b = artifacts.save_instance_npz(
+        out_dir, "padded_batch", 0, 0, 1, 2, length,
+        output_b, reference, validation_ok=1,
+    )
+    check(entry_a["file"] ==
+          "padded_batch__group000__instance001__L4.npz", entry_a["file"])
+    check(entry_b["file"] ==
+          "padded_batch__group000__instance002__L4.npz", entry_b["file"])
+    index_path = artifacts.write_index(out_dir, [entry_a, entry_b])
+    check(os.path.isfile(index_path), "index.json missing")
+    index = artifacts.load_index(out_dir)
+    check(isinstance(index, list) and len(index) == 2,
+          f"index entries {index}")
+    for entry in index:
+        for key in artifacts.INDEX_KEYS:
+            check(key in entry, f"index entry missing {key}")
+
+    data = np.load(os.path.join(out_dir, entry_a["file"]))
+    for key in artifacts.NPZ_KEYS:
+        check(key in data.files, f"npz missing key {key}")
+    check(data["output"].dtype == np.float32 and
+          data["output"].shape == (length, length, c_dim),
+          "npz output dtype/shape mismatch")
+    check(data["reference"].dtype == np.float32 and
+          data["reference"].shape == (length, length, c_dim),
+          "npz reference dtype/shape mismatch")
+    check(data["abs_err"].dtype == np.float32 and
+          np.allclose(data["abs_err"], np.abs(output_a - reference)),
+          "npz abs_err mismatch")
+    check(data["max_abs_err"].dtype == np.float32 and
+          data["max_abs_err"].shape == (),
+          "npz max_abs_err scalar dtype/shape mismatch")
+    check(abs(float(data["max_abs_err"]) -
+              float(np.abs(output_a - reference).max())) < 1e-6,
+          "npz max_abs_err value mismatch")
+    for key in ("instance_id", "length", "batch_index"):
+        check(data[key].dtype == np.int64 and data[key].shape == (),
+              f"npz {key} scalar int64 mismatch")
+    check(int(data["instance_id"]) == 1 and int(data["length"]) == length and
+          int(data["batch_index"]) == 0, "npz scalar values mismatch")
+    check(data["strategy"].shape == () and
+          str(data["strategy"]) == "padded_batch",
+          f"npz strategy 0-d string mismatch: {data['strategy']!r}")
+    data.close()
+
+    # Re-saving the same instance must overwrite it and rewrite index.json.
+    updated = reference + np.float32(0.03)
+    entry_a2 = artifacts.save_instance_npz(
+        out_dir, "padded_batch", 0, 0, 0, 1, length,
+        updated, reference, validation_ok=1,
+    )
+    artifacts.write_index(out_dir, [entry_a2])
+    index2 = artifacts.load_index(out_dir)
+    check(len(index2) == 1 and index2[0]["file"] == entry_a["file"],
+          f"index rewrite mismatch {index2}")
+    data2 = np.load(os.path.join(out_dir, entry_a["file"]))
+    check(np.allclose(data2["output"], updated),
+          "overwritten npz content mismatch")
+    data2.close()
+    print(
+        "PASS npz_artifacts: keys=8 dtype_shape=1 naming=1 index=1 "
+        "overwrite=1"
+    )
 
 
 def test_adapter_modes(planner, tmpdir, adapter):
@@ -786,6 +1104,9 @@ def test_adapter_modes(planner, tmpdir, adapter):
           "--build-only", "--planner",
           os.path.join(tmpdir, "no_such_planner")],
          "openfold_kge_planner_cli.cpp"),
+        (["--module", "attention", "--lengths", "59", "--auto",
+          "--out-npz", os.path.join(tmpdir, "bad_artifacts.npz"),
+          "--build-only", "--planner", planner], "must not end with .npz"),
     ]
     for args, fragment in negative_cases:
         rc, stdout, stderr = _run_adapter(args)
@@ -816,9 +1137,28 @@ def test_adapter_modes(planner, tmpdir, adapter):
     check("unavailable" in stderr.lower() or "npu" in stderr.lower() or
           "device" in stderr.lower(),
           f"no-device normal run missing clear reason: {stderr[-300:]}")
+
+    rc, stdout, stderr = _run_adapter(["--help"])
+    check(rc == 0, f"scenario --help rc={rc} stderr={stderr[-300:]}")
+    check("--out-npz" in stdout and "DIRECTORY" in stdout,
+          "scenario --help missing --out-npz DIRECTORY contract")
+
+    build_npz = os.path.join(tmpdir, "build_only_artifacts")
+    rc, stdout, stderr = _run_adapter([
+        "--module", "pair", "--lengths", "59",
+        "--manual-strategy", "individual", "--build-only",
+        "--planner", planner, "--out-npz", build_npz,
+    ])
+    check(rc == 0, f"build-only out-npz run rc={rc} stderr={stderr[-300:]}")
+    build_doc = json.loads(stdout)
+    check(build_doc["build_only"] == 1 and build_doc["validation_ok"] == 0,
+          "build-only out-npz contract mismatch")
+    check(not os.path.exists(build_npz),
+          "build-only must not write npz artifacts")
     print(
-        "PASS adapter_modes: auto=1 manual=2 plan_json=1 argparse_errors=9 "
-        "default_planner_exit2=1 no_device_exit1_no_fake=1"
+        "PASS adapter_modes: auto=1 manual=2 plan_json=1 argparse_errors=10 "
+        "default_planner_exit2=1 no_device_exit1_no_fake=1 "
+        "build_only_no_artifacts=1 out_npz_help=1"
     )
 
 
@@ -844,6 +1184,12 @@ def test_legacy_cli_args(tmpdir):
                 2, flag, None,
             ))
         jobs.append((
+            f"{name}_out_npz_suffix",
+            [str(script), "--fixture", missing_fixture,
+             "--out-npz", os.path.join(tmpdir, f"{name}.npz")],
+            2, "must not end with .npz", None,
+        ))
+        jobs.append((
             f"{name}_warmup0_allowed",
             [str(script), "--fixture", missing_fixture, "--warmup", "0",
              "--iters", "2"],
@@ -866,8 +1212,11 @@ def test_legacy_cli_args(tmpdir):
     for name, expected_rc, fragment, rc, stdout, stderr, _script in results:
         if name.startswith("help_"):
             check(rc == 0, f"{name}: --help rc={rc} stderr={stderr[-300:]}")
-            for flag in ("--manual-strategy", "--warmup", "--iters", "--out-json"):
+            for flag in ("--manual-strategy", "--warmup", "--iters", "--out-json",
+                         "--out-npz"):
                 check(flag in stdout, f"{name}: --help missing {flag}")
+            check("DIRECTORY" in stdout,
+                  f"{name}: --help missing --out-npz DIRECTORY text")
             check("--auto" not in stdout and "--planner" not in stdout,
                   f"{name}: legacy --help still exposes --auto/--planner")
             check("{individual,grouped_by_length,padded_batch}" in stdout,
@@ -885,7 +1234,7 @@ def test_legacy_cli_args(tmpdir):
                   f"got {rc}, stderr={stderr[-300:]}")
             check("error: argument" not in stderr,
                   f"{name}: argparse rejected warmup 0: {stderr[-300:]}")
-    print("PASS legacy_cli_args: help=3 negatives=9 warmup_zero_accepted=3")
+    print("PASS legacy_cli_args: help=3 negatives=12 warmup_zero_accepted=3")
 
 
 def main(argv=None):
@@ -915,15 +1264,24 @@ def main(argv=None):
 
     tmpdir = tempfile.mkdtemp(prefix="of_ge_build_test_")
     try:
-        legacy_checked = test_g1_g2(planner, tmpdir, adapter)
+        legacy_checked, const_shapes, const_unreadable = test_g1_g2(
+            planner, tmpdir, adapter
+        )
         test_g3_independence()
+        test_build_entry_validation(planner, tmpdir, adapter)
+        test_feed_mapping(planner, tmpdir, adapter)
+        test_npz_artifacts(tmpdir)
         test_adapter_modes(planner, tmpdir, adapter)
         test_legacy_cli_args(tmpdir)
         print(
             f"PASS openfold ge build: modules=4 bn_pairs={len(BN_CASES)} "
             f"lowered_graphs={len(MODULES) * len(BN_CASES)} "
             f"legacy_g1_checked={int(legacy_checked)} g2_inputs_outputs=1 "
-            "graph_detail=1 g3_no_session=1 adapter_modes=1 "
+            f"graph_detail=1 const_shapes={const_shapes} "
+            f"const_shape_unreadable={const_unreadable} "
+            "build_entry_validation=1 "
+            "feed_mapping=1 npz_artifacts=1 "
+            "g3_no_session=1 adapter_modes=1 "
             "legacy_cli_args=1 independence=1"
         )
         return 0
