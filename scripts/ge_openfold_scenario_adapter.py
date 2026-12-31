@@ -453,6 +453,8 @@ def _print_json_result(result, out_json):
 def main(argv=None):
     parser = _build_parser()
     args = parser.parse_args(argv)
+    if args.plan_json is not None and not str(args.plan_json).strip():
+        parser.error("--plan-json requires a non-empty path")
     if args.artifact_cache_dir:
         parser.error("--artifact-cache-dir: not supported yet")
     mode_count = int(bool(args.auto)) + int(args.manual_strategy is not None) + int(
