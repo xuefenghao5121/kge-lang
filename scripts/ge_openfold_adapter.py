@@ -8,6 +8,27 @@ from ge.graph import DataType, Tensor, Format, Placement
 from ge.session import Session
 from ge_host_tensor import host_tensor_fast
 
+
+def _nonneg_int(value):
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError) as exc:
+        raise argparse.ArgumentTypeError(f"expected a non-negative integer, got {value!r}") from exc
+    if parsed < 0:
+        raise argparse.ArgumentTypeError(f"expected a non-negative integer, got {value!r}")
+    return parsed
+
+
+def _positive_int(value):
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError) as exc:
+        raise argparse.ArgumentTypeError(f"expected a positive integer, got {value!r}") from exc
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError(f"expected a positive integer, got {value!r}")
+    return parsed
+
+
 def stub():
     if 'attn_core_inplace_cuda' not in sys.modules:
         m=types.ModuleType('attn_core_inplace_cuda'); m.forward=1; m.backward=2; sys.modules['attn_core_inplace_cuda']=m
@@ -77,8 +98,8 @@ def main():
     ap.add_argument('--c_hidden', type=int, default=None)
     ap.add_argument('--manual-strategy', default=None,
                     choices=['individual', 'grouped_by_length', 'padded_batch'])
-    ap.add_argument('--warmup', type=int, default=0)
-    ap.add_argument('--iters', type=int, default=2)
+    ap.add_argument('--warmup', type=_nonneg_int, default=0)
+    ap.add_argument('--iters', type=_positive_int, default=2)
     ap.add_argument('--out-json', default='')
     a = ap.parse_args()
     fx = pickle.load(open(a.fixture, 'rb'))

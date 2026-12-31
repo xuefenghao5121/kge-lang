@@ -1706,6 +1706,11 @@ def validate_lowered_descriptor(descriptor):
             raise LoweringShapeError(
                 f"batch {batch.get('batch_id')}: duplicate graph input names"
             )
+        graph_output_names = [go.get("name") for go in batch.get("graph_outputs", [])]
+        if len(graph_output_names) != len(set(graph_output_names)):
+            raise LoweringShapeError(
+                f"batch {batch.get('batch_id')}: duplicate graph output names"
+            )
         defined = set(graph_input_names)
         for seq, op in enumerate(batch.get("ops", [])):
             if op.get("seq") != seq:
