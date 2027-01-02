@@ -8,6 +8,11 @@ from ge.graph import DataType, Tensor, Format, Placement
 from ge.session import Session
 from ge_host_tensor import host_tensor_fast
 import openfold_npz_artifacts as npz_artifacts
+from ge_openfold_timing import (
+    aggregate_padding,
+    median as _timing_median,
+    padding_fields,
+)
 
 
 def _nonneg_int(value):
@@ -40,6 +45,41 @@ def _out_npz_dir(value):
             "(it must not end with .npz)"
         )
     return str(value)
+
+
+def _validation_failed(res):
+    if not isinstance(res, dict):
+        return False
+    value = res.get("validation_ok")
+    if value is None:
+        return False
+    if isinstance(value, bool):
+        return value is False
+    if isinstance(value, (int, float)):
+        return float(value) == 0.0
+    return False
+
+
+def _validation_exit(res, module_name):
+    if not _validation_failed(res):
+        return 0
+    details = []
+    results = res.get("results") if isinstance(res, dict) else None
+    if isinstance(results, dict):
+        for strategy in sorted(results):
+            block = results.get(strategy)
+            if isinstance(block, dict):
+                details.append(
+                    f"{strategy}:max_abs_err={block.get('max_abs_err')!r}"
+                    f",validation_ok={block.get('validation_ok')!r}"
+                )
+    detail_text = ("; " + "; ".join(details)) if details else ""
+    print(
+        f"validation failed: module={module_name} "
+        f"validation_ok={res.get('validation_ok')!r}{detail_text}",
+        file=sys.stderr,
+    )
+    return 1
 
 
 def stub():
@@ -100,6 +140,32 @@ def load_model(openfold_source,module,cz,ch):
         with torch.no_grad():
             for p in m.parameters(): p.normal_(0,0.02)
         return m,0
+
+
+def _graph_details(graph, specs):
+    counts = {}
+    for node in graph.get_all_nodes():
+        node_type = getattr(node, 'type', type(node).__name__)
+        counts[node_type] = counts.get(node_type, 0) + 1
+    ge_nodes = sum(
+        count for node_type, count in counts.items()
+        if node_type not in ('Data', 'Const', 'NetOutput')
+    )
+    output_names = None
+    try:
+        names = []
+        for node in graph.get_all_nodes():
+            if getattr(node, 'type', None) != 'NetOutput':
+                continue
+            src, _port = node.get_in_data_nodes_and_port_indexes(0)
+            name = getattr(src, 'name', None)
+            if name:
+                names.append(name)
+        if names:
+            output_names = names
+    except Exception:  # noqa: BLE001
+        output_names = None
+    return ge_nodes, counts, [name for name, _shape in specs], output_names
 
 def main():
     ap = argparse.ArgumentParser()
@@ -190,9 +256,8 @@ def main():
         tgc0 = time.perf_counter()
         graph, specs = build_graph(typ, B, L, a.c_z, ch)
         graph_construct_ms = (time.perf_counter() - tgc0) * 1e3
-        ge_nodes = sum(
-            1 for n in graph.get_all_nodes()
-            if getattr(n, 'type', type(n).__name__) not in ('Data', 'Const', 'NetOutput')
+        ge_nodes, node_types, graph_input_names, graph_output_names = (
+            _graph_details(graph, specs)
         )
         tg0 = time.perf_counter()
         sess = Session({'ge.exec.deviceId': '0'})
@@ -210,7 +275,7 @@ def main():
             zb = np.stack([zs[i] for i in ids], axis=0).astype(np.float32)
             m = np.ones((B, L, L), dtype=np.float32)
         vals = params_for()
-        dev = []
+        host_feeds = []
         for name, sh in specs:
             if name == 'z':
                 arr = zb
@@ -222,7 +287,10 @@ def main():
                 arr = np.ascontiguousarray(arr)
             else:
                 arr = vals[name]
-            dev.append(host_tensor_fast(arr))
+            host_feeds.append(arr)
+        th0 = time.perf_counter()
+        dev = [host_tensor_fast(arr) for arr in host_feeds]
+        input_h2d_ms = (time.perf_counter() - th0) * 1e3
         st = torch.npu.Stream()
         tc0 = time.perf_counter()
         out = sess.run_graph_with_stream_async(0, st.npu_stream, dev)
@@ -232,11 +300,18 @@ def main():
             out = sess.run_graph_with_stream_async(0, st.npu_stream, dev)
             st.synchronize()
         ts = []
+        submit_times = []
+        sync_times = []
         for _ in range(a.iters):
             t0 = time.perf_counter()
             out = sess.run_graph_with_stream_async(0, st.npu_stream, dev)
+            t1 = time.perf_counter()
             st.synchronize()
-            ts.append((time.perf_counter() - t0) * 1e3)
+            t2 = time.perf_counter()
+            submit_times.append((t1 - t0) * 1e3)
+            sync_times.append((t2 - t1) * 1e3)
+            ts.append((t2 - t0) * 1e3)
+        td0 = time.perf_counter()
         ov = out[0]
         if hasattr(ov, 'to_host'):
             try:
@@ -244,11 +319,31 @@ def main():
             except Exception:
                 pass
         arr = np.asarray(ov.data if hasattr(ov, 'data') else ov, dtype=np.float32).reshape(B, L, L, a.c_z)
+        d2h_ms = (time.perf_counter() - td0) * 1e3
         ts.sort()
         med = ts[len(ts) // 2] if len(ts) % 2 else 0.5 * (ts[len(ts) // 2 - 1] + ts[len(ts) // 2])
-        return (arr, float(med), float(ts[0]), float(cold_ms),
-                float(graph_build_ms), int(ge_nodes),
-                float(graph_construct_ms))
+        host_submit_ms_median = _timing_median(submit_times)
+        sync_wait_ms_median = _timing_median(sync_times)
+        tt0 = time.perf_counter()
+        del out, ov, dev, st, sess
+        session_teardown_ms = (time.perf_counter() - tt0) * 1e3
+        return {
+            'arr': arr,
+            'steady_median_ms': float(med),
+            'steady_min_ms': float(ts[0]),
+            'cold_ms': float(cold_ms),
+            'graph_build_ms': float(graph_build_ms),
+            'ge_nodes': int(ge_nodes),
+            'graph_construct_ms': float(graph_construct_ms),
+            'input_h2d_ms': float(input_h2d_ms),
+            'd2h_ms': float(d2h_ms),
+            'host_submit_ms_median': float(host_submit_ms_median),
+            'sync_wait_ms_median': float(sync_wait_ms_median),
+            'session_teardown_ms': float(session_teardown_ms),
+            'node_types': node_types,
+            'graph_input_names': graph_input_names,
+            'graph_output_names': graph_output_names,
+        }
 
     def legacy_groups(strat):
         if strat == 'individual':
@@ -266,34 +361,65 @@ def main():
     results = {}
     artifact_entries = []
     for strat in strategies:
+        strategy_start = time.perf_counter()
         groups = legacy_groups(strat)
         total = 0.0
         mint = 0.0
         coldt = 0.0
         grapht = 0.0
         constructt = 0.0
+        input_h2d_total = 0.0
+        d2h_total = 0.0
+        validation_total = 0.0
+        npz_write_total = 0.0
+        teardown_total = 0.0
+        submit_total = 0.0
+        sync_total = 0.0
         maxerr = 0.0
         details = []
         for gidx, (L, ids) in enumerate(groups):
-            arr, ms, mn, cd, gb, gn, gcm = run_group(L, ids, strat)
+            rg = run_group(L, ids, strat)
+            arr = rg['arr']
+            ms = rg['steady_median_ms']
+            mn = rg['steady_min_ms']
+            cd = rg['cold_ms']
+            gb = rg['graph_build_ms']
+            gn = rg['ge_nodes']
+            gcm = rg['graph_construct_ms']
             total += ms
             mint += mn
             coldt += cd
             grapht += gb
             constructt += gcm
+            input_h2d_total += rg['input_h2d_ms']
+            d2h_total += rg['d2h_ms']
+            teardown_total += rg['session_teardown_ms']
+            submit_total += rg['host_submit_ms_median']
+            sync_total += rg['sync_wait_ms_median']
             group_maxerr = 0.0
+            tv0 = time.perf_counter()
+            member_results = []
             for j, i in enumerate(ids):
                 Li = lengths[i]
                 out = arr[j, :Li, :Li, :]
                 err = float(np.abs(out - refs[i]).max())
                 group_maxerr = max(group_maxerr, err)
-                if a.out_npz:
+                member_results.append((j, i, Li, out, err))
+            validation_ms = (time.perf_counter() - tv0) * 1e3
+            validation_total += validation_ms
+            tn0 = time.perf_counter()
+            if a.out_npz:
+                for (j, i, Li, out, err) in member_results:
                     artifact_entries.append(npz_artifacts.save_instance_npz(
                         a.out_npz, strat, gidx, gidx, j, i + 1, Li,
                         out, refs[i], validation_ok=int(err <= 0.05),
                         max_abs_err=err,
                     ))
+            npz_write_ms = (time.perf_counter() - tn0) * 1e3
+            npz_write_total += npz_write_ms
             maxerr = max(maxerr, group_maxerr)
+            detail_lengths = [lengths[i] for i in ids]
+            padding = padding_fields(detail_lengths, len(ids), L)
             details.append({
                 'group_id': gidx,
                 'batch_id': gidx,
@@ -301,22 +427,36 @@ def main():
                 'N': L,
                 'B': len(ids),
                 'instance_ids': [i + 1 for i in ids],
-                'lengths': [lengths[i] for i in ids],
+                'lengths': detail_lengths,
                 'lowering_ms': None,
                 'graph_construct_ms': round(gcm, 4),
                 'graph_build_ms': round(gb, 4),
-                'input_h2d_ms': None,
+                'input_h2d_ms': round(rg['input_h2d_ms'], 4),
                 'cold_ms': round(cd, 4),
                 'steady_median_ms': round(ms, 4),
                 'steady_min_ms': round(mn, 4),
-                'host_submit_ms_median': None,
-                'sync_wait_ms_median': None,
-                'd2h_ms': None,
-                'validation_ms': None,
+                'host_submit_ms_median': round(
+                    rg['host_submit_ms_median'], 4
+                ),
+                'sync_wait_ms_median': round(rg['sync_wait_ms_median'], 4),
+                'd2h_ms': round(rg['d2h_ms'], 4),
+                'validation_ms': round(validation_ms, 4),
+                'npz_write_ms': round(npz_write_ms, 4),
+                'session_teardown_ms': round(
+                    rg['session_teardown_ms'], 4
+                ),
                 'max_abs_err': group_maxerr,
                 'validation_ok': int(group_maxerr <= 0.05),
                 'ge_nodes': gn,
+                'node_types': rg['node_types'],
+                'graph_input_names': rg['graph_input_names'],
+                'graph_output_names': rg['graph_output_names'],
+                'padding_elements': padding['padding_elements'],
+                'valid_elements': padding['valid_elements'],
+                'padding_ratio': padding['padding_ratio'],
             })
+        adapter_e2e_ms = (time.perf_counter() - strategy_start) * 1e3
+        padding_totals = aggregate_padding(details)
         results[strat] = {
             'groups': len(groups),
             'e2e_ms_sum': round(total, 4),
@@ -326,13 +466,19 @@ def main():
             'graph_build_ms_sum': round(grapht, 4),
             'max_abs_err': maxerr,
             'validation_ok': int(maxerr <= 0.05),
-            'host_submit_ms_median_sum': None,
-            'sync_wait_ms_median_sum': None,
+            'host_submit_ms_median_sum': round(submit_total, 4),
+            'sync_wait_ms_median_sum': round(sync_total, 4),
             'lowering_ms_sum': None,
             'graph_construct_ms_sum': round(constructt, 4),
-            'input_h2d_ms_sum': None,
-            'd2h_ms_sum': None,
-            'validation_ms_sum': None,
+            'input_h2d_ms_sum': round(input_h2d_total, 4),
+            'd2h_ms_sum': round(d2h_total, 4),
+            'validation_ms_sum': round(validation_total, 4),
+            'npz_write_ms_sum': round(npz_write_total, 4),
+            'session_teardown_ms_sum': round(teardown_total, 4),
+            'padding_elements': padding_totals['padding_elements'],
+            'valid_elements': padding_totals['valid_elements'],
+            'padding_ratio': padding_totals['padding_ratio'],
+            'adapter_e2e_ms': round(adapter_e2e_ms, 4),
             'group_details': details,
         }
     if a.out_npz:
@@ -358,13 +504,17 @@ def main():
         'results': results,
         'plan_plus_steady_ms': None,
         'validation_ok': int(all(v['validation_ok'] for v in results.values())),
+        'adapter_e2e_ms': round(
+            sum(v['adapter_e2e_ms'] for v in results.values()), 4
+        ),
         'timing_scope': 'input/weight prep, graph build, H2D, D2H and validation are outside steady; steady = run_graph_with_stream_async + synchronize',
     }
     if a.out_json:
         json.dump(res, open(a.out_json, 'w'), indent=2)
     print(json.dumps(res, indent=2))
     GeApi.ge_finalize()
+    return _validation_exit(res, module_name)
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())
