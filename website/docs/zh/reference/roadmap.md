@@ -15,6 +15,7 @@ description: "KGE-LANG 当前能力、进行中的实验、遗留任务、非目
   - MoE / 多塔 / KV / Beam：ACLNN/GE 2×2、同后端口径、KV plan/GE baseline 边界；
   - GNO：强 vectorized baseline、ACLNN、动态 topology 实验；
   - OpenFold：PairTransition、Triangle、TriangleAttention（28 primitives）、EvoformerSmallStack（21 primitives，简化 stack）；ACLNN/GE 真实模块验证与多蛋白同后端 Cold/Steady 表；GE 已具备独立 direct baseline（`ge_direct_baseline`）与 ScenarioPlan→GE lowered 路径（`kge_ge_lowered`）；
+  - OpenFold GE 编排（OF-GE-Orch）：ScenarioPlan 关系账本、5 轮 ABBA 配对、三层归因与边界（O3 真机实验与 O4 文档已完成，O5 待最终审查，见下）；
 - FP32 Cold/Steady 性能协议：warmup/iters、direct baseline、cold execute/sync 拆分、GE graph construct/build/lowering 与 H2D/D2H 单列；validation 在计时外。
 
 ## OpenFold KGE-bound 当前实验状态（已完成）
@@ -38,8 +39,17 @@ description: "KGE-LANG 当前能力、进行中的实验、遗留任务、非目
   - direct cell 标签 `ge_direct_baseline`/`progressive_plan_verified=0`/`kge_bound=0`，lowered cell 标签 `kge_ge_lowered`/`progressive_plan_verified=1`/`kge_bound=1`；
   - 12 个手动差分组合 + 4 个 auto 差分组合各比较 6 个 NPZ 实例，direct-vs-lowered `max_abs_diff=0.0`（门禁 `1e-5`），手动组结构比较全部通过；
   - 新增正式 ScenarioPlan JSON（`scenario_plan_json.hpp`）、planner `--dump-plan-json`、Python 共享 lowering（`kge_ge_lowering.py`）、lowered scenario adapter（`ge_openfold_scenario_adapter.py`）与矩阵驱动（`bench_ai4s_openfold_ge_2x2.py`），并配套 Host 永久测试。
-- 结论：同策略 GE direct/lowered steady 平价；grouped/padded 收益来自策略分组而非 lowering 运行时；`graph_construct_ms`（lowered 约 363–397ms）、`graph_build_ms`（Session+`add_graph`，individual 约 700–721ms）、`lowering_ms`、H2D/D2H 均为 steady 外一次性/数据移动成本。
+- 结论：同策略 GE direct/lowered steady 平价；grouped/padded 收益来自策略分组而非 lowering 运行时；`graph_construct_ms`、`graph_build_ms`（Session+`add_graph`）、`lowering_ms`、H2D/D2H 均为 steady 外一次性/数据移动成本。**Host 口径更正**：T5 lowered `graph_construct_ms` 约 363–397ms 首批次含惰性 `ge.es` import（不是纯 GraphBuilder 成本），T5 lowered `graph_build_ms` 约 700–721ms 的 individual 窗口可能含旧 Session 销毁；O1a 已把它们分别剥离为 `ge_es_import_ms` 与 `session_teardown_ms_sum`，详见下方 OF-GE-Orch 一节。
 - 范围：固定 fixture lengths `59,59,48,48,32,32`、warmup=2/iters=5；A13 边界（`N=1`、`[59,8]`、全唯一长度 e2e）与任意长度泛化未覆盖。T5 对抗复验结论 SHIP（blocker=0/major=0，minor=5/nit=5，作为后续加固项）。
+
+## OF-GE-Orch（O3 真机实验 / O4 文档，已完成；O5 待最终审查）
+
+- **状态**：O1a（账本生成 + 计时窗口修正）、O1b（ABBA 配对 driver）、O2（预 NPU 对抗审查）、O2-F1（O2 blocker/major 修复）、O3（CANN 9.3.0 真机 5 轮实验）均已完成；O4 文档与本页/配套 docmd 页面已交付；O5 最终对抗审查待执行。
+- **证据身份**：基线 commit `a4d78aee9d646b091ff0edc8c923fea952c441a8` + 18 个 dirty worktree 条目的发布快照（`SNAPSHOT.txt` 列 17 项，差异为运行期 `fusion_result.json`，见报告 §8.4）；证据根（仓库外，只读）`/mnt/workspace/xuefenghao/of-ge-2x2-npu/runs/orch-full-20270101T0632Z-a4d78ae`（140 cells、80 differentials、480 个配对 NPZ、140 份 ledger、1,708 行 manifest；`orch.exit=0`、`matrix.exit=0`）；smoke+ 根 `/mnt/workspace/xuefenghao/of-ge-2x2-npu/runs/orch-smoke7-20270101T0631Z-a4d78ae`。
+- **O3 结果**：80/80 差分通过、direct-vs-lowered `max_abs_diff=0.0`；全局 CPU 参考最大观测误差 `3.814697265625e-06`（`0.05` 是门禁而非实测精度）；同策略 lowering vs direct steady 平价；KGE auto 在 20/20 auto cell 选择 `padded_batch`、round-median decision regret 接近 0，但 n=5 全部低置信、不证明稳健加速；grouped/padded 约 2×/6× 收益是物理分组策略收益，不可归因 KGE；当前不能声称端到端 KGE 加速。
+- **Host 口径更正**：旧 T5 `kge_host_extra_ms`（365–415ms 估算，公式 `lowering_ms + lowered graph_construct_ms − direct graph_construct_ms`）在 O1a `disjoint_top_level_v2` 修正前不作为归因依据。新 `host_prepare_ms` 只加互不嵌套的顶层窗口（KGE：`planner_ms + plan_load_ms + lowering_total_ms + graph_construct_ms_sum + graph_build_ms_sum + input_h2d_ms_sum`；direct：`graph_construct_ms_sum + graph_build_ms_sum + input_h2d_ms_sum`），嵌套字段不重复求和；当前 `kge_host_extra_ms` 中位数为正（约 +9 至 +77ms），Host prepare/cold/D2H/validation 与 steady 分开、不得相加。
+- **页面/报告**：[OpenFold GE 编排收益实验](../scenarios/openfold-ge-orchestration.md)；[reports/openfold_ge_orch_benefit.md](../../../../reports/openfold_ge_orch_benefit.md)、[reports/en/openfold_ge_orch_benefit.md](../../../../reports/en/openfold_ge_orch_benefit.md)。
+- **阶段二**：`kge_ge_cached_async`（plan/graph/session cache 与 H2D/run/D2H 异步 overlap，本轮未实现/未验证）；Host 去重加载（拆分 `lowering_total_ms` 内部防御性重新加载/分析）；更大规模/更多长度向量/真实端到端与独立 GE CostModel 标定。
 
 ## 进行中 / 遗留任务
 

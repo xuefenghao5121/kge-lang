@@ -38,6 +38,15 @@ KGE-LANG 将**规划**与**聚合执行**分离：
 
 这种拆分在 Ascend 上很重要：逐关系 executor/stream 会造成 CANN Host 锁竞争与提交爆炸。并行 Host 规划消除竞争，聚合执行降低 launch 数量与 buffer 抖动。
 
+### 关系层级（L0–L3）与语义组 → 物理组
+
+- **L0 `PrimitiveRelation`**：最小可组合的动态操作/视图/读写/依赖实例（`cpp/kge/core/progressive_relation.hpp`），含 op、role、shape/layout、reads/writes、reducer、deps、padding_equivalent、contract 等。
+- **L1 `RelationGroup`（语义关系组）**：合法、可共享、可联合 lowering 的 primitive 集合；OpenFold 中对应 `ScenarioPlan.groups[]`。
+- **L2 `RelationModuleTemplate` / `RelationModuleInstance`**：模板是可复用 primitive DAG、权重绑定与输入输出契约；实例绑定具体 `id`、权重存储、dtype/layout/shape 与 `write_ids`。
+- **L3 `ScenarioPlan`**：`instances + primitives + groups + plan_contract`，是 KGE+GE lowered 路径唯一计划来源，带 `content_fingerprint`、`verified`/`progressive_plan_verified` 门禁。
+
+**语义组到物理执行组的映射**：语义组由 planner 按 role/策略表达（合法关系集合）；物理执行组（GE batch）由 KGE 的 `plan_batches()`（Union-Find 合并同组实例）或 legacy direct adapter 的 `legacy_groups()` 推导，对应一次 GE Graph/Session/run。固定六实例 fixture 下：`individual` 每实例一组（6 个物理组）、`grouped_by_length` 每组 2 实例（3 个物理组）、`padded_batch` 每组 6 实例（1 个物理组，`padding_elements=7268`）。语义组不是 batch/执行组，不得混称。
+
 ## 3. 关系级决策计划
 
 `relation_exec --planner decision` 在物理执行前构建 `DecisionPlan`：
@@ -81,5 +90,14 @@ Dense planner 根据关系工作量估算 serial/parallel 成本并选择策略�
 - Host 打包：`pack_ms`、`host_pre_npu_ms`、`host_span_ms`；
 - 设备/搬运：`h2d_ms`、`launch_ms_total`、`sync_wait_ms`、`d2h_ms`、`e2e_ms`；
 - 复用：`plan_cache_*`、`prepared_mode`、`prepare_ms`、`binding_*`。
+
+### 编排与 Host 诊断指标（OpenFold GE / OF-GE-Orch）
+
+- `planner_ms`：planner 子进程墙钟（含进程创建）；`plan_load_ms`：Python `load_scenario_plan`（解析/指纹/结构校验）；`plan_batches_ms`：`plan_batches()` 从语义组推导物理组；`lowering_ms`：lowering 主体；`lowering_total_ms`：一次完整 lowering 顶层墙钟（含内部 load/analyze/lower/validate，当前含一次防御性重新加载/分析）；`descriptor_validate_ms`：descriptor 校验；
+- `ge_es_import_ms`：首次惰性 `from ge.es import ...`（一次性，从构图窗口剥离）；`graph_construct_ms_sum`：GraphBuilder 构图（不含 import）；`graph_build_ms_sum`：`Session(...)` 创建 + `add_graph`（含 GE runtime graph registration，不是纯 Python/CPU 时间）；`session_teardown_ms_sum`：旧 Session/out/dev/stream 销毁（出窗单列）；
+- `input_h2d_ms_sum` / `d2h_ms_sum`：输入/权重 H2D 与输出回读 D2H；`validation_ms_sum`：与 CPU 参考比较；`max_abs_err`：观测最大误差（`0.05` 是宽松门禁而非实测精度）；`npz_write_ms_sum`：NPZ 写盘；
+- `host_prepare_ms`：`disjoint_top_level_v2` 顶层互不嵌套窗口之和（KGE：`planner_ms + plan_load_ms + lowering_total_ms + graph_construct_ms_sum + graph_build_ms_sum + input_h2d_ms_sum`；direct：`graph_construct_ms_sum + graph_build_ms_sum + input_h2d_ms_sum`），嵌套字段不重复求和，Host prepare 不得与 steady 相加；
+- `kge_host_extra_ms`：同策略 KGE 与 direct 的 `host_prepare_ms` 之差；正值是 KGE 额外 Host 成本；旧 T5 公式在 O1a 修正前不作为归因依据；
+- `adapter_e2e_ms`：adapter 内部粗粒度 sanity window（跨 direct/KGE 不可严格直接比较）；`e2e_ms_sum` 遗留键当前等于 steady。
 
 不要仅凭 E2E 判断 Host 侧优化，详见[方法论与协议](benchmarks/methodology.md)。

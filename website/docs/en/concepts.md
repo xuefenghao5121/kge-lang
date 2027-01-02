@@ -38,6 +38,15 @@ Layer 2: Aggregate Execution
 
 Why this split matters on Ascend: per-relation executors/streams contend on CANN Host locks and inflate submissions. Parallel Host planning removes that contention; aggregate execution reduces launch count and buffer churn.
 
+### Relation hierarchy (L0–L3) and semantic-to-physical groups
+
+- **L0 `PrimitiveRelation`**: the smallest composable dynamic operation/view/read-write/dependency instance (`cpp/kge/core/progressive_relation.hpp`), carrying op, role, shape/layout, reads/writes, reducer, deps, padding_equivalent, contract, and so on.
+- **L1 `RelationGroup` (semantic relation group)**: a legal, shareable, jointly lowerable primitive set; in OpenFold it corresponds to `ScenarioPlan.groups[]`.
+- **L2 `RelationModuleTemplate` / `RelationModuleInstance`**: a template is a reusable primitive DAG with weight bindings and input/output contracts; an instance binds concrete `id`, weight storage, dtype/layout/shape, and `write_ids`.
+- **L3 `ScenarioPlan`**: `instances + primitives + groups + plan_contract`, the sole plan source for the KGE+GE lowered path, with `content_fingerprint` and `verified`/`progressive_plan_verified` gates.
+
+**Semantic-to-physical group mapping**: semantic groups are expressed by the planner by role/strategy (legal relation sets); physical execution groups (GE batches) are derived by KGE's `plan_batches()` (Union-Find over instances sharing a group) or the legacy direct adapters' `legacy_groups()`, corresponding to one GE Graph/Session/run. On the fixed six-instance fixture: `individual` has one group per instance (6 physical groups), `grouped_by_length` has 2 instances per group (3 physical groups), and `padded_batch` has 6 instances per group (1 physical group, `padding_elements=7268`). A semantic group is not a batch/execution group and must not be called one.
+
 ## 3. Relation-level decision plans
 
 `relation_exec --planner decision` builds a `DecisionPlan` before physical execution:
@@ -81,5 +90,14 @@ Because the goal is Host overhead, reports separate:
 - Host packing: `pack_ms`, `host_pre_npu_ms`, `host_span_ms`;
 - Device/transport: `h2d_ms`, `launch_ms_total`, `sync_wait_ms`, `d2h_ms`, `e2e_ms`;
 - Reuse: `plan_cache_*`, `prepared_mode`, `prepare_ms`, `binding_*`.
+
+### Orchestration and Host diagnostic metrics (OpenFold GE / OF-GE-Orch)
+
+- `planner_ms`: planner subprocess wall time (including process creation); `plan_load_ms`: Python `load_scenario_plan` (parse/fingerprint/structure validation); `plan_batches_ms`: `plan_batches()` derives physical groups from semantic groups; `lowering_ms`: lowering body; `lowering_total_ms`: top-level wall time of one full lowering call (including internal load/analyze/lower/validate, currently one defensive reload/analysis); `descriptor_validate_ms`: descriptor validation;
+- `ge_es_import_ms`: first lazy `from ge.es import ...` (one-time, stripped from the construction window); `graph_construct_ms_sum`: GraphBuilder construction (excluding import); `graph_build_ms_sum`: `Session(...)` creation + `add_graph` (including GE runtime graph registration, not pure Python/CPU time); `session_teardown_ms_sum`: old Session/out/dev/stream destruction (excluded from the window and reported separately);
+- `input_h2d_ms_sum` / `d2h_ms_sum`: input/weight H2D and output readback D2H; `validation_ms_sum`: comparison against the CPU reference; `max_abs_err`: observed maximum error (`0.05` is a loose gate, not measured precision); `npz_write_ms_sum`: NPZ writing;
+- `host_prepare_ms`: sum of disjoint top-level `disjoint_top_level_v2` windows (KGE: `planner_ms + plan_load_ms + lowering_total_ms + graph_construct_ms_sum + graph_build_ms_sum + input_h2d_ms_sum`; direct: `graph_construct_ms_sum + graph_build_ms_sum + input_h2d_ms_sum`); nested fields are not summed again, and Host prepare must not be added to steady;
+- `kge_host_extra_ms`: same-strategy KGE minus direct `host_prepare_ms`; a positive value is KGE's extra Host cost; the old T5 formula is not an attribution basis before O1a's correction;
+- `adapter_e2e_ms`: coarse adapter-internal sanity window (not strictly comparable across direct/KGE); the legacy `e2e_ms_sum` currently equals steady.
 
 Never use E2E alone to judge Host-only improvements; see [Methodology](benchmarks/methodology.md).
