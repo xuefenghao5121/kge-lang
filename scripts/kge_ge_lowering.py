@@ -1629,7 +1629,9 @@ class _BatchLowerer:
 def lower_openfold_scenario(plan):
     """Lower a (loaded or raw) ScenarioPlan dict into GE batch descriptors."""
     start = time.perf_counter()
+    t_load = time.perf_counter()
     full = load_scenario_plan(plan)
+    load_plan_ms = (time.perf_counter() - t_load) * 1000.0
     module = full["module"]
     if module not in _OPENFOLD_TEMPLATES:
         raise LoweringUnsupportedError(f"unsupported template: {module!r}")
@@ -1668,7 +1670,10 @@ def lower_openfold_scenario(plan):
         if "head_dim" in module_params:
             symbols["D"] = param_int("head_dim")
 
+    t_analyze = time.perf_counter()
     analysis = _analyze_plan_batches(full)
+    analyze_ms = (time.perf_counter() - t_analyze) * 1000.0
+    t_lower = time.perf_counter()
     batches = []
     for batch in analysis["batches"]:
         batch_symbols = dict(symbols)
@@ -1678,6 +1683,7 @@ def lower_openfold_scenario(plan):
             full, batch, batch_symbols, module, analysis["template_layers"]
         )
         batches.append(lowerer.lower())
+    lower_batches_ms = (time.perf_counter() - t_lower) * 1000.0
     lowering_ms = (time.perf_counter() - start) * 1000.0
     descriptor = {
         "version": OPENFOLD_LOWERING_VERSION,
@@ -1693,7 +1699,17 @@ def lower_openfold_scenario(plan):
         "batches": batches,
         "lowering_ms": lowering_ms,
     }
+    t_validate = time.perf_counter()
     validate_lowered_descriptor(descriptor)
+    validate_ms = (time.perf_counter() - t_validate) * 1000.0
+    descriptor["timing_ms"] = {
+        "load_plan_ms": load_plan_ms,
+        "plan_batches_ms": analyze_ms,
+        "lower_ms": lower_batches_ms,
+        "lowering_before_validate_ms": lowering_ms,
+        "descriptor_validate_ms": validate_ms,
+        "total_ms": (time.perf_counter() - start) * 1000.0,
+    }
     return descriptor
 
 

@@ -28,6 +28,7 @@ if SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, SCRIPTS_DIR)
 
 import kge_ge_lowering as lowering  # noqa: E402
+import ge_openfold_timing as timing  # noqa: E402
 
 TIMING_SCOPE = (
     "input/weight prep, lowering, graph construct, graph build, H2D, D2H and "
@@ -87,13 +88,20 @@ def _parse_lengths(text):
     return lengths
 
 
+_GE_API = None
+
+
 def _load_ge_api():
+    global _GE_API
+    if _GE_API is not None:
+        return _GE_API
     # GE's ES plugin loader logs informational lines to stdout at import time;
     # capture them so adapter stdout remains a parseable JSON document.
     with contextlib.redirect_stdout(io.StringIO()):
         from ge.es import GraphBuilder, nn as es_nn, math as es_math
         from ge.graph import DataType
-    return GraphBuilder, es_nn, es_math, DataType
+    _GE_API = (GraphBuilder, es_nn, es_math, DataType)
+    return _GE_API
 
 
 def _node_type(node):
@@ -301,15 +309,25 @@ def _acquire_plan(args, planner_path, template_type, lengths, planner_params):
     tmpdir = tempfile.mkdtemp(prefix="of_ge_plan_")
     tmp_path = os.path.join(tmpdir, "scenario_plan.json")
     try:
+        t_total = time.perf_counter()
         if args.plan_json is not None:
             plan_path = args.plan_json
-            t0 = time.perf_counter()
+            t_load = time.perf_counter()
             plan = lowering.load_scenario_plan(plan_path)
+            plan_load_ms = (time.perf_counter() - t_load) * 1000.0
+            t_l2 = time.perf_counter()
             l2 = _l2_reverify(planner_path, plan_path, plan)
-            plan_ms = (time.perf_counter() - t0) * 1000.0
-            return plan, None, l2, plan_ms
+            l2_ms = (time.perf_counter() - t_l2) * 1000.0
+            plan_ms = (time.perf_counter() - t_total) * 1000.0
+            plan_timing = {
+                "plan_ms": plan_ms,
+                "planner_ms": l2_ms,
+                "plan_load_ms": plan_load_ms,
+                "l2_reverify_ms": l2_ms,
+            }
+            return plan, None, l2, plan_timing
         strategy = None if args.auto else lowering.DISPLAY_TO_PLANNER[args.manual_strategy]
-        t0 = time.perf_counter()
+        t_planner = time.perf_counter()
         summary = lowering.run_planner(
             planner_path,
             template_type,
@@ -318,12 +336,15 @@ def _acquire_plan(args, planner_path, template_type, lengths, planner_params):
             dump_plan_json=tmp_path,
             module_params=planner_params,
         )
+        planner_ms = (time.perf_counter() - t_planner) * 1000.0
         for key in ("module", "strategy", "verified", "content_fingerprint"):
             if key not in summary:
                 raise RuntimeError(f"planner summary missing required key {key!r}")
         if summary.get("verified") != 1:
             raise RuntimeError(f"planner reported verified={summary.get('verified')!r}")
+        t_load = time.perf_counter()
         plan = lowering.load_scenario_plan(tmp_path)
+        plan_load_ms = (time.perf_counter() - t_load) * 1000.0
         if summary["content_fingerprint"] != plan["fingerprints"]["content"]:
             raise RuntimeError(
                 "planner summary content_fingerprint does not match dumped plan JSON"
@@ -342,8 +363,14 @@ def _acquire_plan(args, planner_path, template_type, lengths, planner_params):
                     f"auto strategy mapping mismatch: summary="
                     f"{summary.get('mapped_strategy')!r} plan={expected_mapped!r}"
                 )
-        plan_ms = (time.perf_counter() - t0) * 1000.0
-        return plan, summary, None, plan_ms
+        plan_ms = (time.perf_counter() - t_total) * 1000.0
+        plan_timing = {
+            "plan_ms": plan_ms,
+            "planner_ms": planner_ms,
+            "plan_load_ms": plan_load_ms,
+            "l2_reverify_ms": None,
+        }
+        return plan, summary, None, plan_timing
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
 
@@ -363,6 +390,8 @@ def _planner_block(summary, l2, plan):
             "cold_plan_ms": summary.get("cold_plan_ms", 0.0),
             "cache_hit_median_ms": summary.get("cache_hit_median_ms", 0.0),
             "estimated_ms": summary.get("estimated_ms", 0.0),
+            "estimated_by_strategy": summary.get("estimated_by_strategy", {}),
+            "forced": int(summary.get("forced", 0)),
             "content_fingerprint": plan["fingerprints"]["content"],
             "legacy_fingerprint": str(plan["fingerprints"].get("legacy_scenario")),
             "build_ms_by_strategy": summary.get("build_ms_by_strategy", {}),
@@ -382,6 +411,8 @@ def _planner_block(summary, l2, plan):
         "cold_plan_ms": (l2 or {}).get("cold_plan_ms", 0.0),
         "cache_hit_median_ms": (l2 or {}).get("cache_hit_median_ms", 0.0),
         "estimated_ms": (l2 or {}).get("estimated_ms", 0.0),
+        "estimated_by_strategy": (l2 or {}).get("estimated_by_strategy", {}),
+        "forced": int((l2 or {}).get("forced", 0)),
         "content_fingerprint": plan["fingerprints"]["content"],
         "legacy_fingerprint": str(plan["fingerprints"].get("legacy_scenario")),
         "build_ms_by_strategy": {},
@@ -831,6 +862,7 @@ def _run_device_lowered(
     built_batches, args, module_key, module_params, lengths, strategy_key
 ):
     """Execute every lowered batch through a real GE Session and validate."""
+    t_prepare = time.perf_counter()
     torch, acl = _require_device_runtime()
     import openfold_npz_artifacts as npz_artifacts
     from ge.ge_global import GeApi
@@ -846,6 +878,7 @@ def _run_device_lowered(
         refs, zs, params = _build_reference_bundle(
             module_key, args, fx, lengths, module_params
         )
+        runtime_prepare_ms = (time.perf_counter() - t_prepare) * 1000.0
         metrics = {}
         artifact_entries = []
         for built in built_batches:
@@ -880,15 +913,23 @@ def _run_device_lowered(
                 )
                 stream.synchronize()
             steady_times = []
+            submit_times = []
+            sync_times = []
             for _ in range(args.iters):
                 t0 = time.perf_counter()
                 out = sess.run_graph_with_stream_async(
                     0, stream.npu_stream, dev
                 )
+                t1 = time.perf_counter()
                 stream.synchronize()
-                steady_times.append((time.perf_counter() - t0) * 1000.0)
+                t2 = time.perf_counter()
+                submit_times.append((t1 - t0) * 1000.0)
+                sync_times.append((t2 - t1) * 1000.0)
+                steady_times.append((t2 - t0) * 1000.0)
             steady_median_ms = _median(steady_times)
             steady_min_ms = min(steady_times)
+            host_submit_ms_median = _median(submit_times)
+            sync_wait_ms_median = _median(sync_times)
 
             out_specs = batch.get("graph_outputs", [])
             if len(out_specs) == 0:
@@ -944,6 +985,7 @@ def _run_device_lowered(
                 )
             validation_ok = int(all(member[6] for member in members))
             validation_ms = (time.perf_counter() - t0) * 1000.0
+            t0 = time.perf_counter()
             if args.out_npz:
                 for (j, instance_id, length, out_slice, ref, err, err_ok) in members:
                     artifact_entries.append(npz_artifacts.save_instance_npz(
@@ -959,20 +1001,35 @@ def _run_device_lowered(
                         validation_ok=err_ok,
                         max_abs_err=err,
                     ))
+            npz_write_ms = (time.perf_counter() - t0) * 1000.0
+            t0 = time.perf_counter()
+            del out, dev, stream, sess, ov
+            session_teardown_ms = (time.perf_counter() - t0) * 1000.0
             metrics[batch_id] = {
                 "graph_build_ms": graph_build_ms,
                 "input_h2d_ms": input_h2d_ms,
                 "cold_ms": cold_ms,
                 "steady_median_ms": steady_median_ms,
                 "steady_min_ms": steady_min_ms,
+                "host_submit_ms_median": host_submit_ms_median,
+                "sync_wait_ms_median": sync_wait_ms_median,
                 "d2h_ms": d2h_ms,
                 "validation_ms": validation_ms,
+                "npz_write_ms": npz_write_ms,
+                "session_teardown_ms": session_teardown_ms,
                 "max_abs_err": group_err,
                 "validation_ok": validation_ok,
             }
+        npz_index_write_ms = None
         if args.out_npz:
+            t0 = time.perf_counter()
             npz_artifacts.write_index(args.out_npz, artifact_entries)
-        return metrics
+            npz_index_write_ms = (time.perf_counter() - t0) * 1000.0
+        meta = {
+            "runtime_prepare_ms": runtime_prepare_ms,
+            "npz_index_write_ms": npz_index_write_ms,
+        }
+        return metrics, meta
     finally:
         try:
             GeApi.ge_finalize()
@@ -1001,6 +1058,8 @@ def _build_parser():
         default=None,
     )
     parser.add_argument("--plan-json", default=None)
+    parser.add_argument("--plan-out", default=None)
+    parser.add_argument("--descriptor-out", default=None)
     parser.add_argument(
         "--planner",
         default=os.path.join(ROOT, "cpp", "adapters", "ai4s", "openfold_kge_planner_cli"),
@@ -1037,11 +1096,29 @@ def _print_json_result(result, out_json):
     print(text)
 
 
+def _write_json_file(path, payload, flag):
+    if path is None:
+        return
+    try:
+        parent = os.path.dirname(os.path.abspath(str(path)))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+    except (OSError, TypeError, ValueError) as exc:
+        raise RuntimeError(f"failed to write {flag} {path!r}: {exc}") from exc
+
+
 def main(argv=None):
     parser = _build_parser()
     args = parser.parse_args(argv)
     if args.plan_json is not None and not str(args.plan_json).strip():
         parser.error("--plan-json requires a non-empty path")
+    if args.plan_out is not None and not str(args.plan_out).strip():
+        parser.error("--plan-out requires a non-empty path")
+    if args.descriptor_out is not None and not str(args.descriptor_out).strip():
+        parser.error("--descriptor-out requires a non-empty path")
     if args.artifact_cache_dir:
         parser.error("--artifact-cache-dir: not supported yet")
     mode_count = int(bool(args.auto)) + int(args.manual_strategy is not None) + int(
@@ -1072,21 +1149,47 @@ def main(argv=None):
     _output_params, planner_params = _planner_params(
         module_key, args.c_z, args.c_hidden, args.heads, args.head_dim
     )
+    adapter_start = time.perf_counter()
     try:
-        plan, summary, l2, plan_ms = _acquire_plan(
+        plan, summary, l2, plan_timing = _acquire_plan(
             args, planner_path, template_type, lengths, planner_params
         )
+        plan_ms = plan_timing["plan_ms"]
         if plan["module"] != template_type:
             raise RuntimeError(
                 f"plan module {plan['module']!r} does not match --module "
                 f"{module_key!r} ({template_type!r})"
             )
+        _write_json_file(args.plan_out, plan, "--plan-out")
         module_params = _effective_module_params(plan, module_key, args)
-        batches_meta = lowering.plan_batches(plan)
+        t0 = time.perf_counter()
         descriptor = lowering.lower_openfold_scenario(plan)
-        if len(batches_meta) != len(descriptor["batches"]):
-            raise RuntimeError("plan_batches/lowering batch count mismatch")
+        lowering_total_ms = (time.perf_counter() - t0) * 1000.0
+        descriptor_batches = descriptor.get("batches")
+        if not isinstance(descriptor_batches, list) or not descriptor_batches:
+            raise RuntimeError("lowered descriptor has no batches")
+        # lower_openfold_scenario already runs validate_lowered_descriptor;
+        # re-run it defensively so a partial/tampered descriptor can never
+        # reach graph construction. This validation is outside the
+        # host_prepare lowering_total_ms window.
+        lowering.validate_lowered_descriptor(descriptor)
+        _write_json_file(args.descriptor_out, descriptor, "--descriptor-out")
         lowering_ms = descriptor["lowering_ms"]
+        desc_timing = (
+            descriptor.get("timing_ms")
+            if isinstance(descriptor.get("timing_ms"), dict) else {}
+        )
+        lowering_body_ms = desc_timing.get("lower_ms")
+        if lowering_body_ms is None:
+            lowering_body_ms = lowering_ms
+        descriptor_validate_ms = desc_timing.get("descriptor_validate_ms")
+        internal_load_plan_ms = desc_timing.get("load_plan_ms")
+        internal_plan_batches_ms = desc_timing.get("plan_batches_ms")
+        lowering_before_validate_ms = desc_timing.get(
+            "lowering_before_validate_ms"
+        )
+        if lowering_before_validate_ms is None:
+            lowering_before_validate_ms = lowering_ms
         residues = [int(req["residue_length"]) for req in plan["requests"]]
         plan_lengths = [None] * len(plan["requests"])
         for req in plan["requests"]:
@@ -1115,6 +1218,12 @@ def main(argv=None):
             "primitives": len(plan["primitives"]),
             "groups": len(plan["groups"]),
             "plan_ms": round(plan_ms, 6),
+            "planner_ms": round(plan_timing["planner_ms"], 6),
+            "plan_load_ms": round(plan_timing["plan_load_ms"], 6),
+            "l2_reverify_ms": (
+                round(plan_timing["l2_reverify_ms"], 6)
+                if plan_timing.get("l2_reverify_ms") is not None else None
+            ),
             "gate": {
                 "schema_ok": 1,
                 "fingerprint_ok": 1,
@@ -1125,12 +1234,38 @@ def main(argv=None):
         lowering_block = {
             "version": descriptor["version"],
             "ms": round(lowering_ms, 6),
+            "lowering_ms": round(lowering_body_ms, 6),
+            "lowering_body_ms": round(lowering_body_ms, 6),
+            "lowering_before_validate_ms": round(
+                float(lowering_before_validate_ms), 6
+            ),
+            "plan_batches_ms": (
+                round(float(internal_plan_batches_ms), 6)
+                if internal_plan_batches_ms is not None else None
+            ),
+            "descriptor_validate_ms": (
+                round(descriptor_validate_ms, 6)
+                if descriptor_validate_ms is not None else None
+            ),
+            "internal_load_plan_ms": (
+                round(internal_load_plan_ms, 6)
+                if internal_load_plan_ms is not None else None
+            ),
+            "internal_plan_batches_ms": (
+                round(internal_plan_batches_ms, 6)
+                if internal_plan_batches_ms is not None else None
+            ),
+            "total_ms": round(lowering_total_ms, 6),
             "strategy_inferred": descriptor["strategy_inferred"],
             "strategy_degenerate": bool(descriptor["strategy_degenerate"]),
-            "batches": len(descriptor["batches"]),
-            "ops_per_batch": [len(b["ops"]) for b in descriptor["batches"]],
+            "batches": len(descriptor_batches),
+            "ops_per_batch": [len(b["ops"]) for b in descriptor_batches],
             "unsupported": [],
         }
+
+        t0 = time.perf_counter()
+        _load_ge_api()
+        ge_es_import_ms = (time.perf_counter() - t0) * 1000.0
 
         built_batches = []
         for batch_descriptor in descriptor["batches"]:
@@ -1151,14 +1286,29 @@ def main(argv=None):
 
         strategy_key = descriptor["strategy_inferred"]
         device_metrics = {}
+        device_meta = {}
         if not args.build_only:
-            device_metrics = _run_device_lowered(
+            device_metrics, device_meta = _run_device_lowered(
                 built_batches, args, module_key, module_params, plan_lengths,
                 strategy_key,
             )
+        adapter_end = time.perf_counter()
+        runtime_prepare_ms = (
+            device_meta.get("runtime_prepare_ms", 0.0)
+            if device_metrics else 0.0
+        )
+        adapter_e2e_ms = max(
+            0.0,
+            (adapter_end - adapter_start) * 1000.0
+            - float(runtime_prepare_ms)
+            - float(ge_es_import_ms),
+        )
         group_details = []
         for built in built_batches:
             batch = built["descriptor"]
+            padding = timing.padding_fields(
+                batch["lengths"], batch["B"], batch["N"]
+            )
             detail = {
                 "batch_id": batch["batch_id"],
                 "N": batch["N"],
@@ -1176,12 +1326,17 @@ def main(argv=None):
                 "sync_wait_ms_median": None,
                 "d2h_ms": None,
                 "validation_ms": None,
+                "npz_write_ms": None,
+                "session_teardown_ms": None,
                 "max_abs_err": None,
                 "validation_ok": 0,
                 "ge_nodes": built["ge_nodes"],
                 "graph_input_names": built["input_names"],
                 "graph_output_names": built["output_names"],
                 "node_types": built["node_summary"],
+                "padding_elements": padding["padding_elements"],
+                "valid_elements": padding["valid_elements"],
+                "padding_ratio": padding["padding_ratio"],
             }
             metrics = device_metrics.get(int(batch["batch_id"]))
             if metrics is not None:
@@ -1191,12 +1346,23 @@ def main(argv=None):
                     "cold_ms": round(metrics["cold_ms"], 4),
                     "steady_median_ms": round(metrics["steady_median_ms"], 4),
                     "steady_min_ms": round(metrics["steady_min_ms"], 4),
+                    "host_submit_ms_median": round(
+                        metrics["host_submit_ms_median"], 4
+                    ),
+                    "sync_wait_ms_median": round(
+                        metrics["sync_wait_ms_median"], 4
+                    ),
                     "d2h_ms": round(metrics["d2h_ms"], 4),
                     "validation_ms": round(metrics["validation_ms"], 4),
+                    "npz_write_ms": round(metrics["npz_write_ms"], 4),
+                    "session_teardown_ms": round(
+                        metrics["session_teardown_ms"], 4
+                    ),
                     "max_abs_err": metrics["max_abs_err"],
                     "validation_ok": int(metrics["validation_ok"]),
                 })
             group_details.append(detail)
+        padding_totals = timing.aggregate_padding(group_details)
         if device_metrics:
             ordered_metrics = [
                 device_metrics[int(built["descriptor"]["batch_id"])]
@@ -1224,8 +1390,18 @@ def main(argv=None):
                 "validation_ok": int(all(
                     metric["validation_ok"] for metric in ordered_metrics
                 )),
-                "host_submit_ms_median_sum": None,
-                "sync_wait_ms_median_sum": None,
+                "host_submit_ms_median_sum": round(
+                    sum(
+                        metric["host_submit_ms_median"]
+                        for metric in ordered_metrics
+                    ), 4
+                ),
+                "sync_wait_ms_median_sum": round(
+                    sum(
+                        metric["sync_wait_ms_median"]
+                        for metric in ordered_metrics
+                    ), 4
+                ),
                 "lowering_ms_sum": round(lowering_ms, 6),
                 "graph_construct_ms_sum": round(
                     sum(b["graph_construct_ms"] for b in built_batches), 4
@@ -1239,6 +1415,24 @@ def main(argv=None):
                 "validation_ms_sum": round(
                     sum(metric["validation_ms"] for metric in ordered_metrics), 4
                 ),
+                "session_teardown_ms_sum": round(
+                    sum(
+                        metric["session_teardown_ms"]
+                        for metric in ordered_metrics
+                    ), 4
+                ),
+                "npz_write_ms_sum": round(
+                    sum(metric["npz_write_ms"] for metric in ordered_metrics), 4
+                ),
+                "npz_index_write_ms": (
+                    round(device_meta["npz_index_write_ms"], 4)
+                    if device_meta.get("npz_index_write_ms") is not None
+                    else None
+                ),
+                "adapter_e2e_ms": round(adapter_e2e_ms, 4),
+                "padding_elements": padding_totals["padding_elements"],
+                "valid_elements": padding_totals["valid_elements"],
+                "padding_ratio": padding_totals["padding_ratio"],
                 "group_details": group_details,
             }
         else:
@@ -1260,6 +1454,13 @@ def main(argv=None):
                 "input_h2d_ms_sum": None,
                 "d2h_ms_sum": None,
                 "validation_ms_sum": None,
+                "session_teardown_ms_sum": None,
+                "npz_write_ms_sum": None,
+                "npz_index_write_ms": None,
+                "adapter_e2e_ms": round(adapter_e2e_ms, 4),
+                "padding_elements": padding_totals["padding_elements"],
+                "valid_elements": padding_totals["valid_elements"],
+                "padding_ratio": padding_totals["padding_ratio"],
                 "group_details": group_details,
             }
         results = {strategy_key: result_entry}
@@ -1300,6 +1501,8 @@ def main(argv=None):
             "validation_ok": validation_ok,
             "timing_scope": TIMING_SCOPE,
             "build_only": int(bool(args.build_only)),
+            "ge_es_import_ms": round(ge_es_import_ms, 4),
+            "adapter_e2e_ms": round(adapter_e2e_ms, 4),
         }
         _print_json_result(result, args.out_json)
         if args.build_only:
