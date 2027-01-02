@@ -32,7 +32,8 @@ Completed:
 - Auto-planned execution (`--auto`) drives ACLNN/GE; dynamic-input/plan-cache amortized e2e table recorded;
 - Same-strategy manual baseline comparison: same-strategy KGE execution is flat vs manual; no independent runtime speedup. KGE-bound net value is automatic selection, verification and cache reuse, not same-strategy speedup;
 - The OF-GE-2x2 strict matrix is complete at `2c3032d` and passed independent review: 4 modules × 3 strategies × direct/lowered = 24 cells, plus 4 auto cells; 28/28 passed, and both the 12 manual and 4 auto NPZ differentials were 0.0 on CANN 9.3.0. See the [OF-GE-2x2 validation report](reports/en/openfold_ge_2x2_validation.md);
-- Chinese/English docmd reorganized with code walkthroughs, results and boundaries.
+- **OF-GE-Orch (OpenFold GE orchestration benefit attribution, CANN 9.3.0, five ABBA rounds; evidence run `orch-full-20270101T0632Z-a4d78ae`)**: 4 modules × 7 variants × 5 rounds = **140 cells**, **80 differentials**, **480 direct-vs-lowered NPZ file pairs** (direct/lowered diff **0.0**, 80/80 `structure_ok=true`); the O5 final review verdict is **PASS** (open blocker/major/minor = 0/0/0 after O5-F1). Same-strategy **steady parity** holds; the ~2x/6x grouped/padded decrease is a physical grouping strategy gain equally available with manual direct strategies and is **not KGE-attributable**, while median KGE Host prepare is positive (about +9 to +77ms, a cost, not a gain). The workload is a fixed six-instance fixture (lengths `59,59,48,48,32,32`) plus four small real modules; it **cannot be extrapolated to full OpenFold/AlphaFold end-to-end and no KGE-specific E2E speedup is claimed**; plan/graph/session cache and async overlap (`kge_ge_cached_async`) were not implemented or validated in this run. See the Pages scenario page <https://xuefenghao5121.github.io/kge-lang/scenarios/openfold-ge-orchestration/>, the [English report](reports/en/openfold_ge_orch_benefit.md), the [Chinese report (中文)](reports/openfold_ge_orch_benefit.md), and the [O5 final review (Chinese-only)](reports/orca_of_ge_orch_o5_final_review.md);
+- Chinese/English docmd reorganized with code walkthroughs, results and boundaries; `website/scripts/check-doc-links.mjs` adds zero-dependency gates for source-tree links/zh-en parity and built-site links.
 
 Boundaries / pending:
 
@@ -51,14 +52,17 @@ Boundaries / pending:
 - Local validate/preview:
 ```bash
 cd website
-npm install
+npm ci
+npm run check:docs   # source-tree Markdown links + zh/en route/navigation parity
 npm run validate
 npm run dev
 npm run build        # outputs website/site/
+npm run check:site   # built-HTML local-link gate
 ```
 Key pages:
 
 - Scenarios: [website/docs/en/scenarios/index.md](website/docs/en/scenarios/index.md)
+- OpenFold GE Orchestration Benefit (OF-GE-Orch: 140 cells / 80 differentials / O5 PASS): [website/docs/en/scenarios/openfold-ge-orchestration.md](website/docs/en/scenarios/openfold-ge-orchestration.md) ([Pages](https://xuefenghao5121.github.io/kge-lang/scenarios/openfold-ge-orchestration/))
 - OpenFold (code walkthrough + KGE-bound results): [website/docs/en/scenarios/ai4s-openfold.md](website/docs/en/scenarios/ai4s-openfold.md)
 - GNO / MoE/KV/Beam: [website/docs/en/scenarios/ai4s-gno.md](website/docs/en/scenarios/ai4s-gno.md), [website/docs/en/scenarios/moe-kv-beam.md](website/docs/en/scenarios/moe-kv-beam.md)
 - Architecture: [website/docs/en/internals/architecture.md](website/docs/en/internals/architecture.md)
@@ -106,8 +110,8 @@ python3 scripts/test_openfold_ge_2x2_matrix.py --planner /tmp/openfold_kge_plann
 bash cpp/adapters/ai4s/build_openfold_kge_planner.sh
 python3 scripts/bench_ai4s_openfold_kge_bound.py --repeat 1000
 
-# docmd validation
-cd website && npm run validate
+# Documentation checks (source links/parity + docmd validate + built-site links)
+cd website && npm run check:docs && npm run validate && npm run build && npm run check:site
 ```
 
 See the docmd OpenFold page and `scripts/bench_ai4s_openfold_*.py` for real-device commands.

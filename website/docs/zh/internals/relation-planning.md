@@ -67,7 +67,7 @@ ExecutionPlan {
 
 ## OpenFold ScenarioPlan → GE 物理组
 
-OpenFold GE lowered 路径在 `scripts/kge_ge_lowering.py` 中把 `ScenarioPlan.groups[]`（语义关系组）通过 `plan_batches()`（核心 `_analyze_plan_batches`）推导为物理执行组（GE batch）；设计背景见 [docs/design/of_ge_orchestration_benefit.md](../../../../docs/design/of_ge_orchestration_benefit.md)，实验见[OpenFold GE 编排收益实验](../scenarios/openfold-ge-orchestration.md)。
+OpenFold GE lowered 路径在 `scripts/kge_ge_lowering.py` 中把 `ScenarioPlan.groups[]`（语义关系组）通过 `plan_batches()`（核心 `_analyze_plan_batches`）推导为物理执行组（GE batch）；设计背景见 [docs/design/of_ge_orchestration_benefit.md](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/docs/design/of_ge_orchestration_benefit.md)，实验见[OpenFold GE 编排收益实验](../scenarios/openfold-ge-orchestration.md)。
 
 1. **Union-Find / 等价约束**：对实例建立并查集，把同一语义组内 primitive 所属实例合并，并按分量内最小实例索引排序。策略门控：`individual` 仅允许单实例组；`grouped` 要求同 shape/长度；`padded` 要求 `padding_equivalent=true` 并以 `N=max(lengths)` 对齐。planner 名称 `individual`/`grouped`/`padded` 通过唯一映射转为显示名 `individual`/`grouped_by_length`/`padded_batch`。
 2. **padded 退化与检查**：`grouped` 在长度全不唯一时可退化为 individual；`padded` 组必须满足 `N==max(lengths)` 并记录有效元素与 padding 开销。校验包括：批内 `N` 唯一、非 padded 同 shape、每个 `(batch, layer)` 恰被一个语义组覆盖且成员完全一致、策略结构推断与 `plan.strategy` 匹配；任一失败抛 `LoweringGroupError`，fail-closed。上游/下游还叠加 `verify_scenario_plan`（C++：非空、引用已知 primitive、两两合法、完整覆盖、依赖）与 `load_scenario_plan`（Python：schema/指纹/verified/结构）校验。

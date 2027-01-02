@@ -5,7 +5,7 @@ description: "OF-GE-Orch：ScenarioPlan 关系账本、ABBA 配对、三层归�
 
 # OpenFold GE 编排收益实验
 
-本页记录 OF-GE-Orch（OpenFold GE 编排收益归因）方法学、关系账本与 CANN 9.3.0 真机结果。完整报告见[中文报告](../../../../reports/openfold_ge_orch_benefit.md)与 [English report](../../../../reports/en/openfold_ge_orch_benefit.md)，方法学设计见[O0 设计](../../../../docs/design/of_ge_orchestration_benefit.md)，前置正确性/差分证据见 [T5 验证报告](../../../../reports/openfold_ge_2x2_validation.md)。英文页面见 [OpenFold GE Orchestration Benefit](../../en/scenarios/openfold-ge-orchestration.md)。
+本页记录 OF-GE-Orch（OpenFold GE 编排收益归因）方法学、关系账本与 CANN 9.3.0 真机结果。完整报告见[中文报告](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/openfold_ge_orch_benefit.md)与 [English report](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/en/openfold_ge_orch_benefit.md)，方法学设计见[O0 设计](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/docs/design/of_ge_orchestration_benefit.md)，前置正确性/差分证据见 [T5 验证报告](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/openfold_ge_2x2_validation.md)。英文页面见 [OpenFold GE Orchestration Benefit](https://xuefenghao5121.github.io/kge-lang/scenarios/openfold-ge-orchestration/)。
 
 ## 关系模块（L2）
 
@@ -190,11 +190,11 @@ python3 scripts/bench_ai4s_openfold_ge_orch.py \
 
 ### 相关页面
 
-- 中文报告：[reports/openfold_ge_orch_benefit.md](../../../../reports/openfold_ge_orch_benefit.md)；英文报告：[reports/en/openfold_ge_orch_benefit.md](../../../../reports/en/openfold_ge_orch_benefit.md)
-- 设计文档：[docs/design/of_ge_orchestration_benefit.md](../../../../docs/design/of_ge_orchestration_benefit.md)
-- 前置 T5 报告：[reports/openfold_ge_2x2_validation.md](../../../../reports/openfold_ge_2x2_validation.md)
+- 中文报告：[reports/openfold_ge_orch_benefit.md](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/openfold_ge_orch_benefit.md)；英文报告：[reports/en/openfold_ge_orch_benefit.md](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/en/openfold_ge_orch_benefit.md)
+- 设计文档：[docs/design/of_ge_orchestration_benefit.md](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/docs/design/of_ge_orchestration_benefit.md)
+- 前置 T5 报告：[reports/openfold_ge_2x2_validation.md](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/openfold_ge_2x2_validation.md)
 - 现有 OpenFold 场景页：[OpenFold / AlphaFold 真实模块场景](ai4s-openfold.md)
 - 方法论：[方法论与协议](../benchmarks/methodology.md)
 - 关系规划：[关系规划层](../internals/relation-planning.md)
 - 路线图：[路线图与遗留任务](../reference/roadmap.md)
-- 英文页面：[OpenFold GE Orchestration Benefit](../../en/scenarios/openfold-ge-orchestration.md)
+- 英文页面：[OpenFold GE Orchestration Benefit](https://xuefenghao5121.github.io/kge-lang/scenarios/openfold-ge-orchestration/)

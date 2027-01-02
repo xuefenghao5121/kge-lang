@@ -30,12 +30,18 @@ jobs:
       - name: Install docs dependencies
         working-directory: website
         run: npm ci
+      - name: Check doc links and zh/en parity (source)
+        working-directory: website
+        run: npm run check:docs
       - name: Validate docs
         working-directory: website
         run: npm run validate
       - name: Build docs
         working-directory: website
         run: npm run build
+      - name: Check built site links
+        working-directory: website
+        run: npm run check:site
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

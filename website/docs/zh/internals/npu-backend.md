@@ -38,7 +38,7 @@ description: "ACLNN/GE 后端的执行分层、内存/workspace 生命周期、�
 - FP32；Cold/Steady 双口径；validation 在计时外；
 - Steady 仅计模型/图执行 + sync；权重/输入准备、graph build、cleanup、输出拷贝不计时；
 - ACLNN cold 拆分 `cold_execute_ms` / `cold_sync_ms`：约 500ms 来自首次 ACLNN 算子初始化/加载，不是纯模型计算；multi-protein cold sum 受分组/进程数影响；
-- GE 记录 `steady_median_ms`/`steady_min_ms`（仅图执行 + sync）、`cold_ms`（图构建后首次图执行），并把一次性准备成本分列：`graph_construct_ms_sum`（Python `GraphBuilder.build_and_reset`，T5 lowered 约 363–397ms、direct 约 1.46–19.96ms）、`graph_build_ms_sum`（`Session(...)` + `add_graph`，不是 GraphBuilder 构造；lowered individual 约 700–721ms）、`lowering_ms`（规划/分批/lowering host 成本）以及 `input_h2d_ms_sum`/`d2h_ms_sum`；这些 construct/build/lowering/H2D/D2H 均在 steady 计时外，不得记为稳态回归；
+- GE 记录 `steady_median_ms`/`steady_min_ms`（仅图执行 + sync）、`cold_ms`（图构建后首次图执行），并把一次性准备成本分列：`graph_construct_ms_sum`（Python `GraphBuilder.build_and_reset`，T5 lowered 约 363–397ms、direct 约 1.46–19.96ms）、`graph_build_ms_sum`（`Session(...)` + `add_graph`，不是 GraphBuilder 构造；lowered individual 约 700–721ms）、`lowering_ms`（规划/分批/lowering host 成本）以及 `input_h2d_ms_sum`/`d2h_ms_sum`；这些 construct/build/lowering/H2D/D2H 均在 steady 计时外，不得记为稳态回归。**O1a 计时口径更正（不得把 363–397ms 笼统称为纯 GraphBuilder 成本）**：T5 lowered `graph_construct_ms_sum` 约 363–397ms 的首批次包含惰性 `ge.es` import；O1a 已将 import 拆为 `ge_es_import_ms`（OF-GE-Orch O3 中位数约 360.4ms、范围 355.3–1856.2ms），同期 `graph_construct_ms_sum` 仅 1.31–24.26ms。旧 T5 lowered individual 的 `graph_build_ms_sum`（约 700–721ms）窗口可能包含旧 `Session`（含 out/dev/stream）销毁；O1a 已拆出 `session_teardown_ms_sum`（O3 中位数约 427.0ms）。旧 T5 `kge_host_extra_ms`（365–415ms 估算）在 O1a `disjoint_top_level_v2` 修正前不作为归因依据，O3/O4 改用顶层互不嵌套的 `host_prepare_ms` 窗口之差；
 - 同后端验证收益，跨后端只验证覆盖。
 
 ## 6. 边界

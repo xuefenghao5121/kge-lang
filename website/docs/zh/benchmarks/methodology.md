@@ -69,7 +69,7 @@ h2d_ms, launch_ms_total, sync_wait_ms, d2h_ms, e2e_ms
 
 ## 编排收益归因协议
 
-OpenFold GE 编排（OF-GE-Orch）使用三层归因，把策略收益、编排决策/等价性与 KGE Host 成本分开，避免把物理分组收益或 Host 成本写成 KGE 端到端加速（完整实验见[OpenFold GE 编排收益实验](../scenarios/openfold-ge-orchestration.md)与[报告](../../../../reports/openfold_ge_orch_benefit.md)）：
+OpenFold GE 编排（OF-GE-Orch）使用三层归因，把策略收益、编排决策/等价性与 KGE Host 成本分开，避免把物理分组收益或 Host 成本写成 KGE 端到端加速（完整实验见[OpenFold GE 编排收益实验](../scenarios/openfold-ge-orchestration.md)与[报告](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/openfold_ge_orch_benefit.md)）：
 
 | 层 | 比较 | 指标 | 归因边界 |
 |---|---|---|---|

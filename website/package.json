@@ -7,7 +7,11 @@
     "dev": "docmd dev",
     "build": "docmd build",
     "validate": "docmd validate",
-    "preview": "docmd serve"
+    "preview": "docmd serve",
+    "check:docs": "node scripts/check-doc-links.mjs --source",
+    "check:parity": "node scripts/check-doc-links.mjs --parity",
+    "check:site": "node scripts/check-doc-links.mjs --site site",
+    "check": "node scripts/check-doc-links.mjs --source --site site"
   },
   "dependencies": {
     "@docmd/core": "0.10.3"

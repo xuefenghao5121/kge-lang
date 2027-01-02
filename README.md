@@ -32,7 +32,8 @@ KGE-LANG 是一个**渐进式、面向关系中心的 Host 编排框架**：把�
 - 自动规划驱动 ACLNN/GE 执行（`--auto`）与动态输入/plan cache 摊销端到端表；
 - 同策略 manual baseline 对比：同策略 KGE 执行与 manual 基本持平，没有独立运行时加速；KGE-bound 净价值是自动选择、验证、缓存复用，而非同策略提速；
 - OF-GE-2x2 严格矩阵已在 `2c3032d` 完成并通过独立复验：4 模块 × 3 策略 × direct/lowered 共 24 格，另加 4 个 auto 格，28/28 成功；12 组 manual 与 4 组 auto 的 NPZ 差分均为 0.0（CANN 9.3.0），详见 [OF-GE-2x2 验证报告](reports/openfold_ge_2x2_validation.md)；
-- 中英文 docmd 已重构并新增代码导读、结果与边界说明。
+- **OF-GE-Orch（OpenFold GE 编排收益归因，CANN 9.3.0 五轮 ABBA，证据 run `orch-full-20270101T0632Z-a4d78ae`）**：4 模块 × 7 变体 × 5 轮 = **140 cells**、**80 differentials**、**480 对 direct↔lowered NPZ**（direct/lowered 差分 **0.0**，80/80 `structure_ok=true`），O5 终审 **PASS**（O5-F1 后 open blocker/major/minor = 0/0/0）；同策略 **steady 平价**，约 2×/6× 的 grouped/padded 下降是人工 direct 也能获得的物理分组策略收益、**不可归因 KGE 编排**，KGE Host prepare 中位数为正（约 +9 至 +77ms，是成本而非收益）。负载为固定六实例 fixture（lengths `59,59,48,48,32,32`）加四个小型真实模块，**不能外推完整 OpenFold/AlphaFold 端到端，也不能声称 KGE 专属 E2E 加速**；plan/graph/session cache 与异步 overlap（`kge_ge_cached_async`）本轮未实现/未验证。详见 Pages 场景页 <https://xuefenghao5121.github.io/kge-lang/zh/scenarios/openfold-ge-orchestration/>、[中文报告](reports/openfold_ge_orch_benefit.md)、[English report](reports/en/openfold_ge_orch_benefit.md) 与 [O5 终审报告（仅中文）](reports/orca_of_ge_orch_o5_final_review.md)；
+- 中英文 docmd 已重构并新增代码导读、结果与边界说明；`website/scripts/check-doc-links.mjs` 提供源树链接/zh-en parity 与构建产物链接两道零依赖门禁。
 
 当前边界/待办：
 
@@ -51,14 +52,17 @@ KGE-LANG 是一个**渐进式、面向关系中心的 Host 编排框架**：把�
 - 本地校验/预览：
 ```bash
 cd website
-npm install
+npm ci
+npm run check:docs   # 源树 Markdown 链接 + zh/en 路由/导航 parity
 npm run validate
 npm run dev          # 本地预览
 npm run build        # 输出 website/site/
+npm run check:site   # 构建产物 HTML 本地链接门禁
 ```
 重点页面：
 
 - 场景总览：[website/docs/zh/scenarios/index.md](website/docs/zh/scenarios/index.md)
+- OpenFold GE 编排收益（OF-GE-Orch：140 cells / 80 differentials / O5 PASS）：[website/docs/zh/scenarios/openfold-ge-orchestration.md](website/docs/zh/scenarios/openfold-ge-orchestration.md)（[Pages](https://xuefenghao5121.github.io/kge-lang/zh/scenarios/openfold-ge-orchestration/)）
 - OpenFold 场景（含代码导读与 KGE-bound 结果）：[website/docs/zh/scenarios/ai4s-openfold.md](website/docs/zh/scenarios/ai4s-openfold.md)
 - GNO / MoE/KV/Beam 场景：[website/docs/zh/scenarios/ai4s-gno.md](website/docs/zh/scenarios/ai4s-gno.md)、[website/docs/zh/scenarios/moe-kv-beam.md](website/docs/zh/scenarios/moe-kv-beam.md)
 - 架构：[website/docs/zh/internals/architecture.md](website/docs/zh/internals/architecture.md)
@@ -106,8 +110,8 @@ python3 scripts/test_openfold_ge_2x2_matrix.py --planner /tmp/openfold_kge_plann
 bash cpp/adapters/ai4s/build_openfold_kge_planner.sh
 python3 scripts/bench_ai4s_openfold_kge_bound.py --repeat 1000
 
-# 文档站校验
-cd website && npm run validate
+# 文档站校验（源链接/parity + docmd validate + 构建产物链接）
+cd website && npm run check:docs && npm run validate && npm run build && npm run check:site
 ```
 
 真机 OpenFold 验证/性能命令见 docmd OpenFold 页面与 `scripts/bench_ai4s_openfold_*.py`。
