@@ -135,6 +135,11 @@
         "icon": "git-branch"
       },
       {
+        "title": "OpenFold GE 编排",
+        "path": "/scenarios/openfold-ge-orchestration/",
+        "icon": "git-merge"
+      },
+      {
         "title": "MoE / KV / Beam",
         "path": "/scenarios/moe-kv-beam/",
         "icon": "layers"

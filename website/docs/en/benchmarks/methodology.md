@@ -69,12 +69,32 @@ For planner/cost sweeps:
 - Keep `auto` thresholds calibrated per target host; uncalibrated hosts fall back serial.
 - Record `planner_reason`, workers/tasks, relations/groups, and all phase timings in JSON.
 
+## Orchestration benefit attribution protocol
+
+OpenFold GE orchestration (OF-GE-Orch) uses three-layer attribution that separates strategy gain, orchestration decision/equivalence, and KGE Host cost, so physical grouping gains or Host costs are never written up as a KGE end-to-end speedup (full experiment: [OpenFold GE Orchestration Benefit](../scenarios/openfold-ge-orchestration.md) and [report](../../../../reports/en/openfold_ge_orch_benefit.md)):
+
+| Layer | Comparison | Metric | Attribution boundary |
+|---|---|---|---|
+| ① Strategy gain | `ge_naive_individual` vs `ge_manual_<strategy>` | `strategy_gain = steady[naive] / steady[manual_<s>]` | equally available with manual/physical grouping, **not KGE-attributable** |
+| ② Orchestration benefit | `kge_ge_manual_<s>` vs `ge_manual_<s>`; `kge_ge_auto` vs best direct manual that round | `same_strategy_parity = steady[direct] / steady[lowered]`; `decision_regret_ms = steady[auto] − min_s steady[direct_s]` | attributable to automatic decision, legality/fingerprint guarantees, and lowering equivalence; **no steady speedup claimed** |
+| ③ KGE net Host cost | `kge_ge_manual_<s>` vs `ge_manual_<s>` | `kge_host_extra_ms = host_prepare[kge] − host_prepare[direct]` (`disjoint_top_level_v2`) | attributable planner/plan_load/lowering/graph/Session real cost; import/Session teardown artifacts must be stripped |
+| ④ Auto-decision cost | `kge_ge_auto` vs `kge_ge_manual_<selected>` | `auto_plan_delta_ms = plan_ms[auto] − plan_ms[manual]` (including `planner_ms`, `planner_cold_plan_ms`) | attributable CostModel selection cost |
+| ⑤ Reuse/overlap | stage two | plan/graph/session cache and async overlap | no claim before implementation/validation |
+
+- **ABBA pairing**: direct and lowered variants of the same module, lengths, and `--warmup/--iters` run adjacent; round order alternates forward/reverse (e.g. rounds 1/4/5 forward, rounds 2/3 reverse) to cancel drift.
+- **Round median and low confidence**: per round take the cell's `steady_median_ms_sum`, then report `median/min/max/n` across rounds; mark `low_confidence=true` when `n<5` or `n_samples<20`; do not add p-values/confidence intervals absent from the data, do not treat round-median p95 as an iteration sample, and do not draw conclusions from single/few-round differences.
+- **decision regret**: the automatic strategy's `steady` delta against the best manual direct strategy that round; near zero only means it picked the optimum within that round's noise, and a negative value only means auto was slightly faster that round — not a robust speedup.
+- **Missing/timeout**: if either side is `null`, the ratio is `null` and counted in `missing_pairs`; `timeout`, `rc≠0`, label-gate or ledger-gate failure makes the cell `status≠ok`, `ratio=null`, `failed_cells+1`, `summary.ok=false`; no interpolation and no dropping failures as success.
+- **Host vs steady separation**: `host_prepare_ms` sums only disjoint top-level sequential windows (KGE: `planner_ms + plan_load_ms + lowering_total_ms + graph_construct_ms_sum + graph_build_ms_sum + input_h2d_ms_sum`; direct: `graph_construct_ms_sum + graph_build_ms_sum + input_h2d_ms_sum`); nested fields (`plan_ms`, `plan_batches_ms`, `lowering_ms`, `lowering_body_ms`, `descriptor_validate_ms`, `internal_load_plan_ms`, `internal_plan_batches_ms`, `ge_es_import_ms`, `session_teardown_ms_sum`, `adapter_e2e_ms`) are not summed again; Host prepare, cold, H2D/D2H, and validation must not be added to steady to claim end-to-end speedup.
+- **import/Session lifecycle artifacts**: lazy `ge.es` import must be stripped from the construction window and reported separately as `ge_es_import_ms`; old `Session` (with out/dev/stream) destruction must leave the window and be reported separately as `session_teardown_ms_sum`; align window semantics across both paths before comparing `kge_host_extra_ms`. The old T5 `kge_host_extra_ms` is not an attribution basis before O1a's `disjoint_top_level_v2` correction.
+
 ## Host vs E2E reporting
 
 - Prefer Host pre-NPU/span deltas to demonstrate Host optimization.
 - Show E2E only with device/transport context and note overlap effects.
 - For async overlap, report both Host span and throughput, and state buffer count/stream policy.
 - Never present static-graph Host submit time as equivalent to dynamic relation planning cost; GE baseline reports generally exclude dynamic planning and graph loading.
+- OpenFold GE/orchestration reports must strip import/Session lifecycle artifacts: `ge_es_import_ms` and `session_teardown_ms_sum` are reported separately and never mixed into `graph_construct_ms_sum`/`graph_build_ms_sum` or `kge_host_extra_ms`; `graph_build_ms_sum` is `Session(...)` creation + `add_graph` (including GE runtime graph registration, not pure Python/CPU time).
 
 ## Reproducing results
 

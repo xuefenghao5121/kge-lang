@@ -67,12 +67,32 @@ h2d_ms, launch_ms_total, sync_wait_ms, d2h_ms, e2e_ms
 - `auto` 门槛须按目标主机标定；未标定主机回退串行。
 - JSON 记录 `planner_reason`、workers/tasks、relations/groups 与所有阶段计时。
 
+## 编排收益归因协议
+
+OpenFold GE 编排（OF-GE-Orch）使用三层归因，把策略收益、编排决策/等价性与 KGE Host 成本分开，避免把物理分组收益或 Host 成本写成 KGE 端到端加速（完整实验见[OpenFold GE 编排收益实验](../scenarios/openfold-ge-orchestration.md)与[报告](../../../../reports/openfold_ge_orch_benefit.md)）：
+
+| 层 | 比较 | 指标 | 归因边界 |
+|---|---|---|---|
+| ① 策略收益 | `ge_naive_individual` vs `ge_manual_<strategy>` | `strategy_gain = steady[naive] / steady[manual_<s>]` | 人工/物理分组即可获得，**不可归因 KGE** |
+| ② 编排收益 | `kge_ge_manual_<s>` vs `ge_manual_<s>`；`kge_ge_auto` vs 当轮最优 direct manual | `same_strategy_parity = steady[direct] / steady[lowered]`；`decision_regret_ms = steady[auto] − min_s steady[direct_s]` | 可归因自动决策、合法性/指纹保证与 lowering 等价；**不声称 steady 加速** |
+| ③ KGE 净 Host 成本 | `kge_ge_manual_<s>` vs `ge_manual_<s>` | `kge_host_extra_ms = host_prepare[kge] − host_prepare[direct]`（`disjoint_top_level_v2`） | 可归因 planner/plan_load/lowering/构图/Session 真实成本；需剥离 import/Session 销毁伪影 |
+| ④ 自动决策成本 | `kge_ge_auto` vs `kge_ge_manual_<selected>` | `auto_plan_delta_ms = plan_ms[auto] − plan_ms[manual]`（含 `planner_ms`、`planner_cold_plan_ms`） | 可归因 CostModel 选择成本 |
+| ⑤ 复用/overlap | 阶段二 | plan/graph/session cache 与异步 overlap | 未实现/未验证前不声明 |
+
+- **ABBA 配对**：同一模块、同一 lengths、同一 `--warmup/--iters` 的 direct 与 lowered 变体相邻执行；每轮交替正序/逆序（如 round 1/4/5 forward、round 2/3 reverse），以抵消漂移。
+- **round median 与低置信**：每轮先取 cell 的 `steady_median_ms_sum`，跨轮报告 `median/min/max/n`；`n<5` 或 `n_samples<20` 标注 `low_confidence=true`，不添加数据中不存在的 p 值/置信区间，不把 round-median p95 当作逐迭代样本，不把单轮/少轮差异当结论。
+- **decision regret**：自动策略相对当轮最优人工 direct 的 `steady` 差值；接近 0 只表示在该轮噪声内选到最优，负值只表示该轮 auto 略快，不证明稳健加速。
+- **缺失/超时**：任一侧为 `null` → 比值 `null` 并计入 `missing_pairs`；`timeout`、`rc≠0`、label gate 或 ledger gate 失败 → cell `status≠ok`、`ratio=null`、`failed_cells+1`、`summary.ok=false`；不插值、不剔除后当成功。
+- **Host 与 steady 分离**：`host_prepare_ms` 只加互不嵌套的顶层顺序窗口（KGE：`planner_ms + plan_load_ms + lowering_total_ms + graph_construct_ms_sum + graph_build_ms_sum + input_h2d_ms_sum`；direct：`graph_construct_ms_sum + graph_build_ms_sum + input_h2d_ms_sum`）；嵌套字段（`plan_ms`、`plan_batches_ms`、`lowering_ms`、`lowering_body_ms`、`descriptor_validate_ms`、`internal_load_plan_ms`、`internal_plan_batches_ms`、`ge_es_import_ms`、`session_teardown_ms_sum`、`adapter_e2e_ms`）不重复求和；Host prepare、cold、H2D/D2H、validation 不得与 steady 相加声称端到端加速。
+- **import/Session 生命周期伪影**：惰性 `ge.es` import 必须从构图窗口剥离并单列 `ge_es_import_ms`；旧 `Session`（含 out/dev/stream）销毁必须出窗并单列 `session_teardown_ms_sum`；两条路径窗口语义对齐后再比较 `kge_host_extra_ms`。旧 T5 `kge_host_extra_ms` 在 O1a `disjoint_top_level_v2` 修正前不作为归因依据。
+
 ## Host 与 E2E 报告
 
 - 证明 Host 优化时优先展示 Host pre-NPU/span 差值。
 - 展示 E2E 时需同时给出设备/搬运背景并说明重叠效应。
 - 异步重叠同时报告 Host span 与吞吐，并注明 buffer 数/stream 策略。
 - 不应把静态图 Host submit 时间等同于动态关系规划成本；GE 基线一般不含动态规划且需图加载。
+- OpenFold GE/编排报告必须剥离 import/Session 生命周期伪影：`ge_es_import_ms` 与 `session_teardown_ms_sum` 单列，不混入 `graph_construct_ms_sum`/`graph_build_ms_sum` 或 `kge_host_extra_ms`；`graph_build_ms_sum` 是 `Session(...)` 创建 + `add_graph`（含 GE runtime graph registration，不是纯 Python/CPU 时间）。
 
 ## 复现实验结果
 

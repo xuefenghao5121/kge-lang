@@ -211,11 +211,11 @@ python3 scripts/bench_ai4s_openfold_ge_2x2.py \
 - **Cold**：fresh process 首次执行时间。ACLNN cold 已拆分 `cold_execute_ms` / `cold_sync_ms`，确认约 500ms 来自首次 ACLNN 算子初始化/加载，不是纯模型计算；multi-protein `cold_ms_sum` 受分组/进程数影响，不能当作模型计算冷启动加速。GE 的 `cold_ms_sum` 是图构建后首次图执行（不含离线构图）。
 - **OpenFold GE 新增/单列指标**（T5 schema 只增不改）：
   - `lowering_ms`：Python 侧 `plan_batches` + `lower_openfold_scenario` 的规划/分批/lowering host 耗时（prepare，计时外）；
-  - `graph_construct_ms_sum`：Python `GraphBuilder.build_and_reset` 构图/reset 的一次性成本，direct 与 lowered 都测量；T5 lowered 约 363–397ms，direct 约 1.46–19.96ms；
-  - `graph_build_ms_sum`：**`Session(...)` 创建 + `add_graph`** 的成本，**不是** GraphBuilder 构造时间；T5 lowered individual 约 700.28–720.59ms（individual 6 个 group 的 Session/add_graph 合计），需与 `graph_construct_ms_sum` 分列；
+  - `graph_construct_ms_sum`：Python `GraphBuilder.build_and_reset` 构图/reset 的一次性成本，direct 与 lowered 都测量。**更正说明（O1a/O3）**：T5 lowered 的约 363–397ms 首批次包含惰性 `ge.es` import，**不是纯 GraphBuilder 成本**；O1a 已把 import 单独剥离为 `ge_es_import_ms`（O3 中位数约 360.4ms、范围 355.3–1856.2ms），O3 的 `graph_construct_ms_sum` 为 1.31–24.26ms，direct/lowered 均如此。T5 报告中的旧数字保留为历史观测，但其归因以本条更正为准；
+  - `graph_build_ms_sum`：**`Session(...)` 创建 + `add_graph`** 的成本，**不是** GraphBuilder 构造时间；**T5 lowered 窗口可能包含旧 `Session`（含 out/dev/stream）销毁**（T5 lowered individual 约 700.28–720.59ms 的高值主要受此影响），O1a 已将销毁单独剥离为 `session_teardown_ms_sum`（O3 中位数约 427.0ms）。因此 `graph_build_ms_sum` 需与 `graph_construct_ms_sum`、`session_teardown_ms_sum` 分列；
   - `input_h2d_ms_sum` / `d2h_ms_sum`：输入/权重 H2D 与输出回读 D2H 的数据移动耗时，在 steady 计时外；
   - `validation_ms` / `max_abs_err`：与 OpenFold CPU 参考的校验耗时与观测最大误差；adapter 内部宽松 fail 线仍是 `max_abs_err <= 0.05`，**`0.05` 是阈值而非实测精度**；矩阵 differential 门禁是 direct-vs-lowered `1e-5`；
-  - `kge_host_extra_ms`：同输入同策略下 `(lowering_ms + graph_construct_ms)_lowered − graph_construct_ms_direct`，衡量 lowered 相对 direct 多付的一次性 host 成本。
+  - `kge_host_extra_ms`：**旧 T5 公式** `(lowering_ms + graph_construct_ms)_lowered − graph_construct_ms_direct`（365–415ms）是在 O1a `disjoint_top_level_v2` 修正前计算的，**不作为归因依据**。O3/O4 起改为 `host_prepare_ms` 顶层互不嵌套窗口之差（KGE：`planner_ms + plan_load_ms + lowering_total_ms + graph_construct_ms_sum + graph_build_ms_sum + input_h2d_ms_sum`；direct：`graph_construct_ms_sum + graph_build_ms_sum + input_h2d_ms_sum`），嵌套诊断字段不重复求和，且 Host prepare 不得与 steady 相加；详见[编排收益实验](openfold-ge-orchestration.md)与[OF-GE-Orch 报告](../../../../reports/openfold_ge_orch_benefit.md)。
 - **同后端对比**：ACLNN direct baseline vs KGE+ACLNN；GE **direct（`ge_direct_baseline`）vs KGE+GE lowered（`kge_ge_lowered`）**，二者现在是独立代码路径。跨后端数值仅用于覆盖参考，不直接归因框架收益。
 - **复现参数**：严格 2×2 统一 `--warmup 2 --iters 5`、cell 超时 1800s；历史表单蛋白数据多为 `warmup=3, iters=10`，引用时注意口径差异。
 
@@ -267,8 +267,14 @@ python3 scripts/bench_ai4s_openfold_ge_2x2.py \
 - **direct↔lowered 差分**：12 个手动差分组合计 72 个实例对比、4 个 auto 差分组合计 24 个实例对比，全部 `max_abs_diff=0.0`（FP32、同算子集），阈值 `1e-5`；手动组的 group 数与每组 B/N/instance 结构比较全部通过。
 - **对 CPU 参考的观测最大误差**：pair `5.085021257400513e-07`、triangle `5.047768354415894e-07`、attention `5.066394805908203e-07`、evoformer_small `3.814697265625e-06`，均远低于 differential 门禁 `1e-5`，也低于 adapter 内部宽松 fail 线 `0.05`；`0.05` 不是实测精度声明。
 - **steady 平价**：同模块同策略下 direct 与 lowered 的 steady 中位数合计一致（差异在测量波动内），说明共享 lowering 没有带来稳态运行时增益或回退。grouped/padded 相对 individual 的 steady 下降（如 pair `0.97→0.48→0.19ms`、attention `1.94→1.14→0.88ms`）是**关系分组/批处理策略本身减少执行组数**带来的策略收益，不是 lowering 运行时收益。
-- **一次性 host 成本**：lowered 的 `graph_construct_ms_sum` 约 363–397ms（Python GraphBuilder build/reset），individual 的 `graph_build_ms_sum`（Session+`add_graph`）约 700.28–720.59ms；二者都是每进程一次性 prepare 成本，**不能解读为 steady-state 性能回退**。`lowering_ms` 约 2.35–43.49ms，`input_h2d_ms_sum`/`d2h_ms_sum` 为数据移动，同样在 steady 之外。
+- **一次性 host 成本（更正说明）**：T5 lowered 的 `graph_construct_ms_sum` 约 363–397ms 首批次含惰性 `ge.es` import，**不是纯 GraphBuilder build/reset 成本**；individual 的 `graph_build_ms_sum`（Session+`add_graph`）约 700.28–720.59ms 的 lowered 窗口可能含旧 Session 销毁。二者都是每进程一次性 prepare 成本，**不能解读为 steady-state 性能回退**；O1a 已将 `ge_es_import_ms` 与 `session_teardown_ms_sum` 单列，旧 `kge_host_extra_ms` 在 O1a `disjoint_top_level_v2` 修正前不作为归因依据。`lowering_ms` 约 2.35–43.49ms，`input_h2d_ms_sum`/`d2h_ms_sum` 为数据移动，同样在 steady 之外。
 - **范围限制**：真机只覆盖固定 lengths `59,59,48,48,32,32` 与 `warmup=2, iters=5`，不能外推为任意长度/任意 warmup 的通用结论；A13 边界（`N=1`、`[59,8]`、全唯一长度 e2e 等）不在 T5 28 格范围内。
+
+### 编排收益实验（OF-GE-Orch，O3 真机 / O4 文档）
+
+- 新页面：[OpenFold GE 编排收益实验](openfold-ge-orchestration.md)；中英文报告：[reports/openfold_ge_orch_benefit.md](../../../../reports/openfold_ge_orch_benefit.md)、[reports/en/openfold_ge_orch_benefit.md](../../../../reports/en/openfold_ge_orch_benefit.md)；设计：[docs/design/of_ge_orchestration_benefit.md](../../../../docs/design/of_ge_orchestration_benefit.md)。
+- 在 CANN 9.3.0（`/dev/davinci4,5`）上完成 4 模块 × 7 变体 × 5 轮 ABBA = 140 cells、80 differentials（480 个配对 NPZ，direct-vs-lowered `max_abs_diff=0.0`）。结论：同策略 lowering vs direct 输出等价且 steady 平价；KGE auto 在 20/20 auto cell 选 `padded_batch`、round-median decision regret 接近 0，但 n=5 低置信且不证明稳健加速；grouped/padded 约 2×/6× 物理分组收益同样可由人工 direct 策略获得，**不可归因 KGE 编排**；Host prepare、cold、H2D/D2H、validation 均不得与 steady 相加。
+- 口径更正：T5 `graph_construct_ms_sum` 约 363–397ms 含首批次惰性 `ge.es` import，不是纯 GraphBuilder 成本；T5 lowered `graph_build_ms_sum` 窗口可能含旧 Session 销毁；旧 `kge_host_extra_ms`（T5 365–415ms 估算）在 O1a `disjoint_top_level_v2` 修正前不作为归因依据。
 
 ## 历史 pre-T5 模块观测（非严格 2×2）
 
@@ -441,7 +447,7 @@ python3 scripts/ge_openfold_scenario_adapter.py \
 结论（净价值分离，仍成立）：
 
 - 同策略下 KGE 执行与 manual baseline 基本持平（差异在测量波动/解释器小开销范围内），**没有独立的运行时加速**；grouped/padded 加速来自策略本身；T5 严格 direct/lowered 差分进一步在 GE 双独立路径上确认了 steady 平价（diff 全 0.0）；
-- KGE-bound 的净成本是 **新输入首次 planning/verifier 约 0.7–1.3ms**，plan cache 命中后约 **0.001ms**，可摊销；在 T5 lowered 路径上，另需一次性 `graph_construct_ms`/`graph_build_ms` host 成本（见性能口径），同样不属于 steady；
+- KGE-bound 的净成本是 **新输入首次 planning/verifier 约 0.7–1.3ms**，plan cache 命中后约 **0.001ms**，可摊销；在 T5 lowered 路径上，另需一次性 host 成本（见性能口径；T5 口径已由 O1a 更正：首批次 construct 含惰性 `ge.es` import，旧 `kge_host_extra_ms` 在 `disjoint_top_level_v2` 修正前不作归因），同样不属于 steady；O3 的 OF-GE-Orch 实验显示当前 `kge_host_extra_ms` 中位数为正（约 +9 至 +77ms）；
 - KGE-bound 的价值不在“同策略更快”，而在**自动选择合法策略、3 候选 ScenarioPlan 校验、缓存复用、正式 plan JSON 指纹门禁和无需场景脚本硬编码策略**；这是当前数据能支持的结论，不能夸大为同策略性能收益。
 
 ### 动态输入 / plan cache 摊销端到端时延表（历史 pre-T5）
@@ -476,7 +482,7 @@ python3 scripts/bench_ai4s_openfold_kge_bound_e2e.py \
 
 - **T5 严格 OF-GE-2x2（当前权威）**：4 模块 × 3 策略 × direct/lowered 共 24 个手动 cell + 4 个 lowered auto cell，**28/28 通过、failed=0**，全部 rc=0、validation=1；12 个手动差分组合与 4 个 auto 差分组（每组 6 个 NPZ 实例）的 direct-vs-lowered `max_abs_diff=0.0`（门禁 `1e-5`），手动组结构比较全部通过。
 - **steady 平价**：同策略 GE direct（`ge_direct_baseline`）与 KGE+GE lowered（`kge_ge_lowered`）steady 一致；grouped/padded 的 steady 下降是关系分组/批处理的**策略收益**，不是 lowering 运行时加速。
-- **一次性成本单列**：lowered 的 `graph_construct_ms`（约 363–397ms）、individual `graph_build_ms`（Session+`add_graph`，约 700–721ms）与 `lowering_ms`、H2D/D2H 都在 steady 计时外，不得解读为稳态回归。
+- **一次性成本单列（含 T5 口径更正）**：T5 lowered `graph_construct_ms` 约 363–397ms 首批次含惰性 `ge.es` import（不是纯 GraphBuilder 成本）；individual lowered `graph_build_ms`（Session+`add_graph`，约 700–721ms）窗口可能含旧 Session 销毁；二者与 `lowering_ms`、H2D/D2H 都在 steady 计时外，不得解读为稳态回归。O1a 已将 import 与 Session 销毁单列，旧 `kge_host_extra_ms` 在 `disjoint_top_level_v2` 修正前不作为归因依据；详见[编排收益实验](openfold-ge-orchestration.md)。
 - 单蛋白 dense ACLNN 场景中 PrimitiveInterpreter/HandlerRegistry 开销约 0.3%，没有显著单蛋白编排收益；历史多蛋白 ACLNN grouped/padded 相对 direct individual 的收益（TriangleAttention ≈1.21×/1.32×，EvoformerSmallStack ≈1.28×/2.24×）来自分组/批处理与减少执行组，不是后端算子变快；跨后端性能不可直接归因框架收益。
 - **覆盖边界**：T5 为固定 fixture lengths `59,59,48,48,32,32`、`warmup=2, iters=5`、CANN 9.3.0/`Ascend910`（`/dev/davinci12,13`）；A13 边界（`N=1`、`[59,8]`、全唯一长度 e2e）、任意长度泛化、同进程 sequence e2e/cold/H2D 仍未覆盖；Pair/Triangle 独立 ACLNN direct 手动基线仍待补。
 - EvoformerSmallStack 为简化验证模块；完整 OpenFold EvoformerBlock/Stack 与完整 AF2 pipeline 未覆盖。
