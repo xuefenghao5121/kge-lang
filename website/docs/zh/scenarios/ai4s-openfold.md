@@ -253,7 +253,7 @@ python3 scripts/bench_ai4s_openfold_ge_2x2.py \
 
 ### 4 个 lowered auto cell
 
-`--auto` 由 lowered scenario adapter 调用 planner 自动选策略；本轮 4 个模块均选择 `padded_batch`，与 `planner.mapped_strategy` 一致。每个 auto 差分组同样比较 6 个 NPZ 实例（auto 目前不额外做 group structure 比较，见“已知遗留项”M5）。
+`--auto` 由 lowered scenario adapter 调用 planner 自动选策略；本轮 4 个模块均选择 `padded_batch`，与 `planner.mapped_strategy` 一致。每个 auto 差分组同样比较 6 个 NPZ 实例（**限定：这是 T5 matrix 驱动在 `2c3032d` 历史快照的口径**——auto 目前不额外做 group structure 比较，见“已知遗留项”M5，该 T5 后续项保留；后续 OF-GE-Orch 驱动的 manual 与 auto differential 均通过 `build_differential_entry()` 做 group-structure 比较；正式 OF-GE-Orch 证据总计 80/80 `structure_ok=true`（60 manual + 20 auto，其中 auto 为 20/20），但那属于 OF-GE-Orch 证据，不得倒灌为 T5 matrix auto 已补结构比较）。
 
 | 模块 | 自动选择策略 | steady | validation | CPU 参考 max error | auto direct↔lowered diff |
 |---|---|---:|---:|---:|---:|
@@ -273,7 +273,7 @@ python3 scripts/bench_ai4s_openfold_ge_2x2.py \
 ### 编排收益实验（OF-GE-Orch，O3 真机 / O4 文档）
 
 - 新页面：[OpenFold GE 编排收益实验](openfold-ge-orchestration.md)；中英文报告：[reports/openfold_ge_orch_benefit.md](../../../../reports/openfold_ge_orch_benefit.md)、[reports/en/openfold_ge_orch_benefit.md](../../../../reports/en/openfold_ge_orch_benefit.md)；设计：[docs/design/of_ge_orchestration_benefit.md](../../../../docs/design/of_ge_orchestration_benefit.md)。
-- 在 CANN 9.3.0（`/dev/davinci4,5`）上完成 4 模块 × 7 变体 × 5 轮 ABBA = 140 cells、80 differentials（480 个配对 NPZ，direct-vs-lowered `max_abs_diff=0.0`）。结论：同策略 lowering vs direct 输出等价且 steady 平价；KGE auto 在 20/20 auto cell 选 `padded_batch`、round-median decision regret 接近 0，但 n=5 低置信且不证明稳健加速；grouped/padded 约 2×/6× 物理分组收益同样可由人工 direct 策略获得，**不可归因 KGE 编排**；Host prepare、cold、H2D/D2H、validation 均不得与 steady 相加。
+- 在 CANN 9.3.0（`/dev/davinci4,5`）上完成 4 模块 × 7 变体 × 5 轮 ABBA = 140 cells、80 differentials（480 对 direct↔lowered NPZ 文件 / 3,360 次数组级数值比较，direct-vs-lowered `max_abs_diff=0.0`）。结论：同策略 lowering vs direct 输出等价且 steady 平价；KGE auto 在 20/20 auto cell 选 `padded_batch`、round-median decision regret 接近 0，但 n=5 低置信且不证明稳健加速；grouped/padded 约 2×/6× 物理分组收益同样可由人工 direct 策略获得，**不可归因 KGE 编排**；Host prepare、cold、H2D/D2H、validation 均不得与 steady 相加。
 - 口径更正：T5 `graph_construct_ms_sum` 约 363–397ms 含首批次惰性 `ge.es` import，不是纯 GraphBuilder 成本；T5 lowered `graph_build_ms_sum` 窗口可能含旧 Session 销毁；旧 `kge_host_extra_ms`（T5 365–415ms 估算）在 O1a `disjoint_top_level_v2` 修正前不作为归因依据。
 
 ## 历史 pre-T5 模块观测（非严格 2×2）
@@ -494,8 +494,8 @@ T5 独立对抗复验结论为 SHIP（blocker=0、major=0、minor=5、nit=5）�
 - **M1 防御纵深**：F2 reshape/linear-flatten 的语义 tag 与形状传播仍可加固（MatMul/LayerNorm 输出形状传播、未知 semantic 直接拒绝、补 tag-strip/unflatten 反例）；生产 lowering 始终打 tag，当前真实 descriptor 全部通过。
 - **M2 e2e 结果键映射潜在问题**：`bench_ai4s_openfold_kge_bound_e2e.py` 用 planner `mapped_strategy` 索引 `results`，而 adapter 结果以实际 `strategy_inferred` 为键；当长度全不同导致 grouped 退化时可能触发。当前 fixture 每条序列都有重复长度，默认 e2e 不触发；后续优先读 `lowering.strategy_inferred` 并补全唯一长度向量测试。
 - **M3 负例测试层次**：矩阵负例目前主要在 helper/monkeypatch 层，尚未用真实 `run_matrix` + 假 adapter 覆盖挂起子进程超时/缺 cell JSON 的端到端 exit 1；驱动本身已 fail-closed。
-- **M4 pair/triangle adapter 退出码**：`ge_openfold_adapter.py` 在 validation 失败时写 JSON 后仍可能 rc=0（attention/evo adapter 已按 `validation_ok` 返回 1）；严格矩阵独立检查 JSON `validation_ok==1`，本轮未触发；后续对齐退出码。
-- **M5 auto 结构比较缺失**：手动差分调用 `compare_group_structure`，auto 差分目前只做 NPZ compare，不额外比较 group 结构；本轮 4 个 auto 的 NPZ/JSON 结构一致，后续让 auto 复用结构比较。
+- **M4 pair/triangle adapter 退出码**：`ge_openfold_adapter.py` 在 validation 失败时写 JSON 后仍可能 rc=0（attention/evo adapter 已按 `validation_ok` 返回 1）；严格矩阵独立检查 JSON `validation_ok==1`，本轮未触发；后续对齐退出码。**【后续状态注记（S1-DOC 勘误，不改写 T5 历史记录）】** 上述为 T5 `2c3032d` 快照的历史问题；后续 O2-M3/O2-F1 已在三个 direct adapter（`ge_openfold_adapter.py`、`ge_openfold_attention_adapter.py`、`ge_openfold_evoformer_small_adapter.py`）统一 `_validation_exit()`：顶层 `validation_ok` 明确为 false/0 时，在 JSON 写出后向 stderr 打印 `validation failed: ...` 并以 rc=1 退出；H16（`test_direct_adapter_validation_exit`）覆盖该契约。
+- **M5 auto 结构比较缺失**：手动差分调用 `compare_group_structure`，auto 差分目前只做 NPZ compare，不额外比较 group 结构；本轮 4 个 auto 的 NPZ/JSON 结构一致，后续让 auto 复用结构比较。**【后续状态注记（按驱动区分）】** 本条限定于 T5 matrix 驱动（`bench_ai4s_openfold_ge_2x2.py`），其 auto 结构比较后续项仍保留，不得声称 T5 matrix auto 已补结构比较；在后续 OF-GE-Orch 驱动（`bench_ai4s_openfold_ge_orch.py`）中，manual/auto differential 均经 `build_differential_entry()` 执行 group-structure 比较，正式 OF-GE-Orch 证据为 80/80 `structure_ok=true`（见 [OpenFold GE 编排收益实验](openfold-ge-orchestration.md)），该结果不属于 T5 矩阵。
 - **N1 短标签**：summary 顶层 `cells[].path` 为 `direct`/`lowered`，完整标签 `ge_direct_baseline`/`kge_ge_lowered` 在 cell JSON；引用时两者都应说明。
 - **N2 `plan_ok` 恒为 true**：计划非法会在 `run_matrix` 阶段直接抛错，该字段不能单独证明计划被复核；真正门禁是 cell label/`plan.gate`/指纹校验。
 - **N3 NPZ comparator 不比较 dtype**：只比 key/shape/数值；本轮全部为 float32，后续可加 dtype 门禁。
