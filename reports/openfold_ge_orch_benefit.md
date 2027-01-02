@@ -10,7 +10,7 @@
 - 设计口径：[docs/design/of_ge_orchestration_benefit.md](../docs/design/of_ge_orchestration_benefit.md)（下称 O0 设计）；前置 T5 证据与报告：[reports/openfold_ge_2x2_validation.md](openfold_ge_2x2_validation.md)、[reports/en/openfold_ge_2x2_validation.md](en/openfold_ge_2x2_validation.md)
 - 英文对应报告：[reports/en/openfold_ge_orch_benefit.md](en/openfold_ge_orch_benefit.md)
 
-> **一句话结论**：140 格 ABBA 配对实验证明 KGE+GE lowered 与 legacy GE direct 在输出上逐位等价（80/80 差分、480 个配对 NPZ 的 direct-vs-lowered 最大绝对差为 `0.0`）、在 steady 时间上平价（12 组同策略 parity 中位数 0.99871–1.00940）；KGE auto 在 20/20 auto 格选择 `padded_batch`，round-median decision regret 接近 0（四个模块中位数 −0.0077 至 +0.0005 ms），但全部 paired series 为 n=5 低置信；物理分组带来的约 2×/6× steady 收益同样可由人工 direct 策略取得，**不可归因于 KGE 编排**，当前不能声称端到端 KGE 加速。
+> **一句话结论**：140 格 ABBA 配对实验证明 KGE+GE lowered 与 legacy GE direct 在输出上逐位等价（80/80 差分、480 对 direct↔lowered NPZ 文件（80 组 × 6 实例，对应 3,360 次数组级数值比较）的 direct-vs-lowered 最大绝对差为 `0.0`）、在 steady 时间上平价（12 组同策略 parity 中位数 0.99871–1.00940）；KGE auto 在 20/20 auto 格选择 `padded_batch`，round-median decision regret 接近 0（四个模块中位数 −0.0077 至 +0.0005 ms），但全部 paired series 为 n=5 低置信；物理分组带来的约 2×/6× steady 收益同样可由人工 direct 策略取得，**不可归因于 KGE 编排**，当前不能声称端到端 KGE 加速。
 
 ## 1. 执行摘要
 
@@ -18,7 +18,7 @@
 
 诚实的核心结论如下：
 
-1. **输出等价**：80/80 差分全部通过，480 个配对 NPZ 数组（80 组 × 6 实例）的 `max_abs_diff=0.0`，key/shape 全部匹配；manual 与 auto 差分都做了 group-structure 比较且全部通过。对 OpenFold CPU 参考的全局最大观测绝对误差为 `3.814697265625e-06`（evoformer_small），其余模块为 `5.047768354415894e-07`–`5.085021257400513e-07`；adapter 宽松失败阈值 `0.05` 是门禁而非实测精度。
+1. **输出等价**：80/80 差分全部通过，480 对 direct↔lowered NPZ 文件（80 组 × 6 实例；每对含 7 个数值数组，合计 3,360 次数组级数值比较，另有 1 个字符串数组不纳入数值比较）的 `max_abs_diff=0.0`，key/shape 全部匹配；manual 与 auto 差分都做了 group-structure 比较且全部通过。对 OpenFold CPU 参考的全局最大观测绝对误差为 `3.814697265625e-06`（evoformer_small），其余模块为 `5.047768354415894e-07`–`5.085021257400513e-07`；adapter 宽松失败阈值 `0.05` 是门禁而非实测精度。
 2. **稳态平价，不是 KGE 加速**：同策略 direct vs KGE+GE lowered 的 `same_strategy_parity` 中位数为 0.99871–1.00940（n=5），各轮离散已覆盖点估计偏差；同策略 lowering 没有带来有意义的 steady 增益或回退。`ge_naive_individual` → `grouped_by_length` → `padded_batch` 的约 2×/6× steady 下降在 legacy direct 路径同样存在（`strategy_gain` 中位数 2.0003–2.0017 与 5.9427–6.0093），属于**物理分组/批处理策略收益，不可归因于 KGE 编排**。
 3. **自动决策近零遗憾，但低置信**：KGE auto 在 20/20 auto cell 都选择 `padded_batch`，与三个人工 direct 变体中的当轮最优一致；`decision_regret_ms`（auto − 当轮最优 direct manual）中位数为 pair `+0.0004`、triangle `−0.0006`、attention `−0.0077`、evoformer_small `+0.0005` ms。这些差异相对约 0.92 ms 的 padded steady 量级极小，且 60 个 paired series 全部 `low_confidence=true`（`n=5`、`n_samples=5`），负值只表示该配对轮 auto 略快，**不证明稳健加速**。planner CostModel 常数按 ACLNN 标定，在 GE 上的选择质量属于借用。
 4. **Host 额外成本为正且被单列**：按 `disjoint_top_level_v2` 口径，KGE 同策略相对 direct 的 `kge_host_extra_ms` 中位数为 pair `+9.281`–`+13.021`、triangle `+26.486`–`+36.613`、attention `+36.853`–`+77.138`、evoformer_small `+26.856`–`+45.959` ms。两个负值极值（evoformer grouped round 3 `−493.7909 ms`、evoformer individual round 5 `−38.3276 ms`）由 direct 侧一次性 `graph_build_ms_sum` 异常尖峰主导，是 Host 计时噪声，**不能据此声称 KGE 节省 Host 成本**。
@@ -148,13 +148,13 @@ python3 scripts/bench_ai4s_openfold_ge_orch.py \
 - 模块内变体顺序固定为同策略 direct/lowered 相邻：`ge_naive_individual`, `kge_ge_manual_individual`, `ge_manual_grouped_by_length`, `kge_ge_manual_grouped_by_length`, `ge_manual_padded_batch`, `kge_ge_manual_padded_batch`, `kge_ge_auto`。
 - 5 轮的实际顺序为 **forward, reverse, reverse, forward, forward**（`summary.rounds`），即按设计 `r % 4 ∈ {0,1}` 正序、`∈ {2,3}` 逆序的 ABBA 轮换（变体序列与模块序列同时反转）。
 - 每格立即运行 label gate 与 ledger gate：140/140 cell `label_gate.ok=true`、`ledger_gate.ok=true`；140/140 `rc=0`、`timed_out=false`、`status=ok`、`validation_ok=1`、`top_validation_ok=1`。
-- **80 differentials** = 60 个 `manual_same_strategy`（4 模块 × 3 策略 × 5 轮）+ 20 个 `auto_vs_selected_direct`（4 模块 × 5 轮）；每组比较 6 个实例 → 共 **480 个配对 NPZ 数组**。manual 与 auto 差分都包含 group-structure 比较（`ignored_order=true`），全部 `structure_ok=true`。
+- **80 differentials** = 60 个 `manual_same_strategy`（4 模块 × 3 策略 × 5 轮）+ 20 个 `auto_vs_selected_direct`（4 模块 × 5 轮）；每组比较 6 个实例 → 共 **480 对 direct↔lowered NPZ 文件**（配对比较数，不是 960 个不同 NPZ 文件；正式 run 的 `npz/` 实有 840 个 `.npz`，部分 direct 输出在 manual/auto 中复用）。每个 NPZ 含 7 个数值数组，因此 480 对对应 **3,360 次数组级数值比较**；另有 1 个字符串数组（`strategy`）不纳入数值 max-abs-diff。manual 与 auto 差分都包含 group-structure 比较（`ignored_order=true`），全部 `structure_ok=true`。
 
 ## 4. 关系账本摘要
 
 ### 4.1 两种账本来源与计数
 
-全部 140 份 ledger 的 `schema` 均为 `of_ge_orch_relation_ledger_v1`，且全部 `gate_ok=true`：
+全部 140 份 ledger 的 `schema` 均为 `of_ge_orch_relation_ledger_v1`。注意：每份 ledger 文件（`ledgers/*.ledger.json`）顶层并**不**自带 `gate_ok` 字段；140/140 的 gate 结果位于聚合摘要 `summary.json -> ledgers[].gate_ok` 与 `summary.json -> cells[].ledger_gate.ok`（两处均为 140/140 `true`）：
 
 - `kge_scenario_plan`（80 份，`path=kge_ge_lowered`，`progressive_plan_verified=1`）：包含 plan JSON、descriptor、primitive/semantic/execution 计数、完整 `lowering_map` 与 `plan_identity`；
 - `observational_legacy_ge`（60 份，`path=ge_direct_baseline`，`progressive_plan_verified=0`）：不含 KGE IR，`primitive_relations_summary=null`、`semantic_groups_summary=null`、`plan_identity=null`、`lowering_map=null`，但包含 execution groups、members、graph nodes 与 `source_refs`（运行时 AST 解析 `legacy_groups`/`run_group`/`build_graph` 行号）。legacy 账本中 primitive/semantic 为 0 是**预期的 schema/source 差异，不是 KGE 关系提取失败**。
@@ -379,11 +379,13 @@ KGE 路径（含 planner/plan_load/lowering_total 顶层窗口）：
 
 ### 7.1 driver 差分
 
-| 类别 | 组数 | 每组实例 | 总配对数组 | `max_abs_diff` | 阈值 | 结果 |
+| 类别 | 组数 | 每组实例 | 配对 NPZ 文件对（组×实例） | `max_abs_diff` | 阈值 | 结果 |
 |---|---:|---:|---:|---:|---:|---|
 | manual same-strategy（individual / grouped / padded） | 60 | 6 | 360 | 0.0 | `1e-5` | 全部 `ok=true`、`passed=true` |
 | auto vs selected direct（均 `padded_batch`） | 20 | 6 | 120 | 0.0 | `1e-5` | 全部 `ok=true`、`passed=true` |
 | 合计 | 80 | 6 | **480** | **0.0** | `1e-5` | 80/80 通过 |
+
+> **480 / 3,360 口径（S1-DOC 勘误）**：表中 360/120/**480** 均为 direct↔lowered 的 **NPZ 文件对**数（差分组数 × 每组 6 实例），不是不同 NPZ 文件数，也不是数值数组个数。正式 run 的 `npz/` 目录实有 840 个 `.npz`（部分 direct 输出在 manual/auto 差分间复用，因此不是 960 个不同文件）；每个 NPZ 含 7 个数值数组（`output`、`reference`、`abs_err`、`max_abs_err`、`instance_id`、`length`、`batch_index`），480 对对应 **3,360 次数组级数值比较**，另有 1 个字符串数组（`strategy`）不纳入数值 max-abs-diff。机器字段 `npz_files_compared=480` 语义即文件对数，保持不变。
 
 - 80/80 differential 的 key/shape 匹配、`npz_ok=true`、`structure_ok=true`（`ignored_order=true`）、`missing_direct=[]`、`shape_mismatch=[]`、`over_threshold=[]`、`errors=[]`。
 - 分组结构比较覆盖 manual 同策略与 auto-vs-selected-direct（本轮 auto 差分也做了 group-structure 比较）。
@@ -427,7 +429,7 @@ KGE 路径（含 planner/plan_load/lowering_total 顶层窗口）：
 1. **padding 合计**：协调者证据摘要写「5 轮 padded/auto padding_elements 合计 36,340」，但原始 140 份 ledger 复算为：每 cell 7,268；全部 padded/auto（60 cells）合计 436,080；KGE padded+auto（40 cells）合计 290,720；36,340 等于单个模块单一 padded 变体 5 轮之和（5 × 7,268）。本报告采用原始 ledger 复算值。
 2. **dirty files 数量**：`summary.json` 记录 18 项，其中包含运行期间出现的未跟踪 `fusion_result.json`；`SNAPSHOT.txt` 的 `git status --short` 段仅列 17 项（不含 `fusion_result.json`）。两者其余 17 项一致。
 3. **planner 二进制在本地不可见是 CPU/NPU 文件系统边界，不是缺失异常**：如 §2.3 所述，CPU Pod 与 NPU Pod 的 `/mnt/workspace` 不共享，部署用选择性 `rsync`，协调者只拉取证据 `--pull-dir` 未拉取 release 二进制；运行时 preflight `exists=true`/`executable=true` 一致，NPU 主机复核该二进制存在（383,112 bytes）且 sha256 `8e748479d18af0651dc7d62228bd519ff12861b5098557273e8944d278aadf3c` 与已知快照哈希一致。该项不列为 O5 未解决问题；复现仍从源码编译 planner 到 `/tmp`。
-4. 除上述披露项外，抽查的 `summary.json` 关键数字（140 cells、80 differentials、480 配对数组、max diff 0.0、全局 max_abs_err、各 attribution 中位数/min/max/n、账本计数）均可由原始 cell JSON、ledger、`summary.json` 自身复算一致。
+4. 除上述披露项外，抽查的 `summary.json` 关键数字（140 cells、80 differentials、480 对 NPZ 文件 / 3,360 次数组级数值比较、max diff 0.0、全局 max_abs_err、各 attribution 中位数/min/max/n、账本计数）均可由原始 cell JSON、ledger、`summary.json` 自身复算一致。
 
 ### 8.5 未覆盖范围
 
@@ -442,7 +444,7 @@ KGE 路径（含 planner/plan_load/lowering_total 顶层窗口）：
 
 ### 9.1 可声称
 
-1. 在本轮固定负载与环境下，KGE+GE lowered 与 legacy GE direct 对全部 80 组、480 个配对输出数组**逐位等价**（`max_abs_diff=0.0`，阈值 `1e-5`），manual 与 auto 差分均通过 group-structure 比较。
+1. 在本轮固定负载与环境下，KGE+GE lowered 与 legacy GE direct 对全部 80 组、480 对 direct↔lowered NPZ 输出文件（对应 3,360 次数组级数值比较）**逐位等价**（`max_abs_diff=0.0`，阈值 `1e-5`），manual 与 auto 差分均通过 group-structure 比较。
 2. 对 OpenFold CPU 参考，全局最大观测绝对误差为 `3.814697265625e-06`（`validation_ok=1`，140/140）；`0.05` 仅为宽松门禁。
 3. 同策略 lowered vs direct **steady 平价**（12 组 parity 中位数 0.99871–1.00940，轮间离散覆盖点估计），没有有意义的 steady 加速或回退。
 4. 在 20/20 auto cell 中 planner 自动选择 `padded_batch`，round-median decision regret 接近 0（−0.0077 至 +0.0005 ms），且决策来自 C++ planner + ScenarioPlan，不依赖 driver/adapter Python 分组逻辑；关系账本、指纹与 gate 可回溯（80 份 plan/descriptor、140 份 ledger、1,708 条 manifest）。
@@ -465,7 +467,7 @@ KGE 路径（含 planner/plan_load/lowering_total 顶层窗口）：
 - **cached / async**：实现并验证 `kge_ge_cached_async`——跨进程 plan cache（`--plan-json` 消费模式单列 `load_ms`）、`(module, strategy, lengths, content_fp)` graph/session cache、H2D/run/D2H 跨 batch pipeline overlap；验收要求 NPZ 差分不劣化且 ledger `execution_groups` 一致，失败 fail-closed。
 - **Host 去重加载**：`lowering_total_ms` 目前包含一次防御性重新加载/plan analysis（当前真实成本），阶段二拆分/去重加载与分析；减少重复 `load_scenario_plan` 与 `plan_batches`，并把 `plan_load_ms`/`lowering_total_ms` 的固定成本降下来后再单独评估 Host 准备收益。
 - **更大规模 / 真实端到端**：覆盖更多长度向量（含使 padded 非最优的分布以检验自动决策多样性）、更大蛋白数/真实蛋白尺度、真实 OpenFold/AlphaFold 端到端链路、异步 overlap 与吞吐；在独立标定 GE CostModel 后重新评估决策遗憾，并提高轮数/样本量以摆脱低置信。
-- **O5 最终审查**：O1a/O1b/O2/O2-F1/O3 已完成，O4 文档由本报告与配套 docmd 页面交付；最终 O5 对抗审查待执行（重点复核 §8.4 的差异/披露项与低置信结论边界）。
+- **O5 最终审查（已完成，结论 PASS）**：O1a/O1b/O2/O2-F1/O3/O4 已完成；O5 终审已完成并经 O5-F1 定向复核，最终结论 **PASS**，O5-F1 后 open blocker/major/minor = **0/0/0**；初审记录的 MNR-01 经 O5-F1 独立复核确认为审查引用错误并撤回，MNR-02 保留为非阻断的后续 schema/ergonomics 建议（不计为交付缺陷）。见 [O5 终审报告](orca_of_ge_orch_o5_final_review.md)（§4 Findings、§10 O5-F1 复核）。
 
 ## 10. 附录：证据文件地图与复现/审计命令
 
@@ -485,6 +487,10 @@ KGE 路径（含 planner/plan_load/lowering_total 顶层窗口）：
 ```
 
 - smoke+：`/mnt/workspace/xuefenghao/of-ge-2x2-npu/runs/orch-smoke7-20270101T0631Z-a4d78ae/`（7 cells、4 differentials、42 NPZ + 7 index）。
+- 早期 smoke 与隔离目录的证据边界（均在仓库外、只读，**不是**正式 140-cell 证据，不得改写其通过/失败状态）：
+  - `/mnt/workspace/xuefenghao/of-ge-2x2-npu/runs/orch-smoke-20270101T0627Z-a4d78ae/`：早期 2-cell smoke，`summary.json` 记录 `ok=true`、2/2 passed、`orch.exit=0`，但**无 `matrix.exit`**，不是正式五轮 140-cell 证据；
+  - `/mnt/workspace/xuefenghao/of-ge-2x2-npu/runs/quarantine/orch-smoke-20270101T062437Z-a4d78ae-wrapper-console/`：wrapper/覆盖保护事故隔离目录，仅有 `console.log` 与 `orch.exit=2`，**无 `summary.json`/`matrix.exit`**，不是通过证据；
+  - 上一条 smoke+ 目录 `orch-smoke7-20270101T0631Z-a4d78ae/` 是 **7/7 PASS** 的 smoke+ 门禁（`orch.exit=0`、`matrix.exit=0`），但不是正式五轮统计来源；不得将其改为失败。
 - 发布快照：`/mnt/workspace/xuefenghao/of-ge-2x2-npu/releases/orch-20270101T062437Z-a4d78ae/`（CPU 侧同步视图为 `SNAPSHOT.txt`、`src/`；NPU 主机另有 planner 二进制，见 §2.3）。
 - 独立 verifier：`/tmp/opencode/of-ge-orch/independent-verify-full.json` 与 `/tmp/opencode/of-ge-orch/independent_verify_full.py`。
 - T5 历史证据（只读参考，未覆盖）：`/mnt/workspace/xuefenghao/of-ge-2x2-npu/runs/t5-full-2c3032d-clean/`。

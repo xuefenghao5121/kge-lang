@@ -132,7 +132,7 @@ direct 与 lowered 格对同一 OpenFold CPU reference 报告相同的观测误�
 | manual differential | 12 | 6 | `0.0` | `1e-5` | 全部 `ok=true` |
 | auto differential | 4 | 6 | `0.0` | `1e-5` | 全部 `ok=true` |
 
-4 个 auto 格选择的策略均为 `padded_batch`，且 `planner.mapped_strategy` 与 cell 中记录的选择一致。manual differential 同时比较 group structure；auto differential 当前主要执行 NPZ 比较，没有额外的 group-structure 比较（Cursor M5，见第 9 节）。
+4 个 auto 格选择的策略均为 `padded_batch`，且 `planner.mapped_strategy` 与 cell 中记录的选择一致。manual differential 同时比较 group structure；auto differential 当前主要执行 NPZ 比较，没有额外的 group-structure 比较（Cursor M5，见第 9 节）。**【S1-DOC 口径说明（2027-01，后续状态，不改动 T5 `2c3032d` 历史记录）】** 此限定仅适用于 T5 matrix 驱动（`bench_ai4s_openfold_ge_2x2.py`）：其 auto 差分的 group-structure 比较后续项（M5）仍保留，不得声称 T5 matrix auto 已补结构比较。后续 OF-GE-Orch 驱动（`bench_ai4s_openfold_ge_orch.py`）的 manual/auto differential 均经 `build_differential_entry()` 做 group-structure 比较，正式 OF-GE-Orch 证据为 80/80 `structure_ok=true`；该 80/80 属于另一驱动/另一轮证据，不得错挂到本 T5 矩阵。
 
 ### 5.3 NPZ reload 方法
 
@@ -283,6 +283,11 @@ python3 scripts/bench_ai4s_openfold_ge_2x2.py \
 - **M3**：矩阵负例主要覆盖 helper 与 monkeypatch，尚缺少用真实子进程验证 timeout、缺 cell JSON、rc!=0 的端到端缩小矩阵测试。
 - **M4**：pair/triangle direct adapter 在 validation 失败时仍可能返回 rc=0；矩阵驱动独立检查 JSON `validation_ok`，本轮未触发。后续应与 attention/evo adapter 的失败 exit 1 对齐。
 - **M5**：auto differential 只做 NPZ compare，不执行 manual 路径中的额外 group-structure compare；本轮 4 个 auto 的 NPZ/JSON 结构一致。
+
+> **后续状态注记（S1-DOC 文档勘误，2027-01；保留 T5 `2c3032d` 历史快照与上述原始 M4/M5 条目原文，不删除、不重写）**
+>
+> - **M4 已在 T5 之后修复（O2-M3/O2-F1）**：T5 `2c3032d` 历史快照中，上文 M4 的范围仅指 pair/triangle 共用的 `scripts/ge_openfold_adapter.py`：它在 validation 失败写出 JSON 后仍可能 rc=0；当时 `scripts/ge_openfold_attention_adapter.py` 与 `scripts/ge_openfold_evoformer_small_adapter.py` 尾部已按 `validation_ok` 执行 `sys.exit(0 if res['validation_ok'] else 1)`。因此上文 M4 是该时点范围准确的真实记录，不应改写为“三个 adapter 当时均有相同 rc=0 缺陷”，也不应改写为“T5 时已统一修复”。后续 O2-M3/O2-F1 已在三个 direct adapter 统一 `_validation_exit()`：仅当顶层 `validation_ok` 字段明确为 false/0 时，在 JSON 写出、stdout 打印与 `GeApi.ge_finalize()` 完成后向 stderr 输出 `validation failed: ...` 并以 rc=1 退出；`validation_ok` 缺失/`None`/true 不误判。O2-F1 新增 H16（`test_direct_adapter_validation_exit`，以 AST+exec 覆盖三个 direct adapter 的 validation 失败 rc=1/stderr 与未执行不误判），该契约由后续 S1 Host 复验覆盖。
+> - **M5 必须区分驱动**：上文 M5 针对 T5 matrix 驱动（`bench_ai4s_openfold_ge_2x2.py`），其 auto 差分仍主要是 NPZ compare，该 T5 后续项继续保留。后续 OF-GE-Orch 驱动（`bench_ai4s_openfold_ge_orch.py`）的 manual/auto differential 都通过 `build_differential_entry()` 执行 group-structure 比较；OF-GE-Orch 正式证据为 80 个 differential、80/80 `structure_ok=true`（见 [OF-GE-Orch 中文报告](openfold_ge_orch_benefit.md) 与 [English report](en/openfold_ge_orch_benefit.md)），不得把该 80/80 倒灌为本 T5 矩阵（T5 为 12 manual + 4 auto 共 16 个差分组）已完成 auto 结构比较。
 
 ### 9.3 Nit 后续项
 

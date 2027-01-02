@@ -10,7 +10,7 @@
 - Design protocol: [docs/design/of_ge_orchestration_benefit.md](../../docs/design/of_ge_orchestration_benefit.md) (hereafter "O0 design"); prior T5 evidence and reports: [reports/openfold_ge_2x2_validation.md](../openfold_ge_2x2_validation.md), [reports/en/openfold_ge_2x2_validation.md](openfold_ge_2x2_validation.md)
 - Chinese counterpart: [reports/openfold_ge_orch_benefit.md](../openfold_ge_orch_benefit.md)
 
-> **One-sentence conclusion**: The 140-cell ABBA paired experiment shows that KGE+GE lowered and legacy GE direct are bit-exact equivalent in output (80/80 differentials, maximum absolute direct-vs-lowered difference `0.0` across 480 paired NPZ arrays) and at parity in steady time (medians of the 12 same-strategy parity series are 0.99871–1.00940); KGE auto selected `padded_batch` in all 20/20 auto cells with round-median decision regret near zero (module medians −0.0077 to +0.0005 ms), but every paired series is low-confidence at n=5; the roughly 2×/6× steady gain from physical grouping is equally available through manual direct strategies and **must not be attributed to KGE orchestration**, so no end-to-end KGE speedup can currently be claimed.
+> **One-sentence conclusion**: The 140-cell ABBA paired experiment shows that KGE+GE lowered and legacy GE direct are bit-exact equivalent in output (80/80 differentials, maximum absolute direct-vs-lowered difference `0.0` across 480 direct↔lowered NPZ file pairs (80 groups × 6 instances, corresponding to 3,360 array-level numeric comparisons)) and at parity in steady time (medians of the 12 same-strategy parity series are 0.99871–1.00940); KGE auto selected `padded_batch` in all 20/20 auto cells with round-median decision regret near zero (module medians −0.0077 to +0.0005 ms), but every paired series is low-confidence at n=5; the roughly 2×/6× steady gain from physical grouping is equally available through manual direct strategies and **must not be attributed to KGE orchestration**, so no end-to-end KGE speedup can currently be claimed.
 
 ## 1. Executive summary
 
@@ -18,7 +18,7 @@ This run executed `scripts/bench_ai4s_openfold_ge_orch.py` (schema `of_ge_orch_b
 
 Honest core findings:
 
-1. **Output equivalence**: all 80/80 differentials pass; across 480 paired NPZ arrays (80 groups × 6 instances) `max_abs_diff=0.0`, and all keys/shapes match. Group-structure comparisons also pass for both manual and auto differentials. Against the OpenFold CPU reference, the global maximum observed absolute error is `3.814697265625e-06` (evoformer_small); the other modules are `5.047768354415894e-07`–`5.085021257400513e-07`. The adapter's loose failure threshold `0.05` is a gate, not measured precision.
+1. **Output equivalence**: all 80/80 differentials pass; across 480 direct↔lowered NPZ file pairs (80 groups × 6 instances; each NPZ holds 7 numeric arrays, i.e. 3,360 array-level numeric comparisons in total, plus one string array excluded from numeric comparison) `max_abs_diff=0.0`, and all keys/shapes match. Group-structure comparisons also pass for both manual and auto differentials. Against the OpenFold CPU reference, the global maximum observed absolute error is `3.814697265625e-06` (evoformer_small); the other modules are `5.047768354415894e-07`–`5.085021257400513e-07`. The adapter's loose failure threshold `0.05` is a gate, not measured precision.
 2. **Steady parity, not KGE speedup**: the `same_strategy_parity` medians for same-strategy direct vs KGE+GE lowered are 0.99871–1.00940 (n=5), with per-round spread covering the point estimates; same-strategy lowering provides no meaningful steady gain or regression. The roughly 2×/6× steady decrease from `ge_naive_individual` → `grouped_by_length` → `padded_batch` also exists on the legacy direct path (`strategy_gain` medians 2.0003–2.0017 and 5.9427–6.0093). It is a **physical grouping/batching strategy gain and must not be attributed to KGE orchestration**.
 3. **Near-zero decision regret, low confidence**: KGE auto selected `padded_batch` in all 20/20 auto cells, matching the best direct manual variant in each paired round. `decision_regret_ms` (auto − best direct manual that round) has medians pair `+0.0004`, triangle `−0.0006`, attention `−0.0077`, evoformer_small `+0.0005` ms. These differences are tiny against the ~0.92 ms padded steady level, and all 60 paired series are `low_confidence=true` (`n=5`, `n_samples=5`). Negative values only mean auto was slightly faster in that paired round; they **do not prove a robust speedup**. The planner CostModel constants are calibrated for ACLNN, so GE selection quality is borrowed.
 4. **Host extra cost is positive and reported separately**: under `disjoint_top_level_v2`, same-strategy `kge_host_extra_ms` medians are pair `+9.281`–`+13.021`, triangle `+26.486`–`+36.613`, attention `+36.853`–`+77.138`, and evoformer_small `+26.856`–`+45.959` ms. Two negative extremes (evoformer grouped round 3 `−493.7909 ms`, evoformer individual round 5 `−38.3276 ms`) are dominated by one-time `graph_build_ms_sum` spikes on the direct side; they are Host timing noise and **cannot be used to claim KGE saves Host cost**.
@@ -148,13 +148,13 @@ python3 scripts/bench_ai4s_openfold_ge_orch.py \
 - Within a module the variant order is fixed with same-strategy direct/lowered adjacent: `ge_naive_individual`, `kge_ge_manual_individual`, `ge_manual_grouped_by_length`, `kge_ge_manual_grouped_by_length`, `ge_manual_padded_batch`, `kge_ge_manual_padded_batch`, `kge_ge_auto`.
 - The 5 actual round orders are **forward, reverse, reverse, forward, forward** (`summary.rounds`), i.e. the ABBA rotation designed as `r % 4 ∈ {0,1}` forward and `∈ {2,3}` reverse (variant and module sequences both reversed).
 - Every cell immediately runs the label gate and ledger gate: 140/140 cells have `label_gate.ok=true` and `ledger_gate.ok=true`; 140/140 have `rc=0`, `timed_out=false`, `status=ok`, `validation_ok=1`, `top_validation_ok=1`.
-- **80 differentials** = 60 `manual_same_strategy` (4 modules × 3 strategies × 5 rounds) + 20 `auto_vs_selected_direct` (4 modules × 5 rounds); each compares 6 instances → **480 paired NPZ arrays**. Both manual and auto differentials include group-structure comparison (`ignored_order=true`); all have `structure_ok=true`.
+- **80 differentials** = 60 `manual_same_strategy` (4 modules × 3 strategies × 5 rounds) + 20 `auto_vs_selected_direct` (4 modules × 5 rounds); each compares 6 instances → **480 direct↔lowered NPZ file pairs** (a paired-comparison count, not 960 distinct NPZ files; the formal run has 840 `.npz` files under `npz/` because some direct outputs are reused across manual/auto differentials). Each NPZ contains 7 numeric arrays, so the 480 pairs correspond to **3,360 array-level numeric comparisons**; one additional string array (`strategy`) is excluded from the numeric max-abs-diff. Both manual and auto differentials include group-structure comparison (`ignored_order=true`); all have `structure_ok=true`.
 
 ## 4. Relation ledger summary
 
 ### 4.1 Two ledger sources and counts
 
-All 140 ledgers have `schema=of_ge_orch_relation_ledger_v1` and all have `gate_ok=true`:
+All 140 ledgers use `schema=of_ge_orch_relation_ledger_v1`. Note that each ledger file (`ledgers/*.ledger.json`) does **not** carry a top-level `gate_ok` field itself; the 140/140 gate results live in the aggregate summary at `summary.json -> ledgers[].gate_ok` and `summary.json -> cells[].ledger_gate.ok` (both 140/140 `true`):
 
 - `kge_scenario_plan` (80 files, `path=kge_ge_lowered`, `progressive_plan_verified=1`): includes plan JSON, descriptor, primitive/semantic/execution counts, the complete `lowering_map`, and `plan_identity`;
 - `observational_legacy_ge` (60 files, `path=ge_direct_baseline`, `progressive_plan_verified=0`): no KGE IR; `primitive_relations_summary=null`, `semantic_groups_summary=null`, `plan_identity=null`, `lowering_map=null`, but includes execution groups, members, graph nodes, and `source_refs` (runtime AST-resolved line numbers for `legacy_groups`/`run_group`/`build_graph`). Primitive/semantic counts of 0 in legacy ledgers are an **expected schema/source distinction, not a failed KGE relation extraction**.
@@ -379,11 +379,13 @@ Formula is direct / KGE-lowered; >1 means KGE-lowered was faster that round, <1 
 
 ### 7.1 Driver differentials
 
-| Category | Groups | Instances per group | Total paired arrays | `max_abs_diff` | Threshold | Result |
+| Category | Groups | Instances per group | Paired NPZ file pairs (groups × instances) | `max_abs_diff` | Threshold | Result |
 |---|---:|---:|---:|---:|---:|---|
 | manual same-strategy (individual / grouped / padded) | 60 | 6 | 360 | 0.0 | `1e-5` | all `ok=true`, `passed=true` |
 | auto vs selected direct (all `padded_batch`) | 20 | 6 | 120 | 0.0 | `1e-5` | all `ok=true`, `passed=true` |
 | Total | 80 | 6 | **480** | **0.0** | `1e-5` | 80/80 passed |
+
+> **480 / 3,360 convention (S1-DOC erratum)**: the 360/120/**480** entries in the table are counts of direct↔lowered **NPZ file pairs** (differential groups × 6 instances per group), not counts of distinct NPZ files and not counts of numeric arrays. The formal run's `npz/` directory actually contains 840 `.npz` files (some direct outputs are reused across manual/auto differentials, so there are not 960 distinct files). Each NPZ holds 7 numeric arrays (`output`, `reference`, `abs_err`, `max_abs_err`, `instance_id`, `length`, `batch_index`), so the 480 pairs correspond to **3,360 array-level numeric comparisons**; one additional string array (`strategy`) is excluded from the numeric max-abs-diff. The machine field `npz_files_compared=480` retains its file-pair semantics and is unchanged.
 
 - All 80/80 differentials have matching keys/shapes, `npz_ok=true`, `structure_ok=true` (`ignored_order=true`), `missing_direct=[]`, `shape_mismatch=[]`, `over_threshold=[]`, `errors=[]`.
 - Group-structure comparison covers both manual same-strategy and auto-vs-selected-direct (auto differentials now also run group-structure comparison).
@@ -427,7 +429,7 @@ This report keeps those min values in the `kge_host_extra_ms` table while explic
 1. **Padding total**: the coordinator evidence brief states "5-round padded/auto padding_elements total 36,340", but recomputation from the 140 raw ledgers gives 7,268 per cell; all padded/auto cells (60 cells) total 436,080, and the KGE padded+auto cells (40 cells) total 290,720; 36,340 equals one module and one padded variant across 5 rounds (5 × 7,268). This report uses the raw-ledger recomputation.
 2. **Dirty-file count**: `summary.json` records 18 entries, including the untracked `fusion_result.json` that appeared during the run; the `git status --short` block in `SNAPSHOT.txt` lists only 17 entries (without `fusion_result.json`). The other 17 entries agree.
 3. **The planner binary not being visible locally is a CPU/NPU filesystem boundary, not a missing artifact**: as described in Section 2.3, CPU Pod and NPU Pod `/mnt/workspace` trees are not shared and deployment used selective `rsync`; the coordinator pulled only the evidence `--pull-dir` and not the release binary. Run-time preflight `exists=true`/`executable=true` is consistent, and the NPU-host re-check confirms the binary exists (383,112 bytes) with sha256 `8e748479d18af0651dc7d62228bd519ff12861b5098557273e8944d278aadf3c`, matching the known snapshot hash. This is not listed as an O5 unresolved issue; reproduction still compiles the planner from source into `/tmp`.
-4. Apart from the disclosures above, spot checks of `summary.json` key numbers (140 cells, 80 differentials, 480 paired arrays, max diff 0.0, global max_abs_err, all attribution medians/min/max/n, ledger counts) reproduce consistently from the raw cell JSONs, ledgers, and `summary.json` itself.
+4. Apart from the disclosures above, spot checks of `summary.json` key numbers (140 cells, 80 differentials, 480 NPZ file pairs / 3,360 array-level numeric comparisons, max diff 0.0, global max_abs_err, all attribution medians/min/max/n, ledger counts) reproduce consistently from the raw cell JSONs, ledgers, and `summary.json` itself.
 
 ### 8.5 Uncovered scope
 
@@ -442,7 +444,7 @@ This report keeps those min values in the `kge_host_extra_ms` table while explic
 
 ### 9.1 Claimable
 
-1. On this fixed workload and environment, KGE+GE lowered and legacy GE direct are **bit-exact equivalent** on all 80 groups / 480 paired output arrays (`max_abs_diff=0.0`, threshold `1e-5`); both manual and auto differentials pass group-structure comparison.
+1. On this fixed workload and environment, KGE+GE lowered and legacy GE direct are **bit-exact equivalent** on all 80 groups / 480 paired NPZ output files (corresponding to 3,360 array-level numeric comparisons; `max_abs_diff=0.0`, threshold `1e-5`); both manual and auto differentials pass group-structure comparison.
 2. Against the OpenFold CPU reference, the global maximum observed absolute error is `3.814697265625e-06` (`validation_ok=1`, 140/140); `0.05` is only a loose gate.
 3. Same-strategy lowered vs direct is at **steady parity** (12 parity medians 0.99871–1.00940, per-round spread covering the point estimates), with no meaningful steady speedup or regression.
 4. The planner automatically selected `padded_batch` in 20/20 auto cells with round-median decision regret near zero (−0.0077 to +0.0005 ms); the decision comes from the C++ planner + ScenarioPlan without driver/adapter Python grouping logic, and relation ledgers, fingerprints, and gates are traceable (80 plan/descriptor files, 140 ledgers, 1,708 manifest lines).
@@ -465,7 +467,7 @@ This report keeps those min values in the `kge_host_extra_ms` table while explic
 - **Cached/async**: implement and validate `kge_ge_cached_async` — cross-process plan cache (`--plan-json` consumption mode with separate `load_ms`), `(module, strategy, lengths, content_fp)` graph/session cache, and cross-batch H2D/run/D2H pipeline overlap; acceptance requires non-degraded NPZ differentials and identical ledger `execution_groups`, failing closed otherwise.
 - **Host deduplicated loading**: `lowering_total_ms` currently includes one defensive reload/plan analysis (a real current cost); stage two should split/deduplicate loading and analysis, reduce repeated `load_scenario_plan`/`plan_batches`, and re-evaluate Host preparation benefit only after the fixed `plan_load_ms`/`lowering_total_ms` cost is reduced.
 - **Larger scale / real end-to-end**: cover more length vectors (including distributions where padded is not optimal to test auto-decision diversity), larger protein counts/real protein scales, real OpenFold/AlphaFold end-to-end chains, async overlap and throughput; recalibrate the GE CostModel independently and increase rounds/samples to escape low confidence.
-- **O5 final review**: O1a/O1b/O2/O2-F1/O3 are complete, and O4 documentation is delivered by this report and the companion docmd pages; the final O5 adversarial review is pending (focus on the Section 8.4 discrepancies/disclosures and low-confidence claim boundaries).
+- **O5 final review (completed, verdict PASS)**: O1a/O1b/O2/O2-F1/O3/O4 are complete; the O5 final review and the O5-F1 targeted re-check are done, with final verdict **PASS** and open blocker/major/minor = **0/0/0** after O5-F1. The originally recorded MNR-01 was withdrawn by O5-F1 as a review citation error, and MNR-02 remains a non-blocking follow-up schema/ergonomics suggestion (not counted as a deliverable defect). See the [O5 final review report](../orca_of_ge_orch_o5_final_review.md) (Section 4 Findings and Section 10 O5-F1 re-check).
 
 ## 10. Appendix: evidence file map and reproduction/audit commands
 
@@ -485,6 +487,10 @@ This report keeps those min values in the `kge_host_extra_ms` table while explic
 ```
 
 - smoke+: `/mnt/workspace/xuefenghao/of-ge-2x2-npu/runs/orch-smoke7-20270101T0631Z-a4d78ae/` (7 cells, 4 differentials, 42 NPZ + 7 index).
+- Early-smoke and quarantine evidence boundaries (all outside the repository, read-only; **not** formal 140-cell evidence, and their pass/fail status must not be rewritten):
+  - `/mnt/workspace/xuefenghao/of-ge-2x2-npu/runs/orch-smoke-20270101T0627Z-a4d78ae/`: early 2-cell smoke; `summary.json` records `ok=true`, 2/2 passed and `orch.exit=0`, but there is **no `matrix.exit`**; it is not the formal five-round 140-cell evidence.
+  - `/mnt/workspace/xuefenghao/of-ge-2x2-npu/runs/quarantine/orch-smoke-20270101T062437Z-a4d78ae-wrapper-console/`: wrapper/coverage-protection incident quarantine directory containing only `console.log` and `orch.exit=2`, with **no `summary.json`/`matrix.exit`**; it is not passing evidence.
+  - The smoke+ directory above, `orch-smoke7-20270101T0631Z-a4d78ae/`, is a **7/7 PASS** smoke+ gate (`orch.exit=0`, `matrix.exit=0`), but it is not a formal five-round statistical source and must not be changed to a failure.
 - Release snapshot: `/mnt/workspace/xuefenghao/of-ge-2x2-npu/releases/orch-20270101T062437Z-a4d78ae/` (local CPU synced view: `SNAPSHOT.txt`, `src/`; the NPU host also has the planner binary, see Section 2.3).
 - Independent verifier: `/tmp/opencode/of-ge-orch/independent-verify-full.json` and `/tmp/opencode/of-ge-orch/independent_verify_full.py`.
 - T5 historical evidence (read-only reference, not overwritten): `/mnt/workspace/xuefenghao/of-ge-2x2-npu/runs/t5-full-2c3032d-clean/`.

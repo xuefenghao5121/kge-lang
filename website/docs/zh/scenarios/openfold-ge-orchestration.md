@@ -90,7 +90,7 @@ C++ planner (openfold_kge_planner_cli.cpp)
 | `kge_ge_manual_padded_batch` | scenario + `--manual-strategy padded_batch` | 同上 | 同上 | 仅 Host 准备段 |
 | `kge_ge_auto` | scenario + `--auto` | 同上 | **KGE 编排方案** | 自动决策 + 合法性/指纹保证 |
 
-配对协议：4 模块 × 7 变体 × 5 轮 ABBA = **140 cells**（每格独立 subprocess；round 顺序 forward/reverse/reverse/forward/forward，变体与模块序列同时反转）；`warmup=2`、`iters=5`、lengths `59,59,48,48,32,32`、cell timeout 1800 s、differential 阈值 `1e-5`。每变体同模块、同长度、同 warmup/iters 配对；`ge_naive_individual` 为主 before 基线，`ge_manual_padded_batch` 只作为人工策略上限消融。80 个差分 = 60 个同策略 manual + 20 个 auto-vs-selected-direct，每组比较 6 个实例 → 480 个配对 NPZ 数组。
+配对协议：4 模块 × 7 变体 × 5 轮 ABBA = **140 cells**（每格独立 subprocess；round 顺序 forward/reverse/reverse/forward/forward，变体与模块序列同时反转）；`warmup=2`、`iters=5`、lengths `59,59,48,48,32,32`、cell timeout 1800 s、differential 阈值 `1e-5`。每变体同模块、同长度、同 warmup/iters 配对；`ge_naive_individual` 为主 before 基线，`ge_manual_padded_batch` 只作为人工策略上限消融。80 个差分 = 60 个同策略 manual + 20 个 auto-vs-selected-direct，每组比较 6 个实例 → 480 对 direct↔lowered NPZ 文件（配对比较数，不是 960 个不同 NPZ 文件；正式 run 的 `npz/` 有 840 个 `.npz`，部分 direct 输出在 manual/auto 中复用）；每个 NPZ 含 7 个数值数组，即 **3,360 次数组级数值比较**，另有 1 个字符串数组不纳入数值比较。
 
 ### 核心结果（五轮中位数，n=5，全部 low_confidence）
 
@@ -142,7 +142,7 @@ kge_host_extra_ms = host_prepare_ms(kge_ge_manual_<s>) - host_prepare_ms(ge_manu
 
 ### 数值差分与误差
 
-- 80/80 driver differential 通过：60 个 manual same-strategy + 20 个 auto-vs-selected-direct，80 组 × 6 实例 = **480 个配对 NPZ 数组**，direct-vs-lowered `max_abs_diff = 0.0`（阈值 `1e-5`），key/shape 全部匹配，manual 与 auto 的 group-structure 比较全部通过。
+- 80/80 driver differential 通过：60 个 manual same-strategy + 20 个 auto-vs-selected-direct，80 组 × 6 实例 = **480 对 direct↔lowered NPZ 文件**（文件对比较数，不是 960 个不同 NPZ 文件；正式 run 的 `npz/` 实有 840 个 `.npz`，部分 direct 输出在 manual/auto 间复用）；每个 NPZ 含 7 个数值数组，对应 **3,360 次数组级数值比较**，另有 1 个字符串数组（`strategy`）不纳入数值 max-abs-diff；direct-vs-lowered `max_abs_diff = 0.0`（阈值 `1e-5`），key/shape 全部匹配，manual 与 auto 的 group-structure 比较全部通过（80/80 `structure_ok=true`）。
 - 对 OpenFold CPU 参考：pair `5.085021257400513e-07`、triangle `5.047768354415894e-07`、attention `5.066394805908203e-07`、evoformer_small `3.814697265625e-06`；**全局最大观测误差 `3.814697265625e-06`**，140/140 `validation_ok=1`。**阈值 `0.05` 是 adapter 宽松失败门禁，不是实测精度声明。**
 - 独立 verifier：`ok=true`、`cells=140`、`diffs=80`、`npz_files_compared=480`、`independent_max_abs_diff=0.0`、`manifest_entries_checked=1708`、`error_count=0`（`/tmp/opencode/of-ge-orch/independent-verify-full.json`）；`sha256-manifest.txt` 共 1,708 行（80 plans + 80 descriptors + 140 ledgers + 140 json + 280 logs + 980 NPZ 目录文件 + 8 根级文件）。
 
@@ -160,6 +160,7 @@ kge_host_extra_ms = host_prepare_ms(kge_ge_manual_<s>) - host_prepare_ms(ge_manu
 
 - 基线 commit `a4d78aee9d646b091ff0edc8c923fea952c441a8`；dirty worktree snapshot（`git_dirty=true`，`summary.json` 记录 `git_dirty_files=18`；`SNAPSHOT.txt` 列 17 项，差异为运行期出现的 `fusion_result.json`，另见报告 §8.4）。
 - 正式证据根（仓库外，只读）：`/mnt/workspace/xuefenghao/of-ge-2x2-npu/runs/orch-full-20270101T0632Z-a4d78ae`；发布快照：`/mnt/workspace/xuefenghao/of-ge-2x2-npu/releases/orch-20270101T062437Z-a4d78ae`（CPU 侧同步视图为 `SNAPSHOT.txt` 与 `src/`，NPU 主机另有 planner 二进制，见下）；smoke+ 门禁：`/mnt/workspace/xuefenghao/of-ge-2x2-npu/runs/orch-smoke7-20270101T0631Z-a4d78ae`（7 变体单轮，7/7 通过、4 差分，不作正式统计来源）。
+- 早期 smoke/隔离目录边界（仓库外只读；它们不是正式五轮 140-cell 统计来源，通过状态按目录区分）：`/mnt/workspace/xuefenghao/of-ge-2x2-npu/runs/orch-smoke-20270101T0627Z-a4d78ae/` 为早期 2-cell smoke，2/2 passed、`orch.exit=0` 但无 `matrix.exit`；`/mnt/workspace/xuefenghao/of-ge-2x2-npu/runs/quarantine/orch-smoke-20270101T062437Z-a4d78ae-wrapper-console/` 为 wrapper/覆盖保护事故隔离目录，仅有 `console.log` 与 `orch.exit=2`，无 `summary.json`/`matrix.exit`，**不是通过证据**；`orch-smoke7-20270101T0631Z-a4d78ae/` 是 7/7 PASS 的 smoke+ 门禁（`orch.exit=0`、`matrix.exit=0`），但不是正式五轮统计来源，不应改为失败。
 - 锁/退出码：`orch.lock`（0 bytes）、`orch.exit=0`、`matrix.exit=0`；产物：140 json、280 logs、80 plans、80 descriptors、140 ledgers、840 NPZ + 140 `index.json`、manifest 1,708 行；`summary.json` 3,484,527 bytes sha256 `c1c6117633aa0f71cd09f2babbed9f237146db3cb79a54be1d8a38d387234e2a`。
 - 环境：CANN 9.3.0（inner `V100R001C13B066`）、Python 3.12.9、numpy 2.5.5、torch 2.10.0+cpu、torch_npu 2.10.0.post7、`npu-smi 25.5.5`、Ascend910（`/dev/davinci4`、`/dev/davinci5`）。
 - 审计披露（CPU/NPU 文件系统边界）：运行记录中的 release-root planner 路径在 preflight 为 `exists=true`/`executable=true`，与证据一致。CPU Pod 与 NPU Pod 的 `/mnt/workspace` 不共享，部署采用选择性 `rsync`；planner 在 NPU 侧 release 根编译，协调者只拉取证据 `--pull-dir` 未拉取编译产物，因此本地 CPU 视角的 release 根仅见 `SNAPSHOT.txt` 与 `src/`。协调者在 NPU 主机通过 `/usr/local/bin/remote_tool.sh exec --no-sync` 复核：`openfold_kge_planner_cli` 仍存在（383,112 bytes），sha256 `8e748479d18af0651dc7d62228bd519ff12861b5098557273e8944d278aadf3c` 与已知快照一致；这不是 missing-artifact 异常，不列为 O5 未解决问题。复现时仍应在执行 benchmark 的机器上从源码编译 planner 到 `/tmp`（见下方复现命令）。协调者摘要中「5 轮 padded/auto padding 合计 36,340」与原始 ledger 不符（逐 cell 7,268；padded/auto 60 cell 合计 436,080），本页与报告以原始 ledger 复算为准。
