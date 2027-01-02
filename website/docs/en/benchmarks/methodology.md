@@ -71,7 +71,7 @@ For planner/cost sweeps:
 
 ## Orchestration benefit attribution protocol
 
-OpenFold GE orchestration (OF-GE-Orch) uses three-layer attribution that separates strategy gain, orchestration decision/equivalence, and KGE Host cost, so physical grouping gains or Host costs are never written up as a KGE end-to-end speedup (full experiment: [OpenFold GE Orchestration Benefit](../scenarios/openfold-ge-orchestration.md) and [report](../../../../reports/en/openfold_ge_orch_benefit.md)):
+OpenFold GE orchestration (OF-GE-Orch) uses three-layer attribution that separates strategy gain, orchestration decision/equivalence, and KGE Host cost, so physical grouping gains or Host costs are never written up as a KGE end-to-end speedup (full experiment: [OpenFold GE Orchestration Benefit](../scenarios/openfold-ge-orchestration.md) and [report](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/en/openfold_ge_orch_benefit.md)):
 
 | Layer | Comparison | Metric | Attribution boundary |
 |---|---|---|---|

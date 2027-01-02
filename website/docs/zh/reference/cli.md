@@ -107,15 +107,19 @@ source /home/developer/Ascend/cann-9.2.0/set_env.sh
 
 ## Host 规划单元测试
 
+以下 C++ 命令已在纯 CPU 环境核对通过；头文件位于 `cpp/kge/core`，必须显式加 `-Icpp/kge/core`：
+
 ```bash
-g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror \
+g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror -Icpp/kge/core \
   cpp/kge/core/tests/test_relation_plan.cpp -o /tmp/kge-test-plan
 /tmp/kge-test-plan
 
-g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror \
+g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror -Icpp/kge/core \
   cpp/kge/core/tests/test_relation_decision.cpp -o /tmp/kge-test-decision
 /tmp/kge-test-decision
 ```
+
+OF-GE-Orch 的 Python Host-only 永久测试同样无需 NPU/CANN（已核对 rc=0）：`python3 scripts/test_openfold_ge_orch.py`（H1–H16）与 `python3 scripts/test_of_ge_orch_ledger.py`（O1a L1–L5）；需要 planner 二进制的集成子测试在 `/tmp/openfold_kge_planner_cli` 缺失时显式 SKIP，planner 编译见下一节。
 
 ## OpenFold ScenarioPlan / GE lowering 测试（T1–T5）
 
@@ -149,13 +153,28 @@ python3 scripts/test_openfold_ge_2x2_matrix.py --planner /tmp/openfold_kge_plann
 
 真机严格矩阵驱动（非测试）为 `scripts/bench_ai4s_openfold_ge_2x2.py`，常用参数 `--openfold-source`、`--fixture`（必填）、`--planner`、`--lengths`、`--modules`、`--strategies`、`--paths`、`--include-auto/--no-auto`、`--warmup`、`--iters`、`--differential-threshold`、`--cell-timeout-seconds`、`--out-dir`、`--out-json`（必填）、`--dry-run`；无 `/dev/davinci*` 的 Host 上非 dry-run 真机执行会 preflight 退出（exit 2）。lowered 单格适配器 `scripts/ge_openfold_scenario_adapter.py` 要求 `--auto`、`--manual-strategy`、`--plan-json` 三选一。
 
+## OpenFold GE 编排（OF-GE-Orch）驱动与测试
+
+以下脚本均在仓库根目录执行；参数以各脚本 `--help` 与 argparse 定义为准。方法学、三层归因、账本与边界见 [OpenFold GE 编排收益实验](../scenarios/openfold-ge-orchestration.md) 与报告 [`reports/openfold_ge_orch_benefit.md`](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/openfold_ge_orch_benefit.md)（[English](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/en/openfold_ge_orch_benefit.md)）。
+
+| 脚本 | 类型 | 用途 | 常用参数/入口 |
+|---|---|---|---|
+| `scripts/bench_ai4s_openfold_ge_orch.py` | 真机配对基准驱动（Host 编排器，本身不 import GE/NPU） | OF-GE-Orch：4 模块 × 7 变体 × 5 轮 ABBA，产出每格 JSON、关系 ledger、NPZ 差分与汇总 `summary.json` | `--modules pair,triangle,attention,evoformer_small`、`--lengths 59,59,48,48,32,32`、`--rounds 5 --warmup 2 --iters 5`、`--planner /tmp/openfold_kge_planner_cli`、`--openfold-source "$OF"`、`--fixture "$OF/tests/test_data/features.pkl"`、`--out-dir DIR --out-json PATH`、`--cell-timeout-seconds 1800 --differential-threshold 1e-5`、`--baselines`（默认全部 7 变体）、`--enable-npz/--no-npz`、`--lock/--no-lock`、`--dry-run`、`--require-npu` |
+| `scripts/bench_ai4s_openfold_kge_bound_e2e.py` | 真机 E2E 驱动 | 动态输入 KGE-bound 端到端延迟：planner 序列缓存 + 实测 runner steady 执行 | `--fixture PATH`（必填）、`--openfold-source DIR`、`--planner PATH`（有内置默认）、`--warmup 2 --iters 5`、`--backends aclnn,ge`（默认 `aclnn,ge`）、`--out-json PATH` |
+| `scripts/test_openfold_ge_orch.py` | Host-only 永久测试（脚本输出 H1–H16） | 驱动/统计/NPZ 差分/manifest/Host prepare 嵌套回归/资源 preflight/适配器退出码；无需 NPU/CANN，需要 planner 二进制的集成子测试在缺失时显式 SKIP | `python3 scripts/test_openfold_ge_orch.py [--planner /tmp/openfold_kge_planner_cli]` |
+| `scripts/test_of_ge_orch_ledger.py` | Host-only 账本测试（O1a L1–L5） | OF-GE-Orch 关系账本 schema、负例与 CLI 的 KGE/legacy 两条 ledger 路径 | `python3 scripts/test_of_ge_orch_ledger.py [--planner /tmp/openfold_kge_planner_cli]` |
+
+正式五轮复现命令（含 planner 编译、CANN 环境与证据目录边界）见场景页“边界与复现”一节；正式证据身份为 run `orch-full-20270101T0632Z-a4d78ae`、CANN 9.3.0、`/dev/davinci4,5`、基线 commit `a4d78aee9d646b091ff0edc8c923fea952c441a8` 加 dirty 快照。
+
 ## 文档站命令
 
 在 `website/` 下（Node.js 20+）：
 
 ```bash
-npm install
+npm ci            # 按 package-lock.json 安装（CI 同款）
 npm run dev       # 开发服务器
+npm run check:docs  # 源树 Markdown 链接 + zh/en 路由/导航 parity 门禁
+npm run validate  # docmd 链接/元数据校验
 npm run build     # 静态产物 website/site/
-npm run validate  # 链接/元数据校验
+npm run check:site  # 构建产物 HTML 本地链接门禁（需先 build）
 ```

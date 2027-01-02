@@ -107,15 +107,19 @@ source /home/developer/Ascend/cann-9.2.0/set_env.sh
 
 ## Host planning unit tests
 
+The following C++ commands were verified on a CPU-only environment; the headers live in `cpp/kge/core`, so `-Icpp/kge/core` is required explicitly:
+
 ```bash
-g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror \
+g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror -Icpp/kge/core \
   cpp/kge/core/tests/test_relation_plan.cpp -o /tmp/kge-test-plan
 /tmp/kge-test-plan
 
-g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror \
+g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror -Icpp/kge/core \
   cpp/kge/core/tests/test_relation_decision.cpp -o /tmp/kge-test-decision
 /tmp/kge-test-decision
 ```
+
+The OF-GE-Orch Python Host-only permanent tests likewise need no NPU/CANN (verified rc=0): `python3 scripts/test_openfold_ge_orch.py` (H1–H16) and `python3 scripts/test_of_ge_orch_ledger.py` (O1a L1–L5); integration subtests requiring the planner binary print an explicit SKIP when `/tmp/openfold_kge_planner_cli` is missing — see the next section for planner compilation.
 
 ## OpenFold ScenarioPlan / GE lowering tests (T1–T5)
 
@@ -149,13 +153,28 @@ python3 scripts/test_openfold_ge_2x2_matrix.py --planner /tmp/openfold_kge_plann
 
 The real-device strict matrix driver (not a test) is `scripts/bench_ai4s_openfold_ge_2x2.py`; its main options are `--openfold-source`, `--fixture` (required), `--planner`, `--lengths`, `--modules`, `--strategies`, `--paths`, `--include-auto/--no-auto`, `--warmup`, `--iters`, `--differential-threshold`, `--cell-timeout-seconds`, `--out-dir`, `--out-json` (required) and `--dry-run`. On a host without `/dev/davinci*`, a non-dry-run real-device invocation exits at preflight (exit 2). The lowered single-cell adapter `scripts/ge_openfold_scenario_adapter.py` requires exactly one of `--auto`, `--manual-strategy`, `--plan-json`.
 
+## OpenFold GE orchestration (OF-GE-Orch) drivers and tests
+
+Run the following from the repository root; the authoritative options are each script's `--help` and argparse definitions. Methodology, three-layer attribution, ledgers and boundaries are on the [OpenFold GE Orchestration Benefit](../scenarios/openfold-ge-orchestration.md) page and in [`reports/en/openfold_ge_orch_benefit.md`](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/en/openfold_ge_orch_benefit.md) ([Chinese report (中文)](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/openfold_ge_orch_benefit.md)).
+
+| Script | Kind | Purpose | Common options / entry point |
+|---|---|---|---|
+| `scripts/bench_ai4s_openfold_ge_orch.py` | Real-device paired benchmark driver (host orchestrator; does not import GE/NPU itself) | OF-GE-Orch: 4 modules × 7 variants × 5 ABBA rounds; emits per-cell JSON, relation ledgers, NPZ differentials and a summary `summary.json` | `--modules pair,triangle,attention,evoformer_small`, `--lengths 59,59,48,48,32,32`, `--rounds 5 --warmup 2 --iters 5`, `--planner /tmp/openfold_kge_planner_cli`, `--openfold-source "$OF"`, `--fixture "$OF/tests/test_data/features.pkl"`, `--out-dir DIR --out-json PATH`, `--cell-timeout-seconds 1800 --differential-threshold 1e-5`, `--baselines` (all 7 variants by default), `--enable-npz/--no-npz`, `--lock/--no-lock`, `--dry-run`, `--require-npu` |
+| `scripts/bench_ai4s_openfold_kge_bound_e2e.py` | Real-device E2E driver | Dynamic-input KGE-bound end-to-end latency: planner sequence cache plus measured runner steady execution | `--fixture PATH` (required), `--openfold-source DIR`, `--planner PATH` (built-in default), `--warmup 2 --iters 5`, `--backends aclnn,ge` (default `aclnn,ge`), `--out-json PATH` |
+| `scripts/test_openfold_ge_orch.py` | Host-only permanent tests (script output lists H1–H16) | Driver/statistics/NPZ differential/manifest/Host-prepare nested regression/resource preflight/adapter exit codes; no NPU/CANN required; integration sub-tests needing a planner binary print an explicit SKIP when it is absent | `python3 scripts/test_openfold_ge_orch.py [--planner /tmp/openfold_kge_planner_cli]` |
+| `scripts/test_of_ge_orch_ledger.py` | Host-only ledger tests (O1a L1–L5) | OF-GE-Orch relation-ledger schema, negative cases and both CLI KGE/legacy ledger paths | `python3 scripts/test_of_ge_orch_ledger.py [--planner /tmp/openfold_kge_planner_cli]` |
+
+The formal five-round reproduction commands (planner build, CANN environment and evidence-directory boundaries) are in the "Boundaries and reproduction" section of the scenario page; the formal evidence identity is run `orch-full-20270101T0632Z-a4d78ae`, CANN 9.3.0, `/dev/davinci4,5`, base commit `a4d78aee9d646b091ff0edc8c923fea952c441a8` plus a dirty snapshot.
+
 ## Documentation site commands
 
 From `website/` (Node.js 20+):
 
 ```bash
-npm install
-npm run dev       # development server
-npm run build     # static output in website/site/
-npm run validate  # link/metadata validation
+npm ci              # install from package-lock.json (same as CI)
+npm run dev         # development server
+npm run check:docs  # source-tree Markdown links + zh/en route/navigation parity gate
+npm run validate    # docmd link/metadata validation
+npm run build       # static output in website/site/
+npm run check:site  # built-HTML local-link gate (run after build)
 ```

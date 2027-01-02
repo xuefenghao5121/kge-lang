@@ -45,7 +45,7 @@
     },
     "footer": {
       "style": "minimal",
-      "content": "© 2026 KGE-LANG contributors · Built with docmd",
+      "content": "© 2026–2027 KGE-LANG contributors · Built with docmd",
       "branding": true
     }
   },
@@ -204,7 +204,7 @@
           "icon": "git-branch"
         },
         {
-          "title": "OpenFold GE Orchestration",
+          "title": "OpenFold GE Orchestration Benefit",
           "path": "/scenarios/openfold-ge-orchestration/",
           "icon": "git-merge"
         },

@@ -12,7 +12,7 @@ description: "KGE-LANG 的场景状态、统一实验口径与关系契约索引
 | MoE / 多塔 / KV / Beam | ACLNN/GE 2×2、Host 编排、KV plan 单列 | 同后端收益与负结果均按口径记录；KV GE baseline 是强路径 | [MoE / KV / Beam](moe-kv-beam.md) |
 | NeuralOperator GNO | 强 vectorized baseline、ACLNN、动态 topology、规模扩展 | 128/64 与 512/256 稳态收益明确；动态 topology/GE 仍待补 | [GNO](ai4s-gno.md) |
 | OpenFold / AlphaFold | PairTransition、Triangle、TriangleAttention、EvoformerSmallStack；ACLNN/GE 严格 2×2 | T5 严格 OF-GE-2x2 共 28/28 通过、direct-vs-lowered NPZ 差分全 0.0（CANN 9.3.0）；ACLNN/GE 真实模块与历史多蛋白结果已归档 | [OpenFold](ai4s-openfold.md) |
-| OpenFold GE 编排（OF-GE-Orch） | 4 模块 × 7 变体 × 5 轮 ABBA = 140 cells、80 differentials、140 份关系账本与三层归因 | 输出差分 80/80 全 `0.0`、同策略 steady 平价；物理分组约 2×/6× 收益不可归因 KGE；KGE auto 20/20 选 `padded_batch`、regret 接近 0（n=5 低置信）；Host prepare 单列为正（CANN 9.3.0） | [OpenFold GE 编排](openfold-ge-orchestration.md) |
+| OpenFold GE 编排（OF-GE-Orch） | 4 模块 × 7 变体 × 5 轮 ABBA = 140 cells、80 differentials、140 份关系账本与三层归因 | 输出差分 80/80 全 `0.0`、同策略 steady 平价；物理分组约 2×/6× 收益不可归因 KGE；KGE auto 20/20 选 `padded_batch`、regret 接近 0（n=5 低置信）；Host prepare 单列为正（CANN 9.3.0） | [OpenFold GE 编排收益实验](openfold-ge-orchestration.md) |
 
 ## 统一实验口径
 

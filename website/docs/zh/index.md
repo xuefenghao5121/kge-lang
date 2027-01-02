@@ -160,18 +160,39 @@ PlanSchedule sched = build_schedule(ep, width, elem_bytes, double_buffer, stream
 6. **后端只做 lowering/执行**：ACLNN 与 GE 消费同一份融合后计划；关系融合、重写和验证是后端无关的 Host 能力。
 7. **可验证的收益**：用 Host submit、plan_ms、cache hit、group/launch 数、workspace/event 合规来衡量；E2E 作为最终结果但不是唯一指标。
 
-## 实测速览（FP32，双口径）
+## 实测速览（按实验口径分列，可溯源）
 
-| 场景 | baseline Host submit | KGE Host submit | Host 加速 | Steady E2E baseline | Steady E2E KGE | E2E 加速 |
-|---|---:|---:|---:|---:|---:|---:|
-| 短 MoE 1024 | 0.491 ms | **0.135 ms** | **3.6×** | 2.563 ms | **1.804 ms** | 1.42× |
-| 共享权重 MoE | 0.518 ms | **0.040 ms** | **约 13.0×** | 2.370 ms | **2.128 ms** | 约 1.11× |
-| 共享权重多塔 | 0.499 ms | **0.039 ms** | **约 12.8×** | 2.528 ms | **2.288 ms** | 约 1.11× |
-| MoE 1M | — | — | — | 2224.009 ms | **2170.060 ms** | 1.02× |
-| 多塔 1M | — | — | — | 2349.386 ms | **2222.020 ms** | 1.06× |
-| KV identical sum | — | — | — | 33.397 ms | **1.043 ms** | 约 32× |
+> 首页只保留少量结论；完整数据表、口径与复现命令以[实测结果](benchmarks/results.md)和已提交报告为准。下列数字均来自 `origin/main`（commit `4742a94`）中的报告与 `data/` 原始 JSON，不同实验口径分行列出，不混合成一张大表。
 
-GE 侧结构收益（同一关系计划 lowering）：共享权重 MoE 7.619 → **4.525 ms**，共享多塔 7.612 → **4.554 ms**。完整表与边界见[实测结果](benchmarks/results.md)。
+### A. 一般用户 before/after：PyTorch/torch_npu eager vs KGE runner
+
+来源：[`reports/before_after_user_baseline_validation.md`](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/before_after_user_baseline_validation.md)（验证时间 2026-12-22，真机 `Ascend910_9362`，CANN 9.2.0，PyTorch/torch_npu 2.7.1，FP32；复现脚本 `scripts/bench_before_after_npu.py`，原始结果 `data/before_after_user_baselines/`）；同表镜像于[实测结果](benchmarks/results.md)。Host 为提交/CPU 工作，E2E 含双方各自搬运与同步边界，validation 不计入计时。
+
+| 场景 | Host before → after | Host 加速 | E2E before → after | E2E 加速 |
+|---|---|---:|---|---:|
+| 短 MoE 1024（4 experts，111 关系） | 0.517 → 0.413 ms | 1.25× | 2.321 → 1.232 ms | **1.88×** |
+| 共享权重 MoE 1024 | 0.509 → 0.369 ms | 1.38× | 2.438 → 1.089 ms | **2.24×** |
+| MoE 1M（2048 关系） | 0.550 → 200.884 ms（口径不同，见注） | 不列加速 | 1892.127 → 1747.485 ms | **1.08×** |
+| KV identical sum（512×topk 256，131072×64） | 33.466 → 0.624 ms | **53.66×** | 33.581 → 1.018 ms | **32.99×** |
+
+注：MoE 1M 的 KGE Host `200.884 ms` 是 parallel pack 路径的完整 CPU 工作（含打包/scatter），与短表的稳态 Host 提交窗口不是同一口径，不能据此宣称 Host 加速；长负载结论以 E2E 1.08× 与报告边界为准。
+
+### B. Host submit 微基准与同后端契约验证（独立口径，勿与 A 相加）
+
+来源：[`reports/backend_contract_validation.md`](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/backend_contract_validation.md) §21/§24/§25（2026-12-22，同机 CANN 9.2.0，FP32，prepared 稳态）。
+
+- **Host 入队微基准**（pack + H2D + launch 的 per-iter 窗口，不是 E2E 指标）：短 MoE 0.491 → **0.135 ms**（3.6×）、共享权重 MoE 0.518 → **0.045 ms**（11.5×）、共享权重多塔 0.499 → **0.039 ms**（12.7×）。更窄的 FP32 `launch_ms` 窗口为 0.045 → 0.040 ms（§25），不能与 submit 窗口混用，也不能与 E2E 数字相加。
+- **同后端 steady E2E（§21 对齐边界）**：短 MoE 2.563 → **1.804 ms**（1.42×）、共享权重 MoE 2.370 → **2.136 ms**（1.11×）、共享权重多塔 2.528 → **2.288 ms**（1.10×）、MoE 1M 2224.009 → **2170.060 ms**（1.02×）、多塔 1M 2349.386 → **2222.020 ms**（1.06×）。KGE+GE 是另一后端口径（共享 MoE/多塔 steady 约 4.545/4.554 ms，GE direct 基线约 7.619 ms，详见报告 §18–21），**不应写成“7.619 → 4.525 ms”**。
+
+### C. OpenFold GE 编排（OF-GE-Orch，CANN 9.3.0 真机，GE 同后端 direct vs KGE-lowered）
+
+来源：[OpenFold GE 编排收益实验](scenarios/openfold-ge-orchestration.md) 与报告 [`reports/openfold_ge_orch_benefit.md`](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/openfold_ge_orch_benefit.md)（[English report](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/en/openfold_ge_orch_benefit.md)）。环境与证据身份：CANN 9.3.0、Ascend910、`/dev/davinci4,5`；基线 commit `a4d78aee9d646b091ff0edc8c923fea952c441a8` 加 dirty worktree 快照，正式五轮证据 run `orch-full-20270101T0632Z-a4d78ae`。
+
+- **140 cells、80 个 differential、480 对 direct↔lowered NPZ**，direct-vs-lowered `max_abs_diff = 0.0`，80/80 `structure_ok=true`，O5 终审 **PASS**（open blocker/major/minor = 0/0/0）。
+- 同策略 lowering vs direct **steady 平价**；约 2×/6× 的 grouped/padded 下降来自执行组数减少的**物理分组策略收益**，人工 direct 策略同样可获得，**不可归因于 KGE 编排**。
+- KGE Host prepare 中位数为正（约 **+9 至 +77 ms**），是真实成本而非收益；Host prepare、cold、H2D/D2H、validation 均不得与 steady 相加。
+- 边界：固定六实例 fixture（lengths `59,59,48,48,32,32`）加四个小型真实模块；**不外推为完整 OpenFold/AlphaFold 端到端，不声称 KGE 专属 E2E 加速**；plan/graph/session cache 与异步 overlap 本轮未实现/未验证。
+- 前置 T5 严格 OF-GE-2x2 矩阵 **28/28 通过**（CANN 9.3.0，`/dev/davinci12,13`），见 [OpenFold / AlphaFold 真实模块场景](scenarios/ai4s-openfold.md)。
 
 ## 从这里开始
 
@@ -181,6 +202,13 @@ GE 侧结构收益（同一关系计划 lowering）：共享权重 MoE 7.619 →
 2. [核心概念](concepts.md)——关系、Host 规划、聚合执行、决策计划、KV 策略与正确性契约。
 3. [Relation Exec](guides/relation-exec.md)——使用 serial/parallel/auto/decision planner。
 4. [KV Runner](guides/kv-runner.md)——通过 ACLNN 内核与 prepared binding 执行 shared/tiled/direct KV 计划。
+
+### 场景实验与 OpenFold GE 验证
+
+1. [OpenFold GE 编排收益实验](scenarios/openfold-ge-orchestration.md)——OF-GE-Orch 三层归因、关系账本、140 cells/80 differentials 与 Host 计时口径（CANN 9.3.0）。
+2. [OpenFold / AlphaFold 真实模块](scenarios/ai4s-openfold.md)——T5 严格 OF-GE-2x2 28/28、ACLNN/GE 历史证据与计时口径更正。
+3. [场景实验总览](scenarios/index.md)——MoE/KV/Beam、GNO、OpenFold 的统一实验协议与边界。
+4. 权威报告（GitHub pinned 到 commit `4742a94`）：[OF-GE-Orch 中文报告](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/openfold_ge_orch_benefit.md)、[English report](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/en/openfold_ge_orch_benefit.md)、[一般用户前后对比](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/before_after_user_baseline_validation.md)、[后端契约验证](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/backend_contract_validation.md)。
 
 ### 理解内部实现
 

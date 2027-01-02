@@ -9,17 +9,27 @@ This guide gets you from a clean checkout to a validated real-NPU MoE run.
 
 ## Prerequisites
 
-- Ascend NPU environment with CANN 9.2.0, tested on `Ascend910_9362` with `dav-2201`.
-- Linux aarch64 host with `g++` supporting C++17 and `pthread`.
-- Python 3 for workload preparation scripts.
-- `acl.h` / ACLNN headers and libraries from CANN available after sourcing the environment.
+The repository documentation covers two separate validated environments from different dates and workloads; confirm the environment before quoting numbers or reproducing results, and do not mix their tables:
+
+1. **Historical Qwen MoE / KV / Beam real-device environment (the runner walkthrough below)**: CANN 9.2.0 on `Ascend910_9362` (`dav-2201`, 2 chips, 20 AICore per chip @1650MHz, 64GB HBM), PyTorch/torch_npu 2.7.1, validated 2026-12-22.
+2. **Current OpenFold / T5 / OF-GE-Orch environment**: CANN 9.3.0 (inner `V100R001C13B066`) on Ascend910; the T5 strict OF-GE-2x2 matrix used `/dev/davinci12` and `/dev/davinci13` (commit `2c3032d`, 2026-12-31, 28/28 passed), and the OF-GE-Orch five-round run used `/dev/davinci4` and `/dev/davinci5` (baseline commit `a4d78aee9d646b091ff0edc8c923fea952c441a8` plus a dirty worktree snapshot, evidence run `orch-full-20270101T0632Z-a4d78ae`, 2027-01-01, 140 cells / 80 differentials / O5 PASS).
+
+General requirements:
+
+- Linux aarch64 host with `g++` supporting C++17 and `pthread`; Python 3 for workload preparation and driver scripts.
+- Source the `set_env.sh` of the matching CANN version so `acl.h` / ACLNN headers and libraries are visible; OpenFold GE graph-building scripts also need a CANN Python environment that can import GE.
 
 ```bash
+# Qwen MoE historical walkthrough environment
 source /home/developer/Ascend/cann-9.2.0/set_env.sh
+# OpenFold / T5 / OF-GE-Orch environment
+source "${CANN:-/home/developer/Ascend/cann-9.3.0}/set_env.sh"
 ```
 
-::: callout warning "Real NPU required"
-The Host planning unit tests are CPU-only. Actual execution uses ACLNN device kernels, so `kge_moe_runner`, `kge_kv_runner`, and `kge_beam_runner` must run on a machine with an Ascend device and CANN runtime configured.
+Note: `/home/developer/Ascend/...` and `/mnt/workspace/models/...` are **machine-specific paths on the validation host**, not default CANN/model paths for every user; substitute the actual CANN install, workload, and fixture paths on your own machine.
+
+::: callout warning "What requires a real NPU"
+Actual ACLNN/GE execution (`kge_moe_runner`, `kge_kv_runner`, `kge_beam_runner`, and non-dry-run invocations of `scripts/bench_ai4s_openfold_*.py`) must run on a machine with an Ascend device and CANN runtime configured. CPU-runnable Host-only tests are listed under “Run CPU unit tests” below.
 :::
 
 ## Build the runners
@@ -51,19 +61,30 @@ g++ -std=c++17 -O2 -pthread -Icpp/qwen_host_orch \
   -o cpp/adapters/qwen/kge_beam_runner
 ```
 
-## Run CPU unit tests
+## Run CPU unit tests (no NPU required)
+
+The following commands were verified on a CPU-only environment. The C++ tests need an explicit `-Icpp/kge/core` because the headers do not live in the test directory:
 
 ```bash
-g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror \
+g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror -Icpp/kge/core \
   cpp/kge/core/tests/test_relation_plan.cpp -o /tmp/kge-test-plan
 /tmp/kge-test-plan
 
-g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror \
+g++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror -Icpp/kge/core \
   cpp/kge/core/tests/test_relation_decision.cpp -o /tmp/kge-test-decision
 /tmp/kge-test-decision
 ```
 
 Expected output includes `PASS: mapping, corruption, CPU expert outputs` and `PASS: relation merge, weight sharing, kv union, scheduling, coverage, parallel, plan cache`.
+
+The OF-GE-Orch Python Host-only permanent tests also need no NPU/CANN (verified rc=0):
+
+```bash
+python3 scripts/test_openfold_ge_orch.py    # H1–H16: driver/stats/NPZ diff/manifest/nested-timing regressions
+python3 scripts/test_of_ge_orch_ledger.py   # O1a L1–L5: relation ledger schema/negative cases/CLI paths
+```
+
+Integration subtests that require the planner binary print an explicit SKIP when `/tmp/openfold_kge_planner_cli` is missing; see the “OpenFold GE orchestration (OF-GE-Orch) drivers and tests” section of the [CLI reference](reference/cli.md) for planner build instructions and the full flags.
 
 ## Run a real shared-weight MoE workload
 
@@ -107,17 +128,21 @@ The site is built with docmd from `website/`:
 
 ```bash
 cd website
-npm install
-npm run dev      # local preview
-npm run build    # production output in website/site/
-npm run validate # check links and metadata
+npm ci
+npm run check:docs  # source-tree Markdown links + zh/en route/navigation parity
+npm run dev         # local preview
+npm run build       # production output in website/site/
+npm run validate    # check links and metadata
+npm run check:site  # built-HTML local-link gate (run after build)
 ```
 
-Node.js 20+ is required by docmd. The production build is a static directory that can be hosted on GitHub Pages or any static server.
+Node.js 20+ is required by docmd (CI uses Node 22). The production build is a static directory that can be hosted on GitHub Pages or any static server.
 
 ## Next steps
 
 - Understand the model in [Core Concepts](concepts.md).
 - Explore planner and cache flags in [Relation Exec](guides/relation-exec.md).
 - Run KV device execution in [KV Runner](guides/kv-runner.md).
-- See measured results in [Benchmarks](benchmarks/results.md).
+- See measured results in [Benchmarks](benchmarks/results.md) (general-user before/after, CANN 9.2.0).
+- [OpenFold / AlphaFold real modules](scenarios/ai4s-openfold.md): T5 strict OF-GE-2x2 matrix (CANN 9.3.0, 28/28) and historical evidence.
+- [OpenFold GE orchestration benefit experiment](scenarios/openfold-ge-orchestration.md): OF-GE-Orch 140 cells / 80 differentials / O5 PASS, three-layer attribution and Host-timing caveats (CANN 9.3.0).

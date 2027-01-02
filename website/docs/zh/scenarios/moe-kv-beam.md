@@ -41,4 +41,4 @@ description: "FP32 双口径下的 MoE、多塔、KV、Beam 与 GE 结果。"
 - MoE/多塔 1M GE 按既定边界未测，不作为验收项；
 - Beam GE 为单 MatMul 路径，无关系结构收益；
 - 历史稳定表与完整 profiling 见 `reports/backend_contract_validation*.md`；
-- 复现脚本：`scripts/bench_before_after_npu.py`、`scripts/bench_ge_backends.py` 等。
+- 复现入口：一般用户前后对比使用 `scripts/bench_before_after_npu.py`；GE 后端契约/适配使用 `scripts/ge_backend_adapter.py`（消费 `kge_moe_runner --dump-plan` 导出的计划 JSON）。当前 `origin/main`（commit `4742a94`）**不存在** `scripts/bench_ge_backends.py`，不要使用该名字；权威复现命令与输出见 [`reports/backend_contract_validation.md`](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/backend_contract_validation.md) 与 [`reports/before_after_user_baseline_validation.md`](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/before_after_user_baseline_validation.md)。

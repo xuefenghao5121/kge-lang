@@ -1,0 +1,38 @@
+name: Docs link and build check
+
+on:
+  pull_request:
+    paths:
+      - "website/**"
+      - ".github/workflows/docs.yml"
+      - ".github/workflows/docs-check.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docs-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+      - name: Install docs dependencies
+        working-directory: website
+        run: npm ci
+      - name: Check doc links and zh/en parity (source)
+        working-directory: website
+        run: npm run check:docs
+      - name: Validate docs
+        working-directory: website
+        run: npm run validate
+      - name: Build docs
+        working-directory: website
+        run: npm run build
+      - name: Check built site links
+        working-directory: website
+        run: npm run check:site

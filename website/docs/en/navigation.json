@@ -1,0 +1,182 @@
+[
+  {
+    "title": "Overview",
+    "path": "/",
+    "icon": "home"
+  },
+  {
+    "title": "Getting Started",
+    "icon": "rocket",
+    "collapsible": true,
+    "children": [
+      {
+        "title": "Quick Start",
+        "path": "/getting-started/",
+        "icon": "zap"
+      },
+      {
+        "title": "Core Concepts",
+        "path": "/concepts/",
+        "icon": "boxes"
+      }
+    ]
+  },
+  {
+    "title": "User Guide",
+    "icon": "book-open",
+    "collapsible": true,
+    "children": [
+      {
+        "title": "Relation Exec",
+        "path": "/guides/relation-exec/",
+        "icon": "workflow"
+      },
+      {
+        "title": "KV Runner",
+        "path": "/guides/kv-runner/",
+        "icon": "database"
+      },
+      {
+        "title": "Diagnostics & Tuning",
+        "path": "/guides/diagnostics/",
+        "icon": "activity"
+      }
+    ]
+  },
+  {
+    "title": "Examples",
+    "icon": "flask-conical",
+    "collapsible": true,
+    "children": [
+      {
+        "title": "MoE Serving",
+        "path": "/examples/moe/",
+        "icon": "cpu"
+      },
+      {
+        "title": "Multi-Tower & Async",
+        "path": "/examples/multitower/",
+        "icon": "layers"
+      },
+      {
+        "title": "Constrained Beam",
+        "path": "/examples/beam/",
+        "icon": "git-branch"
+      }
+    ]
+  },
+  {
+    "title": "Architecture & Internals",
+    "icon": "blocks",
+    "collapsible": true,
+    "children": [
+      {
+        "title": "Architecture Overview",
+        "path": "/internals/architecture/",
+        "icon": "network"
+      },
+      {
+        "title": "Relation Planning",
+        "path": "/internals/relation-planning/",
+        "icon": "split"
+      },
+      {
+        "title": "Decision Layer",
+        "path": "/internals/decision-layer/",
+        "icon": "git-merge"
+      },
+      {
+        "title": "Cache & Prepared Binding",
+        "path": "/internals/cache-binding/",
+        "icon": "hard-drive"
+      },
+      {
+        "title": "NPU Backend",
+        "path": "/internals/npu-backend/",
+        "icon": "cpu"
+      }
+    ]
+  },
+  {
+    "title": "Benchmarks",
+    "icon": "bar-chart-3",
+    "collapsible": true,
+    "children": [
+      {
+        "title": "Results",
+        "path": "/benchmarks/results/",
+        "icon": "trending-up"
+      },
+      {
+        "title": "Methodology",
+        "path": "/benchmarks/methodology/",
+        "icon": "ruler"
+      }
+    ]
+  },
+  {
+    "title": "Scenario Experiments",
+    "icon": "flask-conical",
+    "collapsible": true,
+    "children": [
+      {
+        "title": "Scenario Tracking",
+        "path": "/scenarios/",
+        "icon": "activity"
+      },
+      {
+        "title": "NeuralOperator GNO",
+        "path": "/scenarios/ai4s-gno/",
+        "icon": "cpu"
+      },
+      {
+        "title": "OpenFold / AlphaFold",
+        "path": "/scenarios/ai4s-openfold/",
+        "icon": "git-branch"
+      },
+      {
+        "title": "OpenFold GE Orchestration Benefit",
+        "path": "/scenarios/openfold-ge-orchestration/",
+        "icon": "git-merge"
+      },
+      {
+        "title": "MoE / KV / Beam",
+        "path": "/scenarios/moe-kv-beam/",
+        "icon": "layers"
+      }
+    ]
+  },
+  {
+    "title": "Reference",
+    "icon": "library",
+    "collapsible": true,
+    "children": [
+      {
+        "title": "CLI Reference",
+        "path": "/reference/cli/",
+        "icon": "terminal"
+      },
+      {
+        "title": "Support Matrix",
+        "path": "/reference/support-matrix/",
+        "icon": "table"
+      },
+      {
+        "title": "Comparison",
+        "path": "/reference/comparison/",
+        "icon": "scale"
+      },
+      {
+        "title": "Roadmap",
+        "path": "/reference/roadmap/",
+        "icon": "map"
+      }
+    ]
+  },
+  {
+    "title": "GitHub",
+    "path": "https://github.com/xuefenghao5121/kge-lang",
+    "icon": "github",
+    "external": true
+  }
+]

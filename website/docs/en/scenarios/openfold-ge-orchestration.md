@@ -5,7 +5,7 @@ description: "OF-GE-Orch: ScenarioPlan relation ledgers, ABBA pairing, three-lay
 
 # OpenFold GE Orchestration Benefit
 
-This page documents OF-GE-Orch (OpenFold GE orchestration benefit attribution) methodology, relation ledgers, and CANN 9.3.0 real-device results. Full reports: [Chinese report](../../../../reports/openfold_ge_orch_benefit.md) and [English report](../../../../reports/en/openfold_ge_orch_benefit.md); design protocol: [O0 design](../../../../docs/design/of_ge_orchestration_benefit.md); prior correctness/differential evidence: [T5 validation report](../../../../reports/openfold_ge_2x2_validation.md). Chinese page: [OpenFold GE 编排收益实验](../../zh/scenarios/openfold-ge-orchestration.md).
+This page documents OF-GE-Orch (OpenFold GE orchestration benefit attribution) methodology, relation ledgers, and CANN 9.3.0 real-device results. Full reports: [English report](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/en/openfold_ge_orch_benefit.md) and [Chinese report (中文)](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/openfold_ge_orch_benefit.md); design protocol (Chinese-only): [O0 design](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/docs/design/of_ge_orchestration_benefit.md); prior correctness/differential evidence: [T5 validation report (English)](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/en/openfold_ge_2x2_validation.md). Chinese page: [OpenFold GE 编排收益实验](https://xuefenghao5121.github.io/kge-lang/zh/scenarios/openfold-ge-orchestration/).
 
 ## Relation modules (L2)
 
@@ -190,11 +190,11 @@ python3 scripts/bench_ai4s_openfold_ge_orch.py \
 
 ### Related pages
 
-- Chinese report: [reports/openfold_ge_orch_benefit.md](../../../../reports/openfold_ge_orch_benefit.md); English report: [reports/en/openfold_ge_orch_benefit.md](../../../../reports/en/openfold_ge_orch_benefit.md)
-- Design document: [docs/design/of_ge_orchestration_benefit.md](../../../../docs/design/of_ge_orchestration_benefit.md)
-- Prior T5 report: [reports/openfold_ge_2x2_validation.md](../../../../reports/openfold_ge_2x2_validation.md)
+- English report: [reports/en/openfold_ge_orch_benefit.md](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/en/openfold_ge_orch_benefit.md); Chinese report (中文): [reports/openfold_ge_orch_benefit.md](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/openfold_ge_orch_benefit.md)
+- Design document (Chinese-only): [docs/design/of_ge_orchestration_benefit.md](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/docs/design/of_ge_orchestration_benefit.md)
+- Prior T5 report (English): [reports/en/openfold_ge_2x2_validation.md](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/en/openfold_ge_2x2_validation.md); Chinese original: [reports/openfold_ge_2x2_validation.md](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/openfold_ge_2x2_validation.md)
 - Existing OpenFold scenario page: [OpenFold / AlphaFold real-module scenario](ai4s-openfold.md)
 - Methodology: [Methodology & Protocol](../benchmarks/methodology.md)
 - Relation planning: [Relation Planning](../internals/relation-planning.md)
 - Roadmap: [Roadmap and remaining tasks](../reference/roadmap.md)
-- Chinese page: [OpenFold GE 编排收益实验](../../zh/scenarios/openfold-ge-orchestration.md)
+- Chinese page: [OpenFold GE 编排收益实验](https://xuefenghao5121.github.io/kge-lang/zh/scenarios/openfold-ge-orchestration/)

@@ -160,18 +160,39 @@ A capability counts as executable only when all four hold:
 6. **Backends only lower/execute**: ACLNN and GE consume the same fused plan; relation fusion, rewriting, and validation are backend-agnostic Host capabilities.
 7. **Verifiable gains**: measure Host submit, plan_ms, cache hit, group/launch count, workspace/event compliance; E2E is the final outcome, not the only metric.
 
-## Measured at a glance (FP32, dual protocol)
+## Measured at a glance (separated by protocol, fully sourced)
 
-| Scenario | baseline Host submit | KGE Host submit | Host speedup | baseline Steady E2E | KGE Steady E2E | E2E speedup |
-|---|---:|---:|---:|---:|---:|---:|
-| Short MoE 1024 | 0.491 ms | **0.135 ms** | **3.6x** | 2.563 ms | **1.804 ms** | 1.42x |
-| Shared-weight MoE | 0.518 ms | **0.040 ms** | **~13.0x** | 2.370 ms | **2.128 ms** | ~1.11x |
-| Shared-weight multi-tower | 0.499 ms | **0.039 ms** | **~12.8x** | 2.528 ms | **2.288 ms** | ~1.11x |
-| MoE 1M | — | — | — | 2224.009 ms | **2170.060 ms** | 1.02x |
-| Multi-tower 1M | — | — | — | 2349.386 ms | **2222.020 ms** | 1.06x |
-| KV identical sum | — | — | — | 33.397 ms | **1.043 ms** | ~32x |
+> The home page keeps only a few traceable conclusions; full tables, protocols and reproduction commands live on the [Results](benchmarks/results.md) page and in the committed reports. Every number below comes from a report or `data/` JSON committed on `origin/main` (commit `4742a94`); the different measurement protocols are listed separately instead of being mixed into one table.
 
-GE structural gains (same relation plan lowering): shared-weight MoE 7.619 -> **4.525 ms**, shared multi-tower 7.612 -> **4.554 ms**. See [Results](benchmarks/results.md) for full tables and boundaries.
+### A. Typical-user before/after: PyTorch/torch_npu eager vs the KGE runner
+
+Source: [`reports/en/before_after_user_baseline_validation.md`](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/en/before_after_user_baseline_validation.md) (measured 2026-12-22 on real NPU `Ascend910_9362`, CANN 9.2.0, PyTorch/torch_npu 2.7.1, FP32; reproduction script `scripts/bench_before_after_npu.py`, raw results in `data/before_after_user_baselines/`); the same table is mirrored on the [Results](benchmarks/results.md) page. Host is submit/CPU work; E2E includes each side's own transfers and synchronization boundaries; validation is excluded from timing.
+
+| Scenario | Host before -> after | Host speedup | E2E before -> after | E2E speedup |
+|---|---|---:|---|---:|
+| Short MoE 1024 (4 experts, 111 relations) | 0.517 -> 0.413 ms | 1.25x | 2.321 -> 1.232 ms | **1.88x** |
+| Shared-weight MoE 1024 | 0.509 -> 0.369 ms | 1.38x | 2.438 -> 1.089 ms | **2.24x** |
+| MoE 1M (2048 relations) | 0.550 -> 200.884 ms (different window, see note) | no speedup listed | 1892.127 -> 1747.485 ms | **1.08x** |
+| KV identical sum (512x topk 256, 131072x64) | 33.466 -> 0.624 ms | **53.66x** | 33.581 -> 1.018 ms | **32.99x** |
+
+Note: the KGE Host value `200.884 ms` for MoE 1M is the full CPU work of the parallel pack path (including packing/scatter); it is not the same window as the steady Host-submit microbenchmarks for short models, so no Host speedup is claimed from it. The long-workload conclusion is the E2E 1.08x and the report's boundaries.
+
+### B. Host-submit microbenchmarks and same-backend contract validation (separate protocol; do not add to A)
+
+Source: [`reports/en/backend_contract_validation.md`](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/en/backend_contract_validation.md) Sections 21/24/25 (2026-12-22, same machine, CANN 9.2.0, FP32, prepared steady state).
+
+- **Host enqueue microbenchmarks** (the per-iter pack + H2D + launch window, not an E2E metric): short MoE 0.491 -> **0.135 ms** (3.6x), shared-weight MoE 0.518 -> **0.045 ms** (11.5x), shared-weight multi-tower 0.499 -> **0.039 ms** (12.7x). The narrower FP32 `launch_ms` window is 0.045 -> 0.040 ms (Section 25); it must not be mixed with the submit window or added to E2E numbers.
+- **Same-backend steady E2E (Section 21 aligned boundary)**: short MoE 2.563 -> **1.804 ms** (1.42x), shared-weight MoE 2.370 -> **2.136 ms** (1.11x), shared-weight multi-tower 2.528 -> **2.288 ms** (1.10x), MoE 1M 2224.009 -> **2170.060 ms** (1.02x), multi-tower 1M 2349.386 -> **2222.020 ms** (1.06x). The KGE+GE path is a separate backend protocol (shared MoE/multi-tower steady about 4.545/4.554 ms vs a GE direct baseline around 7.619 ms; see report Sections 18-21); the shorthand **"7.619 -> 4.525 ms" must not be used**.
+
+### C. OpenFold GE orchestration (OF-GE-Orch, CANN 9.3.0 real device, same-backend GE direct vs KGE-lowered)
+
+Sources: [OpenFold GE Orchestration Benefit](scenarios/openfold-ge-orchestration.md) and [`reports/en/openfold_ge_orch_benefit.md`](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/en/openfold_ge_orch_benefit.md) ([Chinese report (中文)](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/openfold_ge_orch_benefit.md)). Environment/identity: CANN 9.3.0, Ascend910, `/dev/davinci4,5`; base commit `a4d78aee9d646b091ff0edc8c923fea952c441a8` plus a dirty-worktree snapshot; formal five-round evidence run `orch-full-20270101T0632Z-a4d78ae`.
+
+- **140 cells, 80 differentials, 480 direct-vs-lowered NPZ file pairs**, direct-vs-lowered `max_abs_diff = 0.0`, 80/80 `structure_ok=true`; the O5 final review verdict is **PASS** (open blocker/major/minor = 0/0/0).
+- Same-strategy lowering vs direct is at **steady parity**; the ~2x/6x grouped/padded decrease is a **physical grouping strategy gain** from fewer execution groups, equally available with manual direct strategies, and **must not be attributed to KGE orchestration**.
+- Median KGE Host prepare is positive (about **+9 to +77 ms**), a real cost rather than a gain; Host prepare, cold, H2D/D2H and validation must never be added to steady.
+- Boundaries: a fixed six-instance fixture (lengths `59,59,48,48,32,32`) plus four small real modules; this **does not extrapolate to full OpenFold/AlphaFold end-to-end and no KGE-specific E2E speedup is claimed**; plan/graph/session cache and async overlap were not implemented or validated in this run.
+- The earlier strict T5 OF-GE-2x2 matrix passed **28/28 cells** (CANN 9.3.0, `/dev/davinci12,13`); see the [OpenFold / AlphaFold real-module scenario](scenarios/ai4s-openfold.md).
 
 ## Choose a path
 
@@ -181,6 +202,13 @@ GE structural gains (same relation plan lowering): shared-weight MoE 7.619 -> **
 2. [Core Concepts](concepts.md) — relations, Host planning, aggregate execution, decision plans, KV strategies, and contracts.
 3. [Relation Exec](guides/relation-exec.md) — serial/parallel/auto/decision planners.
 4. [KV Runner](guides/kv-runner.md) — shared/tiled/direct KV plans with ACLNN kernels and prepared bindings.
+
+### Scenario experiments and OpenFold GE validation
+
+1. [OpenFold GE Orchestration Benefit](scenarios/openfold-ge-orchestration.md) — OF-GE-Orch three-layer attribution, relation ledgers, 140 cells / 80 differentials and the Host timing protocol (CANN 9.3.0).
+2. [OpenFold / AlphaFold real modules](scenarios/ai4s-openfold.md) — strict T5 OF-GE-2x2 28/28, historical ACLNN/GE evidence and timing corrections.
+3. [Scenario index](scenarios/index.md) — unified protocol and boundaries for MoE/KV/Beam, GNO and OpenFold.
+4. Authoritative reports (GitHub-pinned to commit `4742a94`): [English OF-GE-Orch report](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/en/openfold_ge_orch_benefit.md), [Chinese report (中文)](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/openfold_ge_orch_benefit.md), [before/after user baseline](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/en/before_after_user_baseline_validation.md), [backend contract validation](https://github.com/xuefenghao5121/kge-lang/blob/4742a94c51a9ac0e1830b7a0dac901a893f545cf/reports/en/backend_contract_validation.md).
 
 ### Understand the internals
 
